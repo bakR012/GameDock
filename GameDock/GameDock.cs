@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyCopyright("© 2026 bakR")]
 [assembly: System.Reflection.AssemblyTitle("GameDock")]
 [assembly: System.Reflection.AssemblyProduct("GameDock")]
-[assembly: System.Reflection.AssemblyFileVersion("1.12.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.12.1.0")]
 partial class GameDock : Window {
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     static extern int GetWindowLong(IntPtr window, int index);
@@ -958,9 +958,34 @@ partial class GameDock : Window {
         ColorSlider(body,T("السطوع","Brightness"),"%",100,c.Brightness,delegate(int n) { c.Brightness=n; changed(); });
     }
     void ApplyTopmost(bool enabled) {
-        Topmost=enabled;
-        foreach(var dock in mirrors) dock.Topmost=enabled;
+        SetDockLayer(this,enabled);
+        foreach(var dock in mirrors) SetDockLayer(dock,enabled);
         if(settingsWindow!=null) settingsWindow.Topmost=enabled;
+    }
+    internal static void SetDockLayer(Window dock,bool above) {
+        dock.Topmost=above;
+        var handle=new WindowInteropHelper(dock).Handle;
+        if(handle!=IntPtr.Zero) FpsWindows.SetWindowPos(handle,new IntPtr(above?-1:1),0,0,0,0,0x213);
+    }
+    internal static void AttachDockLayer(Window dock) {
+        var handle=new WindowInteropHelper(dock).Handle;
+        var source=HwndSource.FromHwnd(handle);
+        HwndSourceHook layerHook=delegate(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam,ref bool handled) {
+            if(dock.Topmost) return IntPtr.Zero;
+            if(msg==0x21) {handled=true;return new IntPtr(3);} // WM_MOUSEACTIVATE: click without raising the bar
+            if(msg==0x46 && lParam!=IntPtr.Zero) { // WM_WINDOWPOSCHANGING
+                int flagsOffset=2*IntPtr.Size+4*sizeof(int);
+                int flags=Marshal.ReadInt32(lParam,flagsOffset);
+                if((flags&4)==0) {
+                    Marshal.WriteIntPtr(lParam,IntPtr.Size,new IntPtr(1)); // HWND_BOTTOM
+                    Marshal.WriteInt32(lParam,flagsOffset,flags|0x10|0x200);
+                }
+            }
+            return IntPtr.Zero;
+        };
+        source.AddHook(layerHook);
+        dock.Closed+=delegate {if(!source.IsDisposed) source.RemoveHook(layerHook);};
+        SetDockLayer(dock,dock.Topmost);
     }
     void AddSwitch(StackPanel body,string label,bool enabled,Action<bool> changed) {
         var switchRow=new DockPanel {Margin=new Thickness(2,10,2,3)};
@@ -1021,6 +1046,7 @@ partial class GameDock : Window {
             ApplyTopmost(enabled);
             SavePreference("AlwaysOnTop",enabled ? 1 : 0);
         });
+        Detail(body,T("افتراضيًا يبقى الشريط خلف نوافذ التطبيقات. فعّل هذا الخيار لإبقائه فوقها على كل الشاشات. موضع الشريط وعدّاد FPS لهما إعدادان مستقلان.","By default, app windows cover the dock. Turn this on to keep the dock above them on all displays. Dock position and the FPS counter are separate settings."));
         AddSwitch(body,T("إظهار الشريط في Alt+Tab","Show dock in Alt+Tab"),showInSwitcher,delegate(bool enabled) {
             showInSwitcher=enabled; SetSwitcher(this,enabled);
             SavePreference("ShowInSwitcher",enabled ? 1 : 0);
@@ -1113,11 +1139,11 @@ partial class GameDock : Window {
     }
     GameDock(GameDock owner = null, Forms.Screen display = null) {
         host = owner ?? this;
-        Topmost = owner==null ? Preference("AlwaysOnTop",1,0,1)==1 : owner.Topmost;
+        Topmost = owner==null ? Preference("AlwaysOnTop",0,0,1)==1 : owner.Topmost;
         ShowActivated=false;
         screen = display ?? Forms.Screen.PrimaryScreen;
         settingsAnchor = this;
-        SourceInitialized += delegate { SetSwitcher(this,host==this && showInSwitcher); };
+        SourceInitialized += delegate { AttachDockLayer(this);SetSwitcher(this,host==this && showInSwitcher); };
         Title = "GameDock"; WindowStyle = WindowStyle.None; AllowsTransparency = true;
         Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false;
         SizeToContent = SizeToContent.WidthAndHeight;

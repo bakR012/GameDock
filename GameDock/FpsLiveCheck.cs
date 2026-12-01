@@ -87,6 +87,10 @@ internal static class FpsLiveCheck {
         out uint level,out IntPtr context);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int Present(IntPtr chain,uint sync,uint flags);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int SetFullscreen(IntPtr chain,int enabled,IntPtr output);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int GetFullscreen(IntPtr chain,out int enabled,IntPtr output);
     [DllImport("user32")] static extern IntPtr SendMessage(IntPtr window,uint message,IntPtr key,IntPtr flags);
     sealed class GameWindow : Form {
         System.Drawing.Rectangle restore;
@@ -103,7 +107,7 @@ internal static class FpsLiveCheck {
         }
     }
 
-    internal static void Run(bool replay=false) {
+    internal static void Run(bool replay=false,bool exclusive=false) {
         int pid=Process.GetCurrentProcess().Id;
         var frames=new NativeFrames(pid);
         using(var stop=new CancellationTokenSource(TimeSpan.FromSeconds(25)))
@@ -112,10 +116,27 @@ internal static class FpsLiveCheck {
             form.Show();
             var desc=new Description {Mode=new Mode {Width=96,Height=64,Format=28},SampleCount=1,
                 Usage=32,Buffers=1,Window=form.Handle,Windowed=1};
+            if(exclusive) {
+                var monitor=Screen.FromHandle(form.Handle).Bounds;
+                desc.Mode.Width=(uint)monitor.Width;desc.Mode.Height=(uint)monitor.Height;
+            }
             IntPtr chain,device,context; uint level;
-            Marshal.ThrowExceptionForHR(D3D11CreateDeviceAndSwapChain(IntPtr.Zero,5,IntPtr.Zero,0,IntPtr.Zero,0,7,
-                ref desc,out chain,out device,out level,out context));
+            int created=D3D11CreateDeviceAndSwapChain(IntPtr.Zero,exclusive?1u:5u,IntPtr.Zero,0,IntPtr.Zero,0,7,
+                ref desc,out chain,out device,out level,out context);
+            if(exclusive && created<0) created=D3D11CreateDeviceAndSwapChain(IntPtr.Zero,5,IntPtr.Zero,0,IntPtr.Zero,0,7,
+                ref desc,out chain,out device,out level,out context);
+            Marshal.ThrowExceptionForHR(created);
+            SetFullscreen setFullscreen=null;
             try {
+                if(exclusive) {
+                    form.PressF11();
+                    var table=Marshal.ReadIntPtr(chain);
+                    setFullscreen=(SetFullscreen)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(table,10*IntPtr.Size),typeof(SetFullscreen));
+                    var get=(GetFullscreen)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(table,11*IntPtr.Size),typeof(GetFullscreen));
+                    Marshal.ThrowExceptionForHR(setFullscreen(chain,1,IntPtr.Zero));
+                    int active;Marshal.ThrowExceptionForHR(get(chain,out active,IntPtr.Zero));
+                    if(active==0) throw new InvalidOperationException("DXGI exclusive fullscreen unavailable on this output");
+                }
                 var method=Marshal.ReadIntPtr(Marshal.ReadIntPtr(chain),8*IntPtr.Size);
                 var present=(Present)Marshal.GetDelegateForFunctionPointer(method,typeof(Present));
                 var capture=Task.Run(()=>{if(replay) frames.TestPrivateTrace(stop.Token);else frames.Run(stop.Token);});
@@ -138,24 +159,38 @@ internal static class FpsLiveCheck {
                 }
                 if(!verified) throw new InvalidOperationException("Direct3D FPS measurement did not complete: "+rate);
                 Console.WriteLine("PASS real Direct3D presents measured with "+(replay?"private ETW playback":"live Windows ETW")+": "+rate.ToString("F1")+" FPS; capture stopped");
+                if(exclusive) {
+                    FpsWindows.Rect rect;
+                    if(!FpsWindows.FullscreenClient(form.Handle,out rect)) throw new InvalidOperationException("DXGI fullscreen was not recognized");
+                    Console.WriteLine("PASS DXGI confirmed fullscreen state and measured presentations; HUD visibility requires a physical display check");return;
+                }
                 if(form.Bounds!=Screen.FromHandle(form.Handle).Bounds) throw new InvalidOperationException("F11 did not cover the monitor");
                 CheckOverlay(form.Handle,rate);
                 var hud=new FpsHud();
                 try {
                     var monitor=form.Bounds;
                     form.SetBounds(monitor.Left-160,monitor.Top-80,monitor.Width+320,monitor.Height+160);
-                    foreach(bool right in new[]{false,true}) {
-                        hud.Display(form.Handle,form.Handle,rate,right);
-                        FpsWindows.Rect box;
-                        if(!hud.IsVisible || !FpsWindows.GetWindowRect(new System.Windows.Interop.WindowInteropHelper(hud).Handle,out box) ||
-                            box.Left<monitor.Left || box.Top<monitor.Top || box.Right>monitor.Right || box.Bottom>monitor.Bottom)
-                            throw new InvalidOperationException("Counter outside the visible fullscreen monitor");
-                    }
+                    hud.Display(form.Handle,form.Handle,rate,false);
+                    if(hud.IsVisible) throw new InvalidOperationException("Oversized window treated as fullscreen");
+                    form.SetBounds(monitor.Left,monitor.Top,monitor.Width-1,monitor.Height);
+                    hud.Display(form.Handle,form.Handle,rate,true);
+                    if(hud.IsVisible) throw new InvalidOperationException("Near-fullscreen window accepted");
                     form.PressF11();hud.Display(form.Handle,form.Handle,rate,false);
-                    if(!hud.IsVisible || form.FormBorderStyle==FormBorderStyle.None) throw new InvalidOperationException("Windowed return failed");
-                    Console.WriteLine("PASS borderless F11 during D3D presentation, oversized viewport in both corners and windowed return");
+                    if(hud.IsVisible || form.FormBorderStyle==FormBorderStyle.None) throw new InvalidOperationException("HUD visible after leaving fullscreen");
+                    form.WindowState=FormWindowState.Maximized;Application.DoEvents();
+                    hud.Display(form.Handle,form.Handle,rate,true);
+                    if(hud.IsVisible) throw new InvalidOperationException("HUD visible in maximized window");
+                    form.WindowState=FormWindowState.Normal;form.PressF11();
+                    hud.Display(form.Handle,form.Handle,rate,false);
+                    if(!hud.IsVisible) throw new InvalidOperationException("HUD did not return in fullscreen");
+                    form.WindowState=FormWindowState.Minimized;hud.Display(form.Handle,form.Handle,rate,false);
+                    if(hud.IsVisible) throw new InvalidOperationException("HUD visible in minimized window");
+                    Console.WriteLine("PASS fullscreen HUD rejects small, one-pixel-short, oversized, maximized and minimized windows and returns on F11");
                 } finally {hud.Close();}
-            } finally {Marshal.Release(context);Marshal.Release(device);Marshal.Release(chain);}
+            } finally {
+                if(setFullscreen!=null) setFullscreen(chain,0,IntPtr.Zero);
+                Marshal.Release(context);Marshal.Release(device);Marshal.Release(chain);
+            }
         }
     }
     static void CheckOverlay(IntPtr window,double rate) {

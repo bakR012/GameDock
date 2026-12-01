@@ -277,6 +277,12 @@ internal static class DiscoveryChecks {
         } finally {System.Runtime.InteropServices.Marshal.FreeHGlobal(data);}
     }
     static void FrameRates() {
+        Check(GameDock.LeagueMatch(@"D:\Riot Games\League of Legends\Game\League of Legends.exe","",null) &&
+            GameDock.LeagueMatch(null,"League of Legends (TM) Client","RiotWindowClass") &&
+            !GameDock.LeagueMatch(@"D:\Riot Games\League of Legends\LeagueClientUx.exe","League of Legends","RiotWindowClass") &&
+            !GameDock.LeagueMatch(null,"League of Legends","Chrome_WidgetWin_1"),
+            "League match renderer is recognized by its image or match window when the image is unavailable; lobby rejected");
+        CheckDockLayer();
         var meter=new FrameSamples(42);
         long hz=System.Diagnostics.Stopwatch.Frequency,baseline=hz*10;
         for(int i=0;i<=120;i++) {
@@ -317,12 +323,29 @@ internal static class DiscoveryChecks {
                 (style&0x080000a0)==0x080000a0 && (style&0x40000)==0,"FPS overlay passes clicks through and stays out of Alt+Tab");
         } finally {overlay.Close();}
     }
+    static void CheckDockLayer() {
+        using(var other=new System.Windows.Forms.Form {ShowInTaskbar=false}) {
+            var dock=new System.Windows.Window {ShowActivated=false,ShowInTaskbar=false,Width=80,Height=40};
+            dock.SourceInitialized+=delegate {GameDock.AttachDockLayer(dock);};
+            try {
+                other.Show();dock.Show();
+                var hwnd=new System.Windows.Interop.WindowInteropHelper(dock).Handle;
+                FpsWindows.SetWindowPos(hwnd,IntPtr.Zero,0,0,0,0,0x13);
+                Check(FpsWindows.IsAbove(other.Handle,hwnd),"background dock stays below an application after a raise request");
+                GameDock.SetDockLayer(dock,true);
+                Check(FpsWindows.IsAbove(hwnd,other.Handle),"explicit always-on-top raises the dock");
+                GameDock.SetDockLayer(dock,false);
+                Check(FpsWindows.IsAbove(other.Handle,hwnd),"disabling always-on-top returns the dock below apps");
+            } finally {dock.Close();}
+        }
+    }
     [STAThread]
     static int Main(string[] args) {
         if(args.Length>0 && args[0]=="--fps-session") {FpsSession.Worker(args);return 0;}
         try {
             if(args.Contains("--live-fps")) {FpsLiveCheck.Run();return 0;}
             if(args.Contains("--replay-fps")) {FpsLiveCheck.Run(true);return 0;}
+            if(args.Contains("--exclusive-fps")) {FpsLiveCheck.Run(true,true);return 0;}
             if(args.Contains("--online-icons")) {
                 foreach(string title in new[]{"VALORANT","League of Legends","Teamfight Tactics","Fortnite","Bloons TD 6","A Plague Tale Requiem","LANESPLIT","Minecraft"}) {
                     var icon=GameArtwork.Get(title,null,true).GetAwaiter().GetResult();
