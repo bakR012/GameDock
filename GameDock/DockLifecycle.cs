@@ -148,11 +148,7 @@ partial class GameDock {
         if(galleryPreview==null)return;
         bool shown=settingsWindow!=null && settingsWindow.IsVisible && settingsWindow.IsActive &&
             settingsWindow.WindowState!=WindowState.Minimized && !gaming && galleryPreview.IsVisible &&
-            pageScroll!=null && pageScroll.IsAncestorOf(galleryPreview);
-        if(shown){
-            var p=galleryPreview.TranslatePoint(new Point(),pageScroll);
-            shown=p.Y+galleryPreview.ActualHeight>0 && p.Y<pageScroll.ActualHeight;
-        }
+            settingsWindow.IsAncestorOf(galleryPreview);
         galleryPreview.Play(shown);
         if(settingsTank!=null)settingsTank.SetCovered(!shown);
     }

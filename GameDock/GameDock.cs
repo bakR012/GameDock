@@ -23,7 +23,7 @@ using Forms = System.Windows.Forms;
 #if GAMEDOCK_LIVE
 [assembly: System.Reflection.AssemblyInformationalVersion("Development preview")]
 #else
-[assembly: System.Reflection.AssemblyFileVersion("1.13.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.13.1.0")]
 #endif
 partial class GameDock : Window {
 #if GAMEDOCK_LIVE
@@ -1030,7 +1030,7 @@ partial class GameDock : Window {
     bool moreOptions;
     void DrawDockSettings(StackPanel body) {
         PositionPicker(body);
-        AddSwitch(body,T("تشغيل مع ويندوز","Start with Windows"),StartsWithWindows(),delegate(bool on){SetStartup();DrawSettings();},"\uE7E8");
+        AddSwitch(body,T("تشغيل مع ويندوز","Start with Windows"),StartsWithWindows(),delegate(bool on){SetStartup();DrawSettings();},"Windows");
         AddDisplaySetting(body);
         AddSwitch(body,T("دائمًا في المقدّمة","Always on top"),Topmost,delegate(bool enabled) {
             ApplyTopmost(enabled); SavePreference("AlwaysOnTop",enabled ? 1 : 0);
@@ -1129,6 +1129,10 @@ partial class GameDock : Window {
         w.StateChanged+=delegate{UpdatePreviewVisibility();};
         w.Deactivated+=delegate{UpdatePreviewVisibility();};
         w.Closed += delegate { StopGalleryPreview();
+            w.Content=null;w.Resources.Clear();
+            if(!closing)Dispatcher.BeginInvoke(new Action(delegate{
+                if(settingsWindow==null && !gaming)GC.Collect(2,GCCollectionMode.Optimized,false);
+            }),DispatcherPriority.ApplicationIdle);
             settingsWindow = null; pageScroll=null;standardPreview=null; drawnPage=-1; sliderTemplate = null; ResumeDockPreview(); };
         DrawSettings(); PlaceSettings(w,settingsAnchor.WorkArea); w.Show(); w.Activate();
     }
@@ -1153,7 +1157,7 @@ partial class GameDock : Window {
             fpsEnabled=false;reefMotion=true;reefBubbles=true;
             selectedDisplay="primary";Title="GameDock Live";
         }
-        strip.ScrollChanged += delegate { UpdateOverflow();ShowVisibleTiles();host.RefreshGalleryIcons(); };
+        strip.ScrollChanged += delegate { UpdateOverflow();ShowVisibleTiles(); };
         strip.Content = icons;
         row.Children.Add(access);
         SetEdgeLayout();
@@ -1381,7 +1385,6 @@ partial class GameDock : Window {
             if (visibleTiles.ContainsKey(i)) continue;
             var tile = EntryTile(i); visibleTiles.Add(i,tile); icons.Children.Add(tile);
         }
-        host.RefreshGalleryIcons();
     }
     void Refresh() {
         if (host != this) { host.Refresh(); return; }
@@ -1394,7 +1397,6 @@ partial class GameDock : Window {
     }
     void RenderEntries(string[] list, bool failed) {
         entries = list;
-        host.RefreshGalleryIcons();
         StopScroll();
         double offset = ScrollOffset;
         dragOrigin = null; firstTile = lastTile = -1; visibleTiles.Clear(); icons.Children.Clear(); Fit();

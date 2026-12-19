@@ -225,28 +225,71 @@ partial class GameDock {
             }
         };
     }
-    static TextBlock RowGlyph(string glyph) {
+    static FrameworkElement RowGlyph(string glyph) {
+        if(glyph=="Windows"){
+            var logo=new System.Windows.Shapes.Path{Width=16,Height=16,Margin=new Thickness(2,0,14,0),
+                VerticalAlignment=VerticalAlignment.Center,SnapsToDevicePixels=true,
+                Data=Geometry.Parse("M0,0H7V7H0Z M9,0H16V7H9Z M0,9H7V16H0Z M9,9H16V16H9Z")};
+            logo.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,"Muted");
+            return logo;
+        }
         var icon=Symbol(glyph,16);icon.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
         icon.Margin=new Thickness(2,0,14,0);return icon;
+    }
+    ContextMenu Choices(Button btn,string[] options,int index,Action<int> apply){
+        var menu=new ContextMenu {PlacementTarget=btn,Placement=PlacementMode.Bottom,
+            FlowDirection=english?FlowDirection.LeftToRight:FlowDirection.RightToLeft,
+            MinWidth=btn.ActualWidth,FontSize=14};
+        var palette=settingsWindow.Resources;
+        menu.Foreground=(Brush)palette["Text"];
+        menu.FontFamily=settingsWindow.FontFamily;
+        menu.VerticalOffset=5;
+        var outer=new FrameworkElementFactory(typeof(Border));
+        outer.SetValue(Border.CornerRadiusProperty,new CornerRadius(14));
+        outer.SetValue(Border.BackgroundProperty,palette["Card"]);
+        outer.SetValue(Border.BorderBrushProperty,palette["Rail"]);
+        outer.SetValue(Border.BorderThicknessProperty,new Thickness(1));
+        outer.SetValue(Border.PaddingProperty,new Thickness(5));
+        var scroll=new FrameworkElementFactory(typeof(ScrollViewer));
+        scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty,ScrollBarVisibility.Auto);
+        scroll.SetValue(MaxHeightProperty,320.0);
+        scroll.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));
+        outer.AppendChild(scroll);
+        menu.Template=new ControlTemplate(typeof(ContextMenu)){VisualTree=outer};
+        for(int i=0;i<options.Length;i++) {
+            int pick=i;
+            bool selected=index==i;
+            var item=new MenuItem{Header=options[i],IsChecked=selected,Cursor=Cursors.Hand,Margin=new Thickness(0,1,0,1)};
+            var rim=new FrameworkElementFactory(typeof(Border));
+            rim.SetValue(Border.CornerRadiusProperty,new CornerRadius(9));
+            rim.SetValue(Border.PaddingProperty,new Thickness(12,8,18,8));
+            rim.SetValue(Border.BackgroundProperty,palette[selected?"Selected":"Card"]);
+            var col=new FrameworkElementFactory(typeof(StackPanel));
+            col.SetValue(StackPanel.OrientationProperty,Orientation.Horizontal);
+            var mark=new FrameworkElementFactory(typeof(TextBlock));
+            mark.SetValue(TextBlock.TextProperty,selected?"\uE73E":"");
+            mark.SetValue(TextBlock.FontFamilyProperty,symbols);
+            mark.SetValue(TextBlock.ForegroundProperty,palette["Accent"]);
+            mark.SetValue(WidthProperty,24.0);
+            mark.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
+            col.AppendChild(mark);
+            var value=new FrameworkElementFactory(typeof(TextBlock));
+            value.SetValue(TextBlock.TextProperty,options[i]);
+            col.AppendChild(value);rim.AppendChild(col);
+            var style=new ControlTemplate(typeof(MenuItem)){VisualTree=rim};
+            var hot=new Trigger{Property=MenuItem.IsHighlightedProperty,Value=true};
+            rim.Name="Choice";
+            hot.Setters.Add(new Setter(Border.BackgroundProperty,palette[selected?"ActiveHover":"Hover"],"Choice"));
+            style.Triggers.Add(hot);item.Template=style;
+            item.Click+=delegate{if(pick!=index){apply(pick);DrawSettings();}};
+            menu.Items.Add(item);
+        }
+        return menu;
     }
     void ChoiceRow(StackPanel body,string label,string glyph,string[] options,int index,Action<int> apply) {
         var row=new DockPanel{Margin=new Thickness(15,6,10,6)};
         Button btn=null;
-        btn=SettingButton(options[index],delegate{
-            var menu=new ContextMenu {PlacementTarget=btn,Placement=PlacementMode.Bottom,
-                FlowDirection=english?FlowDirection.LeftToRight:FlowDirection.RightToLeft,
-                MinWidth=btn.ActualWidth,FontSize=14};
-            menu.Background=(Brush)settingsWindow.Resources["Card"];
-            menu.Foreground=(Brush)settingsWindow.Resources["Text"];
-            menu.BorderBrush=(Brush)settingsWindow.Resources["Rail"];
-            for(int i=0;i<options.Length;i++) {
-                int pick=i;
-                var item=new MenuItem{Header=options[i],IsChecked=index==i,Padding=new Thickness(10,6,18,6)};
-                item.Click+=delegate{if(pick!=index){apply(pick);DrawSettings();}};
-                menu.Items.Add(item);
-            }
-            menu.IsOpen=true;
-        },false);
+        btn=SettingButton(options[index],delegate{Choices(btn,options,index,apply).IsOpen=true;},false);
         Named(btn,label);btn.Padding=new Thickness(12,5,12,5);
         var line=new StackPanel{Orientation=Orientation.Horizontal};
         var caption=new TextBlock{Text=options[index],TextTrimming=TextTrimming.CharacterEllipsis,
@@ -309,7 +352,13 @@ partial class GameDock {
         if(!SystemParameters.HighContrast)main.Resources[typeof(ScrollBar)]=PageBar();
         pageScroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=body,Focusable=false};
         if(galleryPreview!=null){
-            pageScroll.ScrollChanged+=delegate{UpdatePreviewVisibility();};
+            if(galleryCard!=null && w.Height>=405) {
+                body.Children.Remove(galleryCard);
+                galleryCard.Margin=new Thickness(0,0,12,4);
+                AddAbove(main,galleryCard);
+            } else pageScroll.ScrollChanged+=delegate{
+                if(galleryPreview!=null)UpdatePreviewVisibility();
+            };
             galleryPreview.Loaded+=delegate{UpdatePreviewVisibility();};
             foreach(var dock in new[]{this}.Concat(mirrors))dock.CheckReefVisibility();
         }

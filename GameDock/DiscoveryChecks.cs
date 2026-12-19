@@ -277,6 +277,11 @@ internal static class DiscoveryChecks {
         } finally {System.Runtime.InteropServices.Marshal.FreeHGlobal(data);}
     }
     static void FrameRates() {
+        Check(GameDock.VideoFullscreen(true,"chrome","Test - YouTube - Chrome") &&
+            GameDock.VideoFullscreen(true,"vlc","demo") &&
+            !GameDock.VideoFullscreen(false,"firefox","Video - YouTube") &&
+            !GameDock.VideoFullscreen(true,"game","Test - YouTube") &&
+            !GameDock.VideoFullscreen(true,"chrome","Calendar"),"fullscreen media policy");
         Check(GameDock.LeagueMatch(@"D:\Riot Games\League of Legends\Game\League of Legends.exe","",null) &&
             GameDock.LeagueMatch(null,"League of Legends (TM) Client","RiotWindowClass") &&
             !GameDock.LeagueMatch(@"D:\Riot Games\League of Legends\LeagueClientUx.exe","League of Legends","RiotWindowClass") &&

@@ -1,12 +1,12 @@
 param([switch]$Replay,[string]$Previous)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.13.0'
+$version='1.13.1'
 $work=[IO.Directory]::CreateDirectory((Join-Path $root ('.local\stage-'+[Guid]::NewGuid().ToString('N')))).FullName
 $src=[IO.Directory]::CreateDirectory("$work\source").FullName
 $out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
 $allowed=@(
-  'README.md','LICENSE','.gitignore','RELEASE-1.13.0.md','.github\workflows\release.yml',
+  'README.md','LICENSE','.gitignore','RELEASE-1.13.1.md','.github\workflows\release.yml',
   'GameDock\Build-Release.cmd','GameDock\Start-GameDock.cmd','GameDock\GameDock-White.ico','GameDock\Minecraft.png',
   'tools\Stage-Release.ps1','tests\InstallChecks.cs','tests\ReceiptChecks.cs','tests\DesktopChecks.cs',
   'tests\Test-Install.ps1','tests\Test-Store.ps1','tests\Test-Desktop.ps1',

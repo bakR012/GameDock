@@ -144,7 +144,9 @@ fn reload_icons(entries: &[Game], first: usize, benchmark: bool) {
                 return icon(&g.target);
             }
             if g.target.starts_with("steam://") {
-                steam.as_deref().and_then(icon)
+                library::steam_icon_source(g)
+                    .and_then(|p| icon(p.to_str()?))
+                    .or_else(|| steam.as_deref().and_then(icon))
             } else {
                 icon(&g.target)
             }

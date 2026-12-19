@@ -59,6 +59,11 @@ internal static class FpsWindows {
     [DllImport("user32")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
     [DllImport("user32",EntryPoint="GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
     [DllImport("user32")] static extern bool IsIconic(IntPtr window);
+    internal static bool MonitorArea(IntPtr window,out Rect area){
+        var info=new MonitorInfo{Size=Marshal.SizeOf(typeof(MonitorInfo))};
+        bool ok=GetMonitorInfo(MonitorFromWindow(window,2),ref info);
+        area=info.Bounds;return ok;
+    }
     internal static bool GameArea(IntPtr window,out Rect viewport) {
         viewport=new Rect();
         if(window==IntPtr.Zero || IsIconic(window) || !GetClientRect(window,out viewport))return false;
@@ -234,43 +239,87 @@ partial class GameDock {
         return false;
     }
     static readonly HashSet<string> NonGameProcesses=new HashSet<string>(new[]{"explorer","chrome","vlc","mpc-hc64","opera","msedge","brave","firefox","discord","steamwebhelper","msedgewebview2","riotclientux","riotclientuxrender","leagueclient","leagueclientux","leagueclientuxrender","gamebar"},StringComparer.OrdinalIgnoreCase);
+    [StructLayout(LayoutKind.Explicit,Size=292)]
+    struct Timing {
+        // Windows SDK dwmapi.h, DWM_TIMING_INFO (pack 1), cFrame.
+        [FieldOffset(0)] public uint size;
+        [FieldOffset(56)] public ulong frame;
+    }
+    [DllImport("dwmapi.dll")] static extern int DwmGetCompositionTimingInfo(IntPtr hwnd,ref Timing timing);
+    ulong lastFrame;
+    long sampledAt;
+    double desktopRate;
+    string foregroundApp="";
+    readonly StringBuilder mediaTitle=new StringBuilder(512);
+    internal static bool VideoFullscreen(bool full,string app,string title) {
+        if(!full)return false;
+        switch(app){
+            case "vlc":case "mpv":case "mpc-hc":case "mpc-hc64":case "mpc-be":case "mpc-be64":
+            case "potplayermini64":case "wmplayer":case "microsoft.media.player":case "video.ui":return true;
+            case "msedge":case "chrome":case "firefox":case "opera":case "brave":case "vivaldi":case "arc":
+                return new[]{" - YouTube"," – YouTube"," - Vimeo"," - Twitch","Netflix","Disney+","Prime Video"}
+                    .Any(site=>title.IndexOf(site,StringComparison.OrdinalIgnoreCase)>=0);
+            default:return false;
+        }
+    }
+    double DesktopRate(long now) {
+        if(sampledAt!=0 && now-sampledAt<Stopwatch.Frequency/4)return desktopRate;
+        var t=new Timing{size=292};
+        if(DwmGetCompositionTimingInfo(IntPtr.Zero,ref t)!=0){sampledAt=0;return desktopRate=-1;}
+        desktopRate=sampledAt!=0 && t.frame>=lastFrame?
+            (t.frame-lastFrame)*(double)Stopwatch.Frequency/(now-sampledAt):-1;
+        lastFrame=t.frame;sampledAt=now;
+        return desktopRate;
+    }
+    void ReleaseCapture(){
+        if(fpsSession!=null){
+            lastCapture=fpsSession.Completion;
+            fpsSession.Dispose();fpsSession=null;
+        }
+    }
     void FollowGame(IntPtr window,int pid) {
-        if(!fpsEnabled || closing || fpsForceConsent)pid=0;
-        if(pid==0) {
+        if(!fpsEnabled || closing || window==IntPtr.Zero){
             if(fpsTimer!=null){fpsTimer.Stop();fpsTimer=null;}
             if(fpsHud!=null){fpsHud.Close();fpsHud=null;}
-            if(fpsSession!=null){
-                lastCapture=fpsSession.Completion;
-                fpsSession.Dispose();fpsSession=null;
-            }
-            fpsPid=0;fpsWindow=IntPtr.Zero;return;
+            ReleaseCapture();fpsPid=0;fpsWindow=IntPtr.Zero;sampledAt=0;return;
         }
-        if(pid==fpsPid) {fpsWindow=window;return;}
-        FollowGame(IntPtr.Zero,0);
-        fpsPid=pid;fpsWindow=window;
-        fpsSession=new FpsSession(pid,lastCapture);
-        fpsTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(500)};
-        fpsTimer.Tick+=delegate{ReadCounter();};fpsTimer.Start();
+        if(window!=fpsWindow){
+            string path=FpsWindows.ImagePath(FpsWindows.RenderingPid(window));
+            foregroundApp=String.IsNullOrEmpty(path)?"":Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        }
+        fpsWindow=window;
+        if(pid!=fpsPid){
+            ReleaseCapture();fpsPid=pid;
+            if(pid>0 && !fpsForceConsent)fpsSession=new FpsSession(pid,lastCapture);
+        }
+        if(fpsTimer==null){
+            fpsTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(500)};
+            fpsTimer.Tick+=delegate{ReadCounter();};fpsTimer.Start();
+        }
+        ReadCounter();
     }
     void ReadCounter() {
-        if(fpsSession==null || closing)return;
+        if(!fpsEnabled || closing || fpsTimer==null)return;
         var foreground=FpsWindows.GetForegroundWindow();
-        if(foreground!=fpsWindow || FpsWindows.RenderingPid(foreground)!=fpsPid) {
-            if(fpsHud!=null)fpsHud.Hide();
-            QueueGameFocus();return;
+        if(foreground==IntPtr.Zero)return;
+        if(foreground!=fpsWindow){QueueGameFocus();return;}
+        FpsWindows.Rect bounds;
+        if(fpsPid==0 && FpsWindows.FullscreenClient(foreground,out bounds)){
+            mediaTitle.Clear();FpsWindows.GetWindowText(foreground,mediaTitle,mediaTitle.Capacity);
+            if(VideoFullscreen(true,foregroundApp,mediaTitle.ToString())){
+                if(fpsHud!=null && fpsHud.IsVisible)fpsHud.Hide();
+                sampledAt=0;return;
+            }
         }
-        if(fpsSession.RequiresSetup) {
-            fpsForceConsent=true;FollowGame(IntPtr.Zero,0);RefreshFpsSettings();return;
+        if(fpsSession!=null && fpsSession.RequiresSetup){
+            fpsForceConsent=true;ReleaseCapture();RefreshFpsSettings();
         }
-        double rate=fpsSession.Reading(Stopwatch.GetTimestamp());
-        if(rate<=0) {
-            if(fpsHud!=null && fpsHud.IsVisible)fpsHud.Hide();
-            if(fpsSession.Reconnecting)fpsFailure=T("العدّاد يعيد الاتصال تلقائيًا.","Reconnecting to frame capture.");
-            return;
-        }
-        fpsFailure=null;
+        long now=Stopwatch.GetTimestamp();
+        double rate=fpsSession==null?0:fpsSession.Reading(now);
+        if(rate<=0)rate=DesktopRate(now);
+        else {sampledAt=0;fpsFailure=null;}
         if(fpsHud==null)fpsHud=new FpsHud();
-        fpsHud.Display(fpsWindow,foreground,rate,fpsCorner==1);
+        fpsHud.OnMonitor(foreground,rate,fpsCorner==1);
     }
     void StopFps() {
         FollowGame(IntPtr.Zero,0);
@@ -298,6 +347,7 @@ partial class GameDock {
             WatchGames();DrawSettings();
         },"\uE9D9");
         if(!fpsEnabled)return;
+        Detail(body,T("يعرض إطارات ويندوز عند غياب قياس اللعبة. يختفي عند اكتشاف فيديو بملء الشاشة.","Shows desktop frames when game readings are unavailable. Hides for detected fullscreen video."));
         var panel=new StackPanel();
         var label=LabelText(T("مكان الرقم داخل اللعبة","Position in game"),14,true);label.Margin=new Thickness(3,0,3,9);
         panel.Children.Add(label);
@@ -330,7 +380,7 @@ partial class GameDock {
 
 internal sealed class FpsHud : Window {
     readonly TextBlock number=Digits();
-    int lastValue=-1;
+    int lastValue=-2;
     internal static TextBlock Digits() {
         var digits=new TextBlock {FontFamily=new FontFamily("Segoe UI Variable Display, Segoe UI"),FontSize=14,
             FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Top,
@@ -356,15 +406,23 @@ internal sealed class FpsHud : Window {
         return right?Math.Max(area.Left,area.Right-width-10):area.Left+10;
     }
     internal void SetNumber(double rate,bool right) {
-        int value=(int)Math.Max(1,Math.Min(99999,Math.Round(rate,MidpointRounding.AwayFromZero)));
-        if(value!=lastValue){number.Text=value.ToString(CultureInfo.InvariantCulture);lastValue=value;}
+        int value=rate<0?-1:(int)Math.Min(99999,Math.Round(rate,MidpointRounding.AwayFromZero));
+        if(value!=lastValue){number.Text=value<0?"–":value.ToString(CultureInfo.InvariantCulture);lastValue=value;}
         number.TextAlignment=right?TextAlignment.Right:TextAlignment.Left;
     }
     internal void Display(IntPtr game,IntPtr foreground,double rate,bool right) {
-        FpsWindows.Rect area,outer;
+        FpsWindows.Rect area;
         if(game!=foreground || rate<=0 || Double.IsNaN(rate) || Double.IsInfinity(rate) || !FpsWindows.GameArea(game,out area)){
             if(IsVisible)Hide();return;
         }
+        Place(game,area,rate,right);
+    }
+    internal void OnMonitor(IntPtr window,double rate,bool right){
+        FpsWindows.Rect area;
+        if(FpsWindows.MonitorArea(window,out area))Place(window,area,rate,right);
+    }
+    void Place(IntPtr game,FpsWindows.Rect area,double rate,bool right) {
+        FpsWindows.Rect outer;
         SetNumber(rate,right);
         if(!IsVisible){Opacity=0;Show();}
         var h=new WindowInteropHelper(this).Handle;

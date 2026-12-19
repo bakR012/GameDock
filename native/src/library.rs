@@ -82,6 +82,37 @@ fn steam_game(text: &str, library: &Path) -> Option<Game> {
     })
 }
 
+// Probe at most two local files on the visible page. Only the Steam URI launches.
+pub fn steam_icon_source(game: &Game) -> Option<PathBuf> {
+    let dir = game.directory.as_ref()?;
+    let stem = dir.file_name()?.to_str()?;
+    [stem, &game.name].into_iter().find_map(|name| {
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let path = dir.join(format!("{name}.exe"));
+        path.symlink_metadata().ok()?.is_file().then_some(path)
+    })
+}
+
+#[test]
+fn icon_is_local_and_optional() {
+    let root = env::temp_dir().join(format!("GameDock-icon-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let g = Game {
+        name: "Title".into(),
+        target: String::new(),
+        directory: Some(root.clone()),
+    };
+    let exe = root.join("Title.exe");
+    assert_eq!(steam_icon_source(&g), None);
+    fs::write(&exe, []).unwrap();
+    assert_eq!(steam_icon_source(&g), Some(exe.clone()));
+    fs::remove_file(exe).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
 pub fn scan(steam: Option<PathBuf>) -> Vec<Game> {
     let mut games = Vec::new();
     if let Some(dir) = env::var_os("LOCALAPPDATA") {

@@ -71,6 +71,18 @@ partial class GameDock {
                 Capture(root,Path.Combine(dir,(en?"en-":"ar-")+names[i]+"-"+(int)(scale*100)+".png"),w.Width,w.Height,scale);
             }
         }
+        english=true;settingsPage=0;DrawSettings();w.UpdateLayout();
+        var target=FindControl(w,"Display") as Button;
+        Require(target!=null,"display options");
+        var menu=Choices(target,new[]{"Primary display","All displays","Display 1 (1920 × 1080)"},0,delegate{});
+        menu.ApplyTemplate();
+        foreach(MenuItem entry in menu.Items)entry.ApplyTemplate();
+        Capture(menu,Path.Combine(dir,"choices.png"),245,142,1);
+        Require(((MenuItem)menu.Items[0]).IsChecked,"selected display");
+        double first=DesktopRate(Stopwatch.GetTimestamp());
+        await Task.Delay(360);
+        double second=DesktopRate(Stopwatch.GetTimestamp());
+        Console.WriteLine("Desktop sampling "+first+" / "+second);
         Console.WriteLine("PASS 30 settings renders, fixed exit, bilingual pages, menu actions and restart input");
         english=true;settingsPage=3;w.Width=840;w.Height=580;SetPalette(false);
         for(int i=1;i<=2;i++){
@@ -78,14 +90,15 @@ partial class GameDock {
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Capture((FrameworkElement)w.Content,Path.Combine(dir,"skin"+i+".png"),840,580,1);
         }
-        Require(galleryPreview.IconCount==Math.Min(visibleTiles.Count,9),"dock icon binding");
-        var savedIcons=visibleTiles.ToArray();
-        visibleTiles.Clear();BindGalleryIcons();
-        Require(galleryPreview.IconCount==0 && galleryEmpty.IsVisible,"empty game library");
-        foreach(var entry in savedIcons)visibleTiles[entry.Key]=entry.Value;
-        BindGalleryIcons();galleryPreview.Play(true);
-        Require(galleryEmpty.IsVisible==(savedIcons.Length==0),"game list changed");
-        Require(galleryPreview.Running==(savedIcons.Length!=0 && SystemParameters.ClientAreaAnimation),"preview motion");
+        Require(!pageScroll.IsAncestorOf(galleryPreview),"preview pinned");
+        var y=galleryPreview.TranslatePoint(new Point(),w).Y;
+        pageScroll.ScrollToEnd();w.UpdateLayout();
+        Require(galleryPreview.TranslatePoint(new Point(),w).Y==y,"preview moved");
+        galleryPreview.Play(true);
+        Require(!galleryPreview.Running,"stationary Forge");
+        galleryDetail=1;DrawSettings();w.UpdateLayout();await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        galleryPreview.Play(true);
+        Require(galleryPreview.Running==(galleryPreview.BackgroundTile!=null && SystemParameters.ClientAreaAnimation),"aquarium motion");
         galleryPreview.Play(false);Require(!galleryPreview.Running,"preview suspended");
         Require(Scene==0 && selectedScene==0,"preview does not change the dock");
         for(int id=1;id<=2;id++)for(int choice=0;choice<(id==1?2:3);choice++)for(int palette=0;palette<3;palette++) {

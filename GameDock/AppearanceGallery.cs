@@ -147,17 +147,15 @@ partial class GameDock {
         selectedSlot=slot;if(slot!=null)slot.BorderBrush=(Brush)slot.Tag;
     }
     // Sample sheets contain just a small backdrop and fish frames, or two empty slot states.
-    // Draw the icons from the existing virtualised dock. No new game scan or artwork request.
     sealed class GalleryStrip : FrameworkElement {
         readonly int kind;
         readonly ImageSource[] fish=new ImageSource[12];
         readonly Brush[] frames=new Brush[2];
         readonly DispatcherTimer timer=new DispatcherTimer(DispatcherPriority.Background);
         readonly Stopwatch clock=new Stopwatch();
-        readonly List<VisualBrush> art=new List<VisualBrush>();
-        readonly Brush hover=DockArt.Ink("#33FFFFFF"),glass=DockArt.Ink("#7D101E2E");
+
         internal bool Running {get{return timer.IsEnabled;}}
-        internal int IconCount {get{return art.Count;}}
+
         internal GalleryStrip(int id,int variant,int palette) {
             kind=id;IsHitTestVisible=false;
             timer.Interval=TimeSpan.FromMilliseconds(50);
@@ -190,16 +188,10 @@ partial class GameDock {
             var crop=new CroppedBitmap(sheet,new Int32Rect(x,y,w,h));crop.Freeze();return crop;
         }
         internal ImageSource BackgroundTile {get;private set;}
-        internal void UseIcons(IEnumerable<Visual> icons) {
-            var list=icons.Take(9).ToArray();
-            if(art.Count==list.Length && art.Select(b=>b.Visual).SequenceEqual(list))return;
-            art.Clear();
-            foreach(var icon in list)art.Add(new VisualBrush(icon){Stretch=Stretch.Uniform,AutoLayoutContent=false});
-            InvalidateVisual();
-        }
+
         internal void Play(bool visible) {
             bool animate=visible && IsLoaded && IsVisible && SystemParameters.ClientAreaAnimation &&
-                (BackgroundTile!=null || art.Count!=0);
+                BackgroundTile!=null;
             if(animate==timer.IsEnabled)return;
             if(animate){clock.Start();timer.Start();}
             else{timer.Stop();clock.Stop();InvalidateVisual();}
@@ -219,59 +211,27 @@ partial class GameDock {
                     if(flip)dc.Pop();
                 }
             }
-            int count=Math.Min(art.Count,Math.Max(1,(int)((w-20)/46)));
-            int slots=kind==2?Math.Min(9,Math.Max(1,(int)((w-16)/44))):count;
-            double step=kind==2?44:50;
-            int focus=slots==0?0:(int)(time/1.25)%Math.Max(1,Math.Min(slots,count));
-            for(int i=0;i<slots;i++) {
-                double x=Math.Round((w-slots*step)/2+step*i+step/2);
-                double y=Math.Round(h/2);
-                if(kind==2)dc.DrawRectangle(frames[i==focus?1:0],null,new Rect(x-22,y-22,44,44));
-                if(i>=count)continue;
-                if(kind==1)dc.DrawRoundedRectangle(glass,null,new Rect(x-21,y-21,42,42),11,11);
-                if(kind!=2 && i==focus && Running) {
-                    double phase=Math.Sin(Math.PI*(time/1.25%1));
-                    dc.PushOpacity(phase);dc.DrawRoundedRectangle(hover,null,new Rect(x-22,y-22,44,44),12,12);dc.Pop();
-                    y-=Math.Round(phase*3);
-                }
-                dc.DrawRectangle(art[i],null,new Rect(x-15,y-15,30,30));
-            }
+            if(kind!=2)return;
+            double size=Math.Min(72,h-12);
+            if(size<=0)return;
+            int slots=Math.Max(1,Math.Min(7,(int)((w-12)/size)));
+            if(slots%2==0)slots--;
+            for(int i=0;i<slots;i++)
+                dc.DrawRectangle(frames[i==slots/2?1:0],null,
+                    new Rect(Math.Round((w-size*slots)/2)+i*size,Math.Round((h-size)/2),size,size));
         }
     }
     GalleryStrip galleryPreview;
-    Border galleryEmpty;
-    bool previewQueued;
+    Border galleryCard;
     void StopGalleryPreview() {
         if(galleryPreview!=null)galleryPreview.Play(false);
-        galleryPreview=null;galleryEmpty=null;
-    }
-    void RefreshGalleryIcons() {
-        if(galleryPreview==null || previewQueued)return;
-        previewQueued=true;
-        Dispatcher.BeginInvoke(new Action(delegate{
-            previewQueued=false;
-            if(galleryPreview!=null){BindGalleryIcons();UpdatePreviewVisibility();}
-        }),DispatcherPriority.Loaded);
-    }
-    void BindGalleryIcons() {
-        var source=settingsAnchor??this;
-        int start=(int)Math.Floor(source.ScrollOffset/source.Step);
-        galleryPreview.UseIcons(source.visibleTiles.Where(p=>p.Key>=start)
-            .OrderBy(p=>p.Key).Select(p=>p.Value.Content as Visual).Where(v=>v!=null).Select(v=>{
-                var rim=v as Border;
-                if(rim!=null && rim.Tag is Brush) {
-                    var layer=rim.Child as Border;
-                    var face=layer==null?null:layer.Child as Border;
-                    if(face!=null && face.Child!=null)return (Visual)face.Child;
-                }
-                return v;
-            }));
-        if(galleryEmpty!=null)galleryEmpty.Visibility=galleryPreview.IconCount==0?Visibility.Visible:Visibility.Collapsed;
+        galleryPreview=null;galleryCard=null;standardPreview=null;
     }
     internal static Grid ScenePreview(int id,int palette,bool motion,bool bubbles,int density,int metal,int habitat=0) {
-        var frame=new Grid{Height=88,FlowDirection=FlowDirection.LeftToRight};
+        var frame=new Grid{Height=id==0?66:116,FlowDirection=FlowDirection.LeftToRight};
         ClipScene(frame,14);
         var icons=new GalleryStrip(id,id==1?habitat:metal,palette);
+        if(id==2)RenderOptions.SetBitmapScalingMode(icons,BitmapScalingMode.NearestNeighbor);
         if(icons.BackgroundTile!=null) {
             var bed=new Image{Source=icons.BackgroundTile,Stretch=Stretch.Fill};
             RenderOptions.SetBitmapScalingMode(bed,BitmapScalingMode.NearestNeighbor);
@@ -292,13 +252,7 @@ partial class GameDock {
         if(id==0){standardPreview=scene;scene.Background=panelPaint;}
         settingsTank=scene.Children.OfType<ReefLife>().FirstOrDefault();
         galleryPreview=scene.Children.OfType<GalleryStrip>().Single();
-        var empty=LabelText(T("أضف ألعابك من المكتبة لرؤيتها هنا","Add games in Library to preview them here"),13);
-        empty.Foreground=Brushes.White;empty.TextAlignment=TextAlignment.Center;
-        empty.FlowDirection=english?FlowDirection.LeftToRight:FlowDirection.RightToLeft;
-        galleryEmpty=new Border{Child=empty,CornerRadius=new CornerRadius(12),Padding=new Thickness(12,6,12,6),
-            Background=DockArt.Ink("#C51C1E24"),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};
-        scene.Children.Add(galleryEmpty);
-        BindGalleryIcons();
+
         var hero=new StackPanel();
         hero.Children.Add(scene);
         var caption=new DockPanel{Margin=new Thickness(3,10,3,2)};
@@ -308,7 +262,7 @@ partial class GameDock {
         var title=LabelText(name+(locked?"   ·   "+product.Price:""),17,true);
         if(id!=0){title.FlowDirection=FlowDirection.LeftToRight;title.HorizontalAlignment=HorizontalAlignment.Left;}
         caption.Children.Add(title);hero.Children.Add(caption);
-        var panel=Surface(hero);panel.Padding=new Thickness(12);body.Children.Add(panel);
+        var panel=galleryCard=Surface(hero);panel.Padding=new Thickness(12);body.Children.Add(panel);
         var tabs=new System.Windows.Controls.Primitives.UniformGrid {Rows=1,Margin=new Thickness(0,9,0,12)};
         for(int i=0;i<=2;i++) {
             int pick=i;
