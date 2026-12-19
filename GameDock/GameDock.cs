@@ -20,8 +20,19 @@ using Forms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyCopyright("© 2026 bakR")]
 [assembly: System.Reflection.AssemblyTitle("GameDock")]
 [assembly: System.Reflection.AssemblyProduct("GameDock")]
-[assembly: System.Reflection.AssemblyFileVersion("1.12.1.0")]
+#if GAMEDOCK_LIVE
+[assembly: System.Reflection.AssemblyInformationalVersion("Development preview")]
+#else
+[assembly: System.Reflection.AssemblyFileVersion("1.13.0.0")]
+#endif
 partial class GameDock : Window {
+#if GAMEDOCK_LIVE
+    static readonly bool LivePreview=true;
+    const string InstanceMutex=@"Local\GameDock.LiveAppearance";
+#else
+    static readonly bool LivePreview=false;
+    const string InstanceMutex=@"Local\GameDock.FolderDock.1";
+#endif
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
@@ -67,13 +78,13 @@ partial class GameDock : Window {
         foreach (var display in screens) {
             keys.Add(display.DeviceName);
             choices.Add(T("شاشة ", "Display ") + display.DeviceName.Substring(display.DeviceName.LastIndexOf('Y') + 1)
-                + " (" + display.Bounds.Width + " × " + display.Bounds.Height + ")");
+                + " (\u200E" + display.Bounds.Width + " × " + display.Bounds.Height + "\u200E)");
         }
         if (!keys.Contains(selectedDisplay)) {
             keys.Add(selectedDisplay);
             choices.Add(T("الشاشة المحفوظة غير متصلة", "Saved display disconnected"));
         }
-        Section(body, T("عرض الشريط على", "Show dock on"), choices.ToArray(), keys.IndexOf(selectedDisplay), delegate(int i) {
+        ChoiceRow(body,T("الشاشة","Display"),"\uE7F4",choices.ToArray(),keys.IndexOf(selectedDisplay),delegate(int i) {
             try { Registry.SetValue(prefs, "Display", keys[i]); }
             catch (Exception e) { Alert(e.Message); return; }
             selectedDisplay = keys[i];
@@ -84,7 +95,7 @@ partial class GameDock : Window {
         Dispatcher.BeginInvoke(new Action(delegate {
             if (closing) return;
             ArrangeDisplays();
-            if (settingsWindow != null) DrawSettings();
+            if (settingsWindow != null) { KeepSettingsReachable(); DrawSettings(); }
         }));
     }
     void ArrangeDisplays() {
@@ -109,8 +120,11 @@ partial class GameDock : Window {
             dock.Position();
         }
         Fit(); Position();
+        if(gaming)ApplyGameVisibility();
+        QueueGameFocus();
     }
     void SyncMirrors(string setting) {
+        if(setting=="DockScene" || setting=="ForgePalette" || setting=="ForgeMetal")return; // RefreshScenes also rebuilds slot frames.
         foreach (var dock in mirrors) {
             dock.useTray = useTray; dock.english = english; dock.edge = edge;
             dock.theme = theme; dock.gradient = gradient; dock.visibleCount = visibleCount;
@@ -191,6 +205,7 @@ partial class GameDock : Window {
         return value is int ? Math.Max(min, Math.Min(max, (int)value)) : fallback;
     }
     void SavePreference(string name, int value) {
+        if(LivePreview)return;
         try { Registry.SetValue(prefs, name, value, RegistryValueKind.DWord); if (host == this) SyncMirrors(name); }
         catch (Exception e) { Alert(T("تعذّر حفظ الإعداد.", "Could not save this setting.") + "\n" + e.Message); }
     }
@@ -202,8 +217,21 @@ partial class GameDock : Window {
         } else panelPaint = Color(theme == 0 ? "#73212121" : "#F0141414");
         outlinePaint = Color(theme == 2 ? "#80EEEEEE" : theme == 1 ? "#64666666" : "#80DDDDDD");
         labelPaint = Brushes.White;
-        shell.Background = panelPaint;
-        shell.BorderBrush = outlinePaint;
+        if(theme==3){
+            bool light=LightWindows;
+            var accent=WindowsAccent();
+            panelPaint=Tint(light?"#F7F7F8":"#242426",accent,light?.07:.095,244);
+            outlinePaint=Tint(light?"#FFFFFF":"#CBCBD0",accent,.12,light?(byte)186:(byte)50);
+            labelPaint=light?Color("#22242A"):Brushes.White;
+            if(SystemParameters.HighContrast) {
+                panelPaint=SystemColors.WindowBrush;outlinePaint=SystemColors.WindowTextBrush;labelPaint=SystemColors.WindowTextBrush;
+            }
+        }
+        if(standardPreview!=null)standardPreview.Background=panelPaint;
+        shell.Background = Scene==2?Brushes.Transparent:panelPaint;
+        shell.BorderThickness=new Thickness(Scene==0?1:0);
+        shell.BorderBrush = Scene==0?outlinePaint:null;
+        PaintScene();
     }
     static System.Windows.Media.Color CaptionColor(System.Windows.Media.Color c) {
         return System.Windows.Media.Color.FromArgb(248,(byte)(c.R/3),(byte)(c.G/3),(byte)(c.B/3));
@@ -211,7 +239,7 @@ partial class GameDock : Window {
     readonly StackPanel row = new StackPanel();
     Dock edge = (Dock)Preference("DockEdge",(int)Dock.Bottom,0,3);
     bool Side { get { return edge == Dock.Left || edge == Dock.Right; } }
-    const int TileHeight = 49;
+    int TileHeight { get { return Scene==2?Slot:49; } }
     int Step { get { return Side ? TileHeight : Slot; } }
     double ScrollOffset { get { return Side ? strip.VerticalOffset : strip.HorizontalOffset; } }
     double ScrollLimit { get { return Side ? strip.ScrollableHeight : strip.ScrollableWidth; } }
@@ -224,9 +252,24 @@ partial class GameDock : Window {
         row.Orientation = access.Orientation = Side ? Orientation.Vertical : Orientation.Horizontal;
         strip.VerticalScrollBarVisibility = Side ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
         strip.HorizontalScrollBarVisibility = Side ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
-        ApplyAccess(); ApplyTheme();
+        ApplyTheme(); ApplyAccess();
+    }
+    int overflowKey=-1;
+    void UpdateOverflow() {
+        bool near=ScrollOffset>0.5,far=ScrollLimit-ScrollOffset>0.5;
+        int key=(Side?4:0)+(near?1:0)+(far?2:0);
+        if(overflowKey==key)return;
+        overflowKey=key;
+        if(!near && !far){strip.OpacityMask=null;return;}
+        var mask=new LinearGradientBrush {StartPoint=new Point(0,0),EndPoint=Side?new Point(0,1):new Point(1,0)};
+        mask.GradientStops.Add(new GradientStop(near?Colors.Transparent:Colors.Black,0));
+        mask.GradientStops.Add(new GradientStop(Colors.Black,.035));
+        mask.GradientStops.Add(new GradientStop(Colors.Black,.965));
+        mask.GradientStops.Add(new GradientStop(far?Colors.Transparent:Colors.Black,1));
+        mask.Freeze();strip.OpacityMask=mask;
     }
     void StartScroll(int delta) {
+        if(!SystemParameters.ClientAreaAnimation){ScrollTo(Math.Max(0,Math.Min(ScrollLimit,ScrollOffset-Step*delta/120.0)));return;}
         if (!motion.IsRunning) targetOffset = scrollPosition = ScrollOffset;
         targetOffset = Math.Max(0, Math.Min(ScrollLimit, targetOffset - Step * delta / 120.0));
         if (!motion.IsRunning && targetOffset != scrollPosition) {
@@ -297,14 +340,17 @@ partial class GameDock : Window {
     readonly Dictionary<string,FileSystemWatcher> gameWatchers = new Dictionary<string,FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
     bool scanning, rescan;
     int retryCount;
-    void ScanGames() {
-        if (host != this) { host.ScanGames(); return; }
+    void ScanGames() { ScanGames(false); }
+    void ScanGames(bool manual) {
+        if (host != this) { host.ScanGames(manual); return; }
         if (!automatic || closing) return;
+        if (!manual && gaming) {scanDeferred=true;return;}
         if (scanning) { rescan = true; return; }
         scanning = true;
         System.Threading.Tasks.Task.Factory.StartNew<GameScan>(GameScan.Read).ContinueWith(task => Dispatcher.BeginInvoke(new Action(delegate {
             scanning = false;
             if (closing || !automatic) return;
+            if(!manual && gaming){scanDeferred=true;return;}
             if (!task.IsFaulted) {
                 var result = task.Result;
                 bool addedWatcher = false;
@@ -328,8 +374,8 @@ partial class GameDock : Window {
                 // Keep the current dock during a short-lived manifest rewrite.
                 if (!result.Retry || retryCount>=2 || detected.Games.Count==0) {
                     var previous=detected;
-                    detected=result;
-                    FocusFps();
+                    detected=result;rejectedUntil=0;
+                    QueueGameFocus();
                     var list=Entries();
                     if(!entries.SequenceEqual(list,Paths) || list.Any(id=>{
                         if(DockPins.IsPin(id) || SelectedMinecraft(id)) return false;
@@ -522,6 +568,7 @@ partial class GameDock : Window {
     Button dragOrigin;
     Point dragStart;
     void EnableDrag(Button tile, string path) {
+        if(LivePreview)return;
         bool desktopDrop = false;
         tile.QueryContinueDrag += delegate(object sender, QueryContinueDragEventArgs e) {
             if (ownDrag && !e.EscapePressed && (e.KeyStates & DragDropKeyStates.LeftMouseButton) == 0 && OverDesktop()) {
@@ -737,7 +784,7 @@ partial class GameDock : Window {
                 : new Point(center,edge == Dock.Top ? tileSize.Height + 4 : -bubbleSize.Height - 4);
             return new[] { new CustomPopupPlacement(anchor, Side ? PopupPrimaryAxis.Vertical : PopupPrimaryAxis.Horizontal) };
         };
-        tipLabel = new TextBlock { FontFamily = new FontFamily("Segoe UI"), FontWeight = FontWeights.SemiBold,
+        tipLabel = new TextBlock { FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontWeight = FontWeights.SemiBold,
             TextAlignment = TextAlignment.Center, FontSize = 12, MaxWidth = 360, TextTrimming = TextTrimming.CharacterEllipsis };
         var bubble = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1),
             Padding = new Thickness(11,5,11,6), Child = tipLabel };
@@ -765,21 +812,28 @@ partial class GameDock : Window {
         ToolTipService.SetPlacementTarget(tile, tile);
         ToolTipService.SetInitialShowDelay(tile, 220);
         var element = content as FrameworkElement;
-        if (lift && element != null) {
+        if (lift && element != null && Scene!=2 && SystemParameters.ClientAreaAnimation) {
             var shift = new TranslateTransform();
             element.RenderTransform = shift;
-            tile.MouseEnter += delegate { Lift(shift, -4); };
-            tile.MouseLeave += delegate { Lift(shift, 0); };
+            tile.MouseEnter += delegate { if(!host.gaming)Lift(shift, -3); };
+            tile.MouseLeave += delegate { if(!host.gaming)Lift(shift, 0); };
         }
         tile.MouseEnter += delegate { tile.Background = Color("#32FFFFFF"); };
         tile.MouseLeave += delegate { tile.Background = Brushes.Transparent; };
         System.Windows.Automation.AutomationProperties.SetName(tile, name);
+        if(lift && Scene==2 && element!=null) {
+            tile.Content=null;var slot=ForgeSlot(element,host.forgePalette,host.forgeMetal);
+            slot.Width=Slot;slot.Height=TileHeight;tile.Content=slot;
+            if(selectedSlot==null)SelectSlot(slot);
+            tile.MouseEnter+=delegate{SelectSlot(slot);};
+            tile.GotKeyboardFocus+=delegate{SelectSlot(slot);};
+        }
         tile.Click += delegate { action(); };
         return tile;
     }
     void Lift(TranslateTransform transform, double amount) {
         double end = edge == Dock.Top || edge == Dock.Left ? -amount : amount;
-        var animation = new DoubleAnimation(Side ? transform.X : transform.Y, end, TimeSpan.FromMilliseconds(155)) {
+        var animation = new DoubleAnimation(Side ? transform.X : transform.Y, end, TimeSpan.FromMilliseconds(115)) {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
         transform.BeginAnimation(Side ? TranslateTransform.XProperty : TranslateTransform.YProperty, animation);
@@ -793,7 +847,7 @@ partial class GameDock : Window {
     }
     void ReleaseTray() {
         if (tray == null) return;
-        tray.Visible = false; tray.Dispose(); tray = null;
+        tray.Visible = false; if(tray.ContextMenuStrip!=null)tray.ContextMenuStrip.Dispose(); tray.Dispose(); tray = null;
         logo.Dispose(); logo = null;
         if(updateLogo!=null) {updateLogo.Dispose();updateLogo=null;}
     }
@@ -807,7 +861,7 @@ partial class GameDock : Window {
         }
         tray.Icon = logo;
         tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) {
-            if (e.Button == Forms.MouseButtons.Left || e.Button == Forms.MouseButtons.Right) OpenSettings();
+            if (e.Button == Forms.MouseButtons.Left) OpenSettings();
         };
     }
     System.Drawing.Icon UpdateTrayIcon() {
@@ -826,6 +880,9 @@ partial class GameDock : Window {
         access.Children.Clear();
         if (useTray && host == this) {
             if (tray == null) CreateTray();
+            var previousMenu=tray.ContextMenuStrip;
+            tray.ContextMenuStrip=TrayActions();
+            if(previousMenu!=null)previousMenu.Dispose();
             tray.Text = T("GameDock — الإعدادات", "GameDock — Settings");
             if(host.NotifyUpdate) tray.Text=T("GameDock — تحديث متاح","GameDock — Update available");
             tray.Icon=host.NotifyUpdate?UpdateTrayIcon():logo;
@@ -834,6 +891,7 @@ partial class GameDock : Window {
         access.Visibility = useTray ? Visibility.Collapsed : Visibility.Visible;
         if (!useTray) {
             var button = Tile(Dots(), T("الإعدادات", "Settings"), OpenSettings);
+            if(!LivePreview)button.ContextMenu=DockActions();
             if (Side) button.Height = 33; else button.Width = 33;
             if(host.NotifyUpdate) {
                 var content=new Grid();var dots=button.Content as UIElement;button.Content=null;
@@ -842,6 +900,11 @@ partial class GameDock : Window {
                     HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top});
                 button.Content=content;
             }
+            if(theme==3) {
+                button.Foreground=labelPaint;
+                var dots=button.Content as Panel;
+                if(dots!=null)foreach(var dot in dots.Children.OfType<System.Windows.Shapes.Ellipse>())dot.Fill=labelPaint;
+            }
             access.Children.Add(button);
             access.Children.Add(new Border { Width = Side ? 24 : 1, Height = Side ? 1 : 24, Background = Color("#60DDDDDD"), Margin = Side ? new Thickness(0,2,0,6) : new Thickness(2,0,6,0) });
         }
@@ -849,61 +912,11 @@ partial class GameDock : Window {
     }
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-    void SyncColors() {
-        if (settingsWindow == null) return;
-        const string personalize = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-        bool light = !Object.Equals(ReadSetting(personalize, "AppsUseLightTheme", 1), 0);
-        IntPtr handle = new WindowInteropHelper(settingsWindow).Handle;
-        if (handle != IntPtr.Zero) {
-            int dark = light ? 0 : 1;
-            if (DwmSetWindowAttribute(handle,20,ref dark,4) != 0)
-                DwmSetWindowAttribute(handle,19,ref dark,4);
-        }
-        var r = settingsWindow.Resources;
-        r["Panel"] = Color(light ? "#FFFFFF" : "#202020");
-        r["Text"] = Color(light ? "#202020" : "#F5F5F5");
-        r["Button"] = Color(light ? "#EFEFEF" : "#303030");
-        r["Selected"] = Color(light ? "#FFFFFF" : "#F4F4F4");
-        r["ActiveText"] = Color("#202020");
-        r["ActiveStroke"] = Color(light ? "#666666" : "#FFFFFF");
-        r["ActiveHover"] = Color("#E7E7E7");
-        r["Rail"] = Color(light ? "#777777" : "#AAAAAA");
-        r["ThumbStroke"] = Color(light ? "#555555" : "#777777");
-        r["Hover"] = Color(light ? "#E2E2E2" : "#414141");
-    }
+
     void WindowsPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) {
-        if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(SyncColors));
+        if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(RefreshWindowsTheme),DispatcherPriority.Background);
     }
-    Button SettingButton(string caption, Action click, bool selected) {
-        var btn = new Button { Content = caption, Margin = new Thickness(2), Padding = new Thickness(10,6,10,6),
-            MinHeight = 33, Cursor = Cursors.Hand };
-        btn.SetResourceReference(Control.ForegroundProperty, selected ? "ActiveText" : "Text");
-        btn.SetResourceReference(Control.BackgroundProperty, selected ? "Selected" : "Button");
-        var frame = new FrameworkElementFactory(typeof(Border));
-        frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        frame.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-        if (selected) frame.SetResourceReference(Border.BorderBrushProperty,"ActiveStroke");
-        frame.SetValue(Border.PaddingProperty, new Thickness(10,6,10,6));
-        frame.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") {
-            RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
-        var content = new FrameworkElementFactory(typeof(ContentPresenter));
-        content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        frame.AppendChild(content);
-        btn.Template = new ControlTemplate(typeof(Button)) { VisualTree = frame };
-        btn.MouseEnter += delegate { btn.SetResourceReference(Control.BackgroundProperty,selected ? "ActiveHover" : "Hover"); };
-        btn.MouseLeave += delegate { btn.SetResourceReference(Control.BackgroundProperty,selected ? "Selected" : "Button"); };
-        btn.Click += delegate { click(); };
-        return btn;
-    }
-    void Section(StackPanel body, string title, string[] choices, int current, Action<int> select) {
-        body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2,10,2,3) });
-        var row = new WrapPanel();
-        for (int i = 0; i < choices.Length; i++) {
-            int choice = i;
-            row.Children.Add(SettingButton(choices[i], delegate { select(choice); DrawSettings(); }, i == current));
-        }
-        body.Children.Add(row);
-    }
+
     // Keep the slider functional through WPF's standard Track, Thumb and routed commands.
     static ControlTemplate sliderTemplate;
     static ControlTemplate NeutralSlider { get { return sliderTemplate ?? (sliderTemplate = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(
@@ -950,6 +963,7 @@ partial class GameDock : Window {
         var c = colors[gradient ? activeColor : 0];
         Action changed = delegate {
             ApplyTheme(); preview.Background=panelPaint;
+            if(standardPreview!=null)standardPreview.Background=panelPaint;
             SavePreference(c.Key+"Hue",c.Hue); SavePreference(c.Key+"Saturation",c.Saturation);
             SavePreference(c.Key+"Brightness",c.Brightness);
         };
@@ -987,8 +1001,8 @@ partial class GameDock : Window {
         dock.Closed+=delegate {if(!source.IsDisposed) source.RemoveHook(layerHook);};
         SetDockLayer(dock,dock.Topmost);
     }
-    void AddSwitch(StackPanel body,string label,bool enabled,Action<bool> changed) {
-        var switchRow=new DockPanel {Margin=new Thickness(2,10,2,3)};
+    void AddSwitch(StackPanel body,string label,bool enabled,Action<bool> changed,string glyph=null) {
+        var switchRow=new DockPanel {Margin=new Thickness(15,12,15,12)};
         var knob=new Border {Width=14,Height=14,CornerRadius=new CornerRadius(7),Margin=new Thickness(3),Background=Brushes.White};
         var track=new Border {Width=36,Height=20,CornerRadius=new CornerRadius(10),Child=knob};
         var toggle=new ToggleButton {Content=track,IsChecked=enabled,VerticalAlignment=VerticalAlignment.Center,
@@ -998,7 +1012,8 @@ partial class GameDock : Window {
         System.Windows.Automation.AutomationProperties.SetName(toggle,label);
         Action paint=delegate {
             knob.HorizontalAlignment=enabled ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            track.Background=enabled ? Color("#217B66") : Color("#737780");
+            track.SetResourceReference(Border.BackgroundProperty,enabled?"Accent":"Rail");
+            knob.SetResourceReference(Border.BackgroundProperty,enabled?"Panel":"Card");
         };
         paint();
         toggle.Click+=delegate {
@@ -1006,74 +1021,44 @@ partial class GameDock : Window {
             changed(enabled); paint();
         };
         DockPanel.SetDock(toggle,Dock.Right); switchRow.Children.Add(toggle);
-        switchRow.Children.Add(new TextBlock {Text=label,VerticalAlignment=VerticalAlignment.Center});
-        body.Children.Add(switchRow);
+        if(glyph!=null)SideItem(switchRow,RowGlyph(glyph),Dock.Left);
+        var text=LabelText(label,14);text.Margin=new Thickness(0,0,8,0);switchRow.Children.Add(text);
+        var card=Surface(switchRow);card.Margin=new Thickness(0,0,0,8);body.Children.Add(card);
     }
     int settingsPage;
-    void DrawSettings() {
-        var w = settingsWindow;
-        w.Title = T("إعدادات GameDock", "GameDock settings");
-        w.FlowDirection = english ? FlowDirection.LeftToRight : FlowDirection.RightToLeft;
 
-        var layout=new DockPanel {Margin=new Thickness(14)};
-        var nav=new StackPanel {Width=104,Margin=new Thickness(0,0,8,0)};
-        string[] pages={T("عام","General"),T("المكتبة","Library"),T("الألعاب","Games"),T("المظهر","Appearance"),T("عن التطبيق","About")};
-        nav.Children.Add(new TextBlock {Text="GameDock",FontSize=17,FontWeight=FontWeights.Bold,Margin=new Thickness(4,1,4,14)});
-        for(int i=0;i<pages.Length;i++) {
-            int page=i;
-            string label=pages[i]+(i==4 && NotifyUpdate ? " •" : "");
-            var tab=SettingButton(label,delegate {settingsPage=page; minecraftDetails=false; DrawSettings();},page==settingsPage);
-            nav.Children.Add(tab);
-        }
-        DockPanel.SetDock(nav,Dock.Left); layout.Children.Add(nav);
-        var body=new StackPanel {Margin=new Thickness(6,0,6,6)};
-        if(settingsPage!=4 && NotifyUpdate) body.Children.Add(SettingButton(
-            T("تحديث متاح — ","Update available — ")+published,delegate {settingsPage=4;DrawSettings();},false));
-        Heading(body,settingsPage==2 && minecraftDetails ? "Minecraft" : pages[settingsPage]);
-        switch(settingsPage) {
-            case 0: DrawDockSettings(body); DrawGeneralSettings(body); break;
-            case 1: DrawLibrarySettings(body); break;
-            case 2: DrawGameSettings(body); break;
-            case 3: DrawAppearanceSettings(body); break;
-            default: DrawAbout(body); break;
-        }
-        layout.Children.Add(new ScrollViewer {VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=body});
-        w.Content=layout;
-    }
+    bool moreOptions;
     void DrawDockSettings(StackPanel body) {
+        PositionPicker(body);
+        AddSwitch(body,T("تشغيل مع ويندوز","Start with Windows"),StartsWithWindows(),delegate(bool on){SetStartup();DrawSettings();},"\uE7E8");
         AddDisplaySetting(body);
         AddSwitch(body,T("دائمًا في المقدّمة","Always on top"),Topmost,delegate(bool enabled) {
-            ApplyTopmost(enabled);
-            SavePreference("AlwaysOnTop",enabled ? 1 : 0);
-        });
-        Detail(body,T("افتراضيًا يبقى الشريط خلف نوافذ التطبيقات. فعّل هذا الخيار لإبقائه فوقها على كل الشاشات. موضع الشريط وعدّاد FPS لهما إعدادان مستقلان.","By default, app windows cover the dock. Turn this on to keep the dock above them on all displays. Dock position and the FPS counter are separate settings."));
-        AddSwitch(body,T("إظهار الشريط في Alt+Tab","Show dock in Alt+Tab"),showInSwitcher,delegate(bool enabled) {
-            showInSwitcher=enabled; SetSwitcher(this,enabled);
-            SavePreference("ShowInSwitcher",enabled ? 1 : 0);
-        });
-        Section(body,T("مكان الشريط","Dock position"),
-            new[] { T("يسار","Left"),T("فوق","Top"),T("يمين","Right"),T("تحت","Bottom") },(int)edge,
-            delegate(int i) {
-                if (i == (int)edge) return;
-                double index = ScrollOffset / Step;
-                edge = (Dock)i; SavePreference("DockEdge",i);
-                SetEdgeLayout(); Refresh(); UpdateLayout(); ScrollTo(index * Step); Position();
-            });
+            ApplyTopmost(enabled); SavePreference("AlwaysOnTop",enabled ? 1 : 0);
+        },"\uE718");
     }
     void DrawGeneralSettings(StackPanel body) {
-        Section(body, T("مكان الإعدادات","Settings access"),
-            new[] { T("⋯ على الشريط","⋯ On the dock"), T("أيقونة بجانب الساعة","System tray icon") }, useTray ? 1 : 0,
-            delegate(int i) { useTray = i == 1; ApplyAccess(); SavePreference("TrayAccess", i); });
-        Section(body, T("اللغة","Language"), new[] { "العربية", "English" }, english ? 1 : 0,
+        ChoiceRow(body,T("اللغة","Language"),"\uE774",new[] { "العربية", "English" },english?1:0,
             delegate(int i) { english = i == 1; SavePreference("English",i); ApplyAccess(); Refresh(); });
-        bool starts = StartsWithWindows();
-        body.Children.Add(SettingButton(T("تشغيل مع ويندوز","Start with Windows") + (starts ? "  ✓" : ""),
-            delegate { SetStartup(); DrawSettings(); }, starts));
-        body.Children.Add(SettingButton(T("خروج من التطبيق","Quit GameDock"), Close, false));
+        string label=T("خيارات إضافية","More options");
+        var more=ActionButton(label,delegate{moreOptions=!moreOptions;DrawSettings();},false,"Panel","Hover");
+        more.HorizontalAlignment=HorizontalAlignment.Left;
+        more.Content=WithSymbol(label,moreOptions?"\uE70E":"\uE70D");
+        more.SetResourceReference(ForegroundProperty,"Accent");more.BorderThickness=new Thickness(0);
+        body.Children.Add(more);
+        if(!moreOptions)return;
+        ChoiceRow(body,T("فتح الإعدادات","Settings access"),"\uE713",
+            new[]{T("⋯ على الشريط","⋯ On the dock"),T("أيقونة بجانب الساعة","System tray icon")},useTray?1:0,
+            delegate(int i){useTray=i==1;ApplyAccess();SavePreference("TrayAccess",i);});
+        AddSwitch(body,T("إظهار الشريط في Alt+Tab","Show dock in Alt+Tab"),showInSwitcher,delegate(bool enabled) {
+            showInSwitcher=enabled; SetSwitcher(this,enabled); SavePreference("ShowInSwitcher",enabled?1:0);
+        },"\uE7C4");
     }
     void DrawAppearanceSettings(StackPanel body) {
-        Section(body, T("شكل الشريط","Dock appearance"), new[] { T("شفاف","Transparent"),T("أسود","Black"),T("ملوّن","Color") }, theme,
-            delegate(int i) { theme = i; ApplyTheme(); SavePreference("Theme",i); });
+        DrawSceneShop(body);
+        if(galleryDetail!=0)return;
+        if(Scene!=0)body.Children.Add(SettingButton(T("تفعيل الشريط العادي","Apply standard dock"),delegate{SetScene(0);},false));
+        Section(body,T("لون الشريط","Dock color"),new[]{T("حسب ويندوز","Windows"),T("شفاف","Transparent"),T("أسود","Black"),T("مخصّص","Custom")},(theme+1)%4,
+            delegate(int i){theme=(i+3)%4;ApplyTheme();ApplyAccess();SavePreference("Theme",theme);});
         if (theme == 2) ColorEditor(body);
         var count = new TextBlock { Margin = new Thickness(2,10,2,4) };
         string prefix = T("عدد الأيقونات الظاهرة · ","Visible icons · ");
@@ -1101,7 +1086,7 @@ partial class GameDock : Window {
         if (automatic) {
             var actions=new WrapPanel();
             actions.Children.Add(SettingButton(T("إضافة تطبيق أو ملف…","Add app or file…"),PickItems,false));
-            actions.Children.Add(SettingButton(T("تحديث قائمة الألعاب","Refresh detected games"),ScanGames,false));
+            actions.Children.Add(SettingButton(T("تحديث قائمة الألعاب","Refresh detected games"),delegate{ScanGames(true);},false));
             body.Children.Add(actions);
         }
         else body.Children.Add(files);
@@ -1112,54 +1097,71 @@ partial class GameDock : Window {
             },false));
     }
     void OpenSettings() {
-        host.settingsAnchor = this;
+        if(host.settingsWindow==null)host.settingsAnchor = this;
         host.ShowSettings();
     }
     void ShowSettings() {
-        if (settingsWindow != null) { PositionSettings(); settingsWindow.Activate(); return; }
-        var w = new Window { Owner = this, Topmost = this.Topmost, Width = Math.Min(555,settingsAnchor.WorkArea.Width), Height=Math.Min(455,settingsAnchor.WorkArea.Height-12),
+        if (settingsWindow != null) { if(settingsWindow.WindowState==WindowState.Minimized)settingsWindow.WindowState=WindowState.Normal; settingsWindow.Activate(); return; }
+        var w = new Window { Owner = this, Topmost = this.Topmost, Width = Math.Min(SettingsWidth,settingsAnchor.WorkArea.Width), Height=Math.Min(SettingsHeight,settingsAnchor.WorkArea.Height-12),
             MaxHeight = settingsAnchor.WorkArea.Height - 12, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.Manual, FontFamily = new FontFamily("Segoe UI") };
+            WindowStartupLocation = WindowStartupLocation.Manual, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI") };
+        if(!LivePreview) {
+            w.WindowStyle=WindowStyle.None;w.AllowsTransparency=true;w.Background=Brushes.Transparent;
+        }
         using (var source = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("GameDock.WhiteGlyph.ico")) {
             var frame = BitmapFrame.Create(source,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
             frame.Freeze(); w.Icon = frame;
         }
 
         settingsWindow = w;
+        galleryDetail=Scene;
         SyncColors();
-        w.SetResourceReference(Window.BackgroundProperty, "Panel");
+        if(LivePreview)w.SetResourceReference(Window.BackgroundProperty, "Panel");
         w.SetResourceReference(Window.ForegroundProperty, "Text");
-        w.SizeChanged += delegate { PositionSettings(); };
+        w.SizeChanged += delegate {
+            if(!LivePreview && (w.Width<720)!=drawnNarrow)DrawSettings();
+        };
+        w.PreviewKeyDown+=delegate(object sender,KeyEventArgs e) {
+            if(e.Key==Key.Escape){e.Handled=true;w.Close();}
+        };
         w.SourceInitialized += delegate { SetSwitcher(w,false); SyncColors(); };
-        w.Activated += delegate { SyncColors(); };
-        SystemEvents.UserPreferenceChanged += WindowsPreferenceChanged;
-        w.Closed += delegate { SystemEvents.UserPreferenceChanged -= WindowsPreferenceChanged;
-            settingsWindow = null; sliderTemplate = null; };
-        DrawSettings(); w.Show(); w.Activate();
+        w.Activated += delegate { SyncColors();UpdatePreviewVisibility(); };
+        w.StateChanged+=delegate{UpdatePreviewVisibility();};
+        w.Deactivated+=delegate{UpdatePreviewVisibility();};
+        w.Closed += delegate { StopGalleryPreview();
+            settingsWindow = null; pageScroll=null;standardPreview=null; drawnPage=-1; sliderTemplate = null; ResumeDockPreview(); };
+        DrawSettings(); PlaceSettings(w,settingsAnchor.WorkArea); w.Show(); w.Activate();
     }
     GameDock(GameDock owner = null, Forms.Screen display = null) {
         host = owner ?? this;
+        MouseEnter+=delegate{CheckReefVisibility();};
+        if(owner==null)passes=Array.ConvertAll(AppearanceProduct.Catalog,p=>new AppearancePass(p));
         Topmost = owner==null ? Preference("AlwaysOnTop",0,0,1)==1 : owner.Topmost;
         ShowActivated=false;
         screen = display ?? Forms.Screen.PrimaryScreen;
         settingsAnchor = this;
         SourceInitialized += delegate { AttachDockLayer(this);SetSwitcher(this,host==this && showInSwitcher); };
         Title = "GameDock"; WindowStyle = WindowStyle.None; AllowsTransparency = true;
-        Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false;
+        Background = null; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false;
         SizeToContent = SizeToContent.WidthAndHeight;
-        theme = Preference("Theme", 0, 0, 2);
+        theme = Preference("Theme", 3, 0, 3);
         visibleCount = Preference("VisibleCount", 12, 1, 24);
         english = Preference("English",0,0,1) == 1;
         useTray = Preference("TrayAccess",0,0,1) == 1;
-        strip.ScrollChanged += delegate { ShowVisibleTiles(); };
+        if(LivePreview){
+            selectedScene=galleryDetail=1;settingsPage=3;edge=Dock.Bottom;useTray=false;Topmost=true;
+            fpsEnabled=false;reefMotion=true;reefBubbles=true;
+            selectedDisplay="primary";Title="GameDock Live";
+        }
+        strip.ScrollChanged += delegate { UpdateOverflow();ShowVisibleTiles();host.RefreshGalleryIcons(); };
         strip.Content = icons;
         row.Children.Add(access);
         SetEdgeLayout();
         row.Children.Add(strip);
         shell.BorderThickness = new Thickness(1); shell.CornerRadius = new CornerRadius(18);
-        shell.Padding = new Thickness(6,4,6,4); shell.Child = row;
+        row.Margin=new Thickness(6,4,6,4);ClipScene(sceneFrame,16);shell.Child=sceneFrame;
         Content = shell; ApplyTheme();
-        AllowDrop = true; PreviewDragOver += Dragging; PreviewDrop += Dropped;
+        AllowDrop = !LivePreview; PreviewDragOver += Dragging; PreviewDrop += Dropped;
         DragLeave += delegate { ClearMarker(); };
         PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs e) {
             StartScroll(e.Delta); e.Handled = true;
@@ -1167,11 +1169,20 @@ partial class GameDock : Window {
         timer.Tick += delegate {
             timer.Stop();
             System.Threading.Interlocked.Exchange(ref folderRefreshPending,0);
-            if (!closing) { if (automatic) ScanGames(); else Refresh(); }
+            if (!closing) { if(gaming){if(automatic)scanDeferred=true;else refreshDeferred=true;return;}
+            if (automatic) ScanGames(); else Refresh(); }
         };
         Loaded += delegate {
             if (host != this) return;
-            if(fpsEnabled) StartFps();
+            if(LivePreview){
+                try {if(File.Exists(settings))folder=File.ReadAllText(settings);}catch(IOException){}
+                if(!Directory.Exists(folder))automatic=true;
+                Refresh();if(automatic)ScanGames();
+                Dispatcher.BeginInvoke(new Action(OpenSettings),DispatcherPriority.ApplicationIdle);
+                return;
+            }
+            WatchGames();
+            StartPassChecks();
             StartupUpdateCheck();
             updateClock=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromHours(24)};
             updateClock.Tick+=delegate {StartupUpdateCheck();};updateClock.Start();
@@ -1185,15 +1196,18 @@ partial class GameDock : Window {
         SizeChanged += delegate { Position(); };
         if (host == this) {
             SystemParameters.StaticPropertyChanged += SystemChanged;
+            SystemEvents.UserPreferenceChanged+=WindowsPreferenceChanged;
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
             System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged+=NetworkChanged;
         }
         Closed += delegate {
-            closing = true; ReleaseTray(); StopGameWatchers();
+            closing = true; StopWatchingGames();StopReefWatch(); ReleaseTray(); StopGameWatchers();
             if (host == this) {
                 StopFps();
+                if(passClock!=null)passClock.Stop();
                 if(updateClock!=null) updateClock.Stop();
                 if(updateDownload!=null) updateDownload.Cancel();
+                SystemEvents.UserPreferenceChanged-=WindowsPreferenceChanged;
                 SystemEvents.DisplaySettingsChanged -= DisplayChanged;
                 System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged-=NetworkChanged;
                 foreach (var mirror in mirrors.ToArray()) mirror.Close();
@@ -1203,35 +1217,42 @@ partial class GameDock : Window {
     }
     void SystemChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e) {
         if (e.PropertyName == "WorkArea") DisplayChanged(sender, EventArgs.Empty);
+        if(e.PropertyName=="WindowGlassColor" || e.PropertyName=="HighContrast")WindowsPreferenceChanged(sender,null);
     }
     void Position() {
         var area = WorkArea;
         Left = edge == Dock.Left ? area.Left + 8 : edge == Dock.Right ? area.Right - ActualWidth - 8 : area.Left + (area.Width - ActualWidth)/2;
         Top = edge == Dock.Top ? area.Top + 8 : edge == Dock.Bottom ? area.Bottom - ActualHeight - 8 : area.Top + (area.Height - ActualHeight)/2;
-        PositionSettings();
     }
     void NetworkChanged(object sender,System.Net.NetworkInformation.NetworkAvailabilityEventArgs e) {
         if(!e.IsAvailable || Dispatcher.HasShutdownStarted) return;
         GameArtwork.NetworkRestored();
-        Dispatcher.BeginInvoke(new Action(delegate {if(!closing && downloadIcons && IsLoaded) Refresh();}));
+        Dispatcher.BeginInvoke(new Action(delegate {if(!closing && downloadIcons && IsLoaded){if(gaming)refreshDeferred=true;else Refresh();}}));
     }
-    void PositionSettings() {
-        var w = settingsWindow;
-        if (w == null || w.ActualWidth == 0 || w.ActualHeight == 0) return;
-        var anchor = settingsAnchor;
-        var area = anchor.WorkArea;
-        w.Width = Math.Min(555, area.Width);
-        w.MaxHeight = Math.Max(1, area.Height - 12);
-        double Left = anchor.Left, Top = anchor.Top, ActualWidth = anchor.ActualWidth, ActualHeight = anchor.ActualHeight;
-        double x = edge == Dock.Left ? Left + ActualWidth + 6 : edge == Dock.Right ? Left - w.ActualWidth - 6 : Left + (ActualWidth-w.ActualWidth)/2;
-        double y = edge == Dock.Top ? Top + ActualHeight + 6 : edge == Dock.Bottom ? Top - w.ActualHeight - 6 : Top + (ActualHeight-w.ActualHeight)/2;
-        w.Left = Math.Max(area.Left,Math.Min(area.Right-w.ActualWidth,x));
-        w.Top = Math.Max(area.Top,Math.Min(area.Bottom-w.ActualHeight,y));
+    // Position once. Changing the dock edge, icon count or page never repositions an open window.
+    static void PlaceSettings(Window w,Rect area) {
+        w.Width=Math.Min(LivePreview?550:SettingsWidth,Math.Max(1,area.Width-16));
+        w.MaxHeight=Math.Max(1,area.Height-16);
+        w.Height=Math.Min(w.Height,w.MaxHeight);
+        w.Left=Math.Round(area.Left+(area.Width-w.Width)/2);
+        w.Top=Math.Round(area.Top+(area.Height-w.Height)/2);
+    }
+    void KeepSettingsReachable() {
+        var w=settingsWindow;
+        if(w==null || w.WindowState!=WindowState.Normal)return;
+        var grip=new Rect(w.Left+24,w.Top+12,Math.Max(1,w.ActualWidth-220),36);
+        double scale=SystemParameters.PrimaryScreenWidth/Forms.Screen.PrimaryScreen.Bounds.Width;
+        foreach(var s in Forms.Screen.AllScreens){
+            var a=s.WorkingArea;
+            var visible=Rect.Intersect(grip,new Rect(a.X*scale,a.Y*scale,a.Width*scale,a.Height*scale));
+            if(visible.Width>=64 && visible.Height>=16)return;
+        }
+        PlaceSettings(w,settingsAnchor.WorkArea);
     }
     void Fit() {
         var area = WorkArea;
         double available = (Side ? area.Height : area.Width) - (useTray ? 30 : 76);
-        int count = Math.Max(1,Math.Min(visibleCount,(int)(available / Step)));
+        int count = Math.Max(1,Math.Min(Scene==2?9:visibleCount,(int)(available / Step)));
         strip.MaxWidth = Side ? Double.PositiveInfinity : count * Step;
         strip.MaxHeight = Side ? count * Step : Double.PositiveInfinity;
     }
@@ -1284,14 +1305,15 @@ partial class GameDock : Window {
         loaded=async delegate {
                 box.Loaded-=loaded;
                 if(String.IsNullOrWhiteSpace(title)) return;
+                if(host.gaming){host.refreshDeferred=true;return;}
                 bool repaired=Object.Equals(ReadSetting(prefs+@"\Artwork",GameArtwork.Normalize(title),0),1);
                 if(art!=null && source!=null) await GameArtwork.RememberLocal(title,steamId,source,art);
-                if(art!=null && !repaired) return;
+                if(!box.IsLoaded || (art!=null && !repaired)) return;
                 BitmapSource fallback=null;
                 if(repaired) fallback=await GameArtwork.Get(title,steamId,false,null,false);
                 if(fallback==null && art==null) {
                     fallback=await GameArtwork.LastLocal(title,steamId);
-                    if(fallback==null) fallback=await GameArtwork.Get(title,steamId,false,minecraftJar,host.downloadIcons);
+                    if(fallback==null && box.IsLoaded)fallback=await GameArtwork.Get(title,steamId,false,minecraftJar,host.downloadIcons && !host.gaming);
                 }
                 if(fallback!=null && box.IsLoaded) {
                     box.Children.Clear();
@@ -1359,25 +1381,37 @@ partial class GameDock : Window {
             if (visibleTiles.ContainsKey(i)) continue;
             var tile = EntryTile(i); visibleTiles.Add(i,tile); icons.Children.Add(tile);
         }
+        host.RefreshGalleryIcons();
     }
     void Refresh() {
         if (host != this) { host.Refresh(); return; }
         bool failed = false;
         string[] list;
         try { list = Entries(); } catch (Exception) { list = new string[0]; failed = true; }
-        FocusFps();
+        QueueGameFocus();
         RenderEntries(list, failed);
         foreach (var dock in mirrors) { dock.folder = folder; dock.RenderEntries(list, failed); }
     }
     void RenderEntries(string[] list, bool failed) {
         entries = list;
+        host.RefreshGalleryIcons();
         StopScroll();
         double offset = ScrollOffset;
         dragOrigin = null; firstTile = lastTile = -1; visibleTiles.Clear(); icons.Children.Clear(); Fit();
-        int count = Math.Max(1,entries.Length);
+        int count = LivePreview && entries.Length==0?DockArt.Items.Length:Math.Max(1,entries.Length);
+        SelectSlot(null);
+        if(Scene==2){
+            for(int i=count;i<9;i++){
+                var blank=ForgeSlot(null,host.forgePalette,host.forgeMetal);
+                blank.Width=Slot;blank.Height=TileHeight;
+                Canvas.SetLeft(blank,Side?0:i*Slot);Canvas.SetTop(blank,Side?i*TileHeight:0);icons.Children.Add(blank);
+            }
+            count=Math.Max(count,9);
+        }
         icons.Width = Side ? Slot : Slot*(double)count;
         icons.Height = Side ? TileHeight*(double)count : TileHeight;
         if (entries.Length != 0) ShowVisibleTiles();
+        else if(LivePreview)ShowSampleTiles();
         else if (host.automatic) icons.Children.Add(Tile("+",T("أضف تطبيقًا أو اسحبه إلى الشريط","Add an app or drag it onto the dock"),PickItems));
         else if (failed) icons.Children.Add(Tile("…", T("تعذّرت قراءة المجلد. اختر مجلداً آخر", "Folder unavailable. Choose another folder"), Choose));
         else {
@@ -1402,12 +1436,12 @@ partial class GameDock : Window {
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
     static extern void SHChangeNotify(int eventId,uint flags,string path,IntPtr unused);
     [STAThread] static void Main(string[] args) {
+        if(args.Length>0 && args[0]=="--restart" && !WaitForPrevious(args))return;
         if(args.Length==1 && args[0]=="--setup-fps") {Environment.ExitCode=FpsSetup.Configure(false);return;}
-        if(args.Length>0 && args[0]=="--fps-session") {FpsSession.Worker(args);return;}
         if (args.Contains("--refresh-icon"))
             SHChangeNotify(0x2000,0x0005,System.Reflection.Assembly.GetExecutingAssembly().Location,IntPtr.Zero);
         bool first;
-        using (var mutex = new System.Threading.Mutex(true, @"Local\GameDock.FolderDock.1", out first)) {
+        using (var mutex = new System.Threading.Mutex(true, InstanceMutex, out first)) {
             if (!first) return;
             var app=new Application();var dock=new GameDock();
             Guid updateId;

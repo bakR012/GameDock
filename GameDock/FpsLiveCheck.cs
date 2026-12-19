@@ -18,33 +18,22 @@ internal static class FpsLiveCheck {
             token.WaitHandle.WaitOne();
         }
     }
-    static void AwaitReading(FpsSession client,int expected,double rate) {
-        var elapsed=Stopwatch.StartNew();
-        while(elapsed.ElapsedMilliseconds<6500) {
-            int state;
-            if(client.Reading(out state)==rate && state==expected) return;
-            Thread.Sleep(30);
-        }
-        throw new InvalidOperationException("Timed out waiting for FPS state "+expected+" at "+rate);
-    }
     internal static void Recovery() {
-        using(var client=new FpsSession(Guid.NewGuid().ToString("N"),true))
-        using(var worker=new FpsSession(client.Id,false))
-        using(var exit=new ManualResetEvent(false)) {
-            int foreground=0,starts=0;
-            var task=Task.Run(()=>worker.Serve(exit,()=>Volatile.Read(ref foreground),
-                pid=>new TestCapture(pid,Interlocked.Increment(ref starts)==1)));
-            try {
-                client.TargetGame(60);AwaitReading(client,-3,0);
-                Volatile.Write(ref foreground,60);
-                AwaitReading(client,-1,0);AwaitReading(client,1,60);
-                for(int i=0;i<6;i++) {Thread.Sleep(450);AwaitReading(client,1,60);}
-                client.TargetGame(0);AwaitReading(client,1,0);
-                Volatile.Write(ref foreground,30);client.TargetGame(30);AwaitReading(client,1,30);
-                if(starts!=3) throw new InvalidOperationException("Unexpected capture restart");
-            } finally {exit.Set();if(!task.Wait(5000)) throw new InvalidOperationException("FPS worker failed to stop");}
-            Console.WriteLine("PASS FPS worker recovers a missed foreground and failed capture, stays active, idles and follows a renderer handoff");
-        }
+        int starts=0;
+        var first=new FpsSession(60,null,pid=>new TestCapture(pid,Interlocked.Increment(ref starts)==1));
+        try {
+            if(!SpinWait.SpinUntil(()=>first.Reconnecting,4000) ||
+               !SpinWait.SpinUntil(()=>first.Reading(Stopwatch.GetTimestamp())==60,4500))
+                throw new InvalidOperationException("Missing capture recovery");
+        } finally {first.Dispose();}
+        var next=new FpsSession(30,first.Completion,pid=>new TestCapture(pid,false));
+        try {
+            if(!SpinWait.SpinUntil(()=>next.Reading(Stopwatch.GetTimestamp())==30,4000) ||
+                !first.Completion.IsCompleted || first.Reading(Stopwatch.GetTimestamp())!=0 || starts!=2)
+                throw new InvalidOperationException("Capture overlap or stale reading");
+        } finally {next.Dispose();}
+        if(!next.Completion.Wait(4000))throw new InvalidOperationException("Capture failed to stop");
+        Console.WriteLine("PASS in-process FPS capture retries, hands off to one renderer and shuts down");
     }
     internal static void BrokerChannel() {
         using(var process=Process.GetCurrentProcess()) {
@@ -107,13 +96,14 @@ internal static class FpsLiveCheck {
         }
     }
 
-    internal static void Run(bool replay=false,bool exclusive=false) {
+    internal static void Run(bool replay=false,bool exclusive=false,bool headless=false) {
         int pid=Process.GetCurrentProcess().Id;
         var frames=new NativeFrames(pid);
         using(var stop=new CancellationTokenSource(TimeSpan.FromSeconds(25)))
         using(var form=new GameWindow {Text="GameDock FPS check",Width=420,Height=160,ShowInTaskbar=false}) {
             
-            form.Show();
+            if(headless){form.StartPosition=FormStartPosition.Manual;form.Left=-12000;form.Top=-12000;}
+            else form.Show();
             var desc=new Description {Mode=new Mode {Width=96,Height=64,Format=28},SampleCount=1,
                 Usage=32,Buffers=1,Window=form.Handle,Windowed=1};
             if(exclusive) {
@@ -144,7 +134,7 @@ internal static class FpsLiveCheck {
                 var elapsed=Stopwatch.StartNew();
                 try {
                     while(!stop.IsCancellationRequested && !capture.IsCompleted) {
-                        if(elapsed.ElapsedMilliseconds>=450 && form.FormBorderStyle!=FormBorderStyle.None) form.PressF11();
+                        if(!headless && elapsed.ElapsedMilliseconds>=450 && form.FormBorderStyle!=FormBorderStyle.None) form.PressF11();
                         Marshal.ThrowExceptionForHR(present(chain,0,0));
                         Application.DoEvents(); Thread.Sleep(33);
                         rate=frames.Rate(Stopwatch.GetTimestamp());
@@ -159,6 +149,7 @@ internal static class FpsLiveCheck {
                 }
                 if(!verified) throw new InvalidOperationException("Direct3D FPS measurement did not complete: "+rate);
                 Console.WriteLine("PASS real Direct3D presents measured with "+(replay?"private ETW playback":"live Windows ETW")+": "+rate.ToString("F1")+" FPS; capture stopped");
+                if(headless)return;
                 if(exclusive) {
                     FpsWindows.Rect rect;
                     if(!FpsWindows.FullscreenClient(form.Handle,out rect)) throw new InvalidOperationException("DXGI fullscreen was not recognized");
@@ -171,21 +162,21 @@ internal static class FpsLiveCheck {
                     var monitor=form.Bounds;
                     form.SetBounds(monitor.Left-160,monitor.Top-80,monitor.Width+320,monitor.Height+160);
                     hud.Display(form.Handle,form.Handle,rate,false);
-                    if(hud.IsVisible) throw new InvalidOperationException("Oversized window treated as fullscreen");
+                    if(!hud.IsVisible) throw new InvalidOperationException("Missing FPS for clipped game window");
                     form.SetBounds(monitor.Left,monitor.Top,monitor.Width-1,monitor.Height);
                     hud.Display(form.Handle,form.Handle,rate,true);
-                    if(hud.IsVisible) throw new InvalidOperationException("Near-fullscreen window accepted");
+                    if(!hud.IsVisible) throw new InvalidOperationException("Missing near-fullscreen counter");
                     form.PressF11();hud.Display(form.Handle,form.Handle,rate,false);
-                    if(hud.IsVisible || form.FormBorderStyle==FormBorderStyle.None) throw new InvalidOperationException("HUD visible after leaving fullscreen");
+                    if(!hud.IsVisible || form.FormBorderStyle==FormBorderStyle.None) throw new InvalidOperationException("No counter after leaving fullscreen");
                     form.WindowState=FormWindowState.Maximized;Application.DoEvents();
                     hud.Display(form.Handle,form.Handle,rate,true);
-                    if(hud.IsVisible) throw new InvalidOperationException("HUD visible in maximized window");
+                    if(!hud.IsVisible) throw new InvalidOperationException("Missing counter in maximized window");
                     form.WindowState=FormWindowState.Normal;form.PressF11();
                     hud.Display(form.Handle,form.Handle,rate,false);
                     if(!hud.IsVisible) throw new InvalidOperationException("HUD did not return in fullscreen");
                     form.WindowState=FormWindowState.Minimized;hud.Display(form.Handle,form.Handle,rate,false);
                     if(hud.IsVisible) throw new InvalidOperationException("HUD visible in minimized window");
-                    Console.WriteLine("PASS fullscreen HUD rejects small, one-pixel-short, oversized, maximized and minimized windows and returns on F11");
+                    Console.WriteLine("PASS numeric HUD follows windowed, maximized and fullscreen games and hides when minimized");
                 } finally {hud.Close();}
             } finally {
                 if(setFullscreen!=null) setFullscreen(chain,0,IntPtr.Zero);
@@ -200,10 +191,9 @@ internal static class FpsLiveCheck {
             hud.Display(window,window,rate,false);
             if(!hud.IsVisible || FpsWindows.GetForegroundWindow()!=before)
                 throw new InvalidOperationException("Showing FPS changed focus or left the overlay hidden");
-            var row=(System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)hud.Content).Child;
-            if(((System.Windows.Controls.TextBlock)row.Children[0]).Text!="FPS" ||
-                ((System.Windows.Controls.TextBlock)row.Children[1]).Text!=Math.Round(rate).ToString(System.Globalization.CultureInfo.InvariantCulture))
-                throw new InvalidOperationException("FPS label or measured number is missing");
+            var digits=hud.Content as System.Windows.Controls.TextBlock;
+            if(digits==null || digits.Text!=Math.Round(rate,MidpointRounding.AwayFromZero).ToString(System.Globalization.CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Numeric counter is missing");
             var h=new System.Windows.Interop.WindowInteropHelper(hud).Handle;
             FpsWindows.Rect left,right;FpsWindows.GetWindowRect(h,out left);
             hud.Display(window,window,rate,true);FpsWindows.GetWindowRect(h,out right);

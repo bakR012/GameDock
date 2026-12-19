@@ -16,7 +16,16 @@ internal static class GameArtwork {
     static readonly SemaphoreSlim workers=new SemaphoreSlim(2);
     static readonly Dictionary<string,Task<BitmapSource>> pending=new Dictionary<string,Task<BitmapSource>>();
     static readonly Dictionary<string,BitmapSource> recent=new Dictionary<string,BitmapSource>();
-    static readonly Queue<string> order=new Queue<string>();
+    static readonly LinkedList<string> order=new LinkedList<string>();
+    const long MaxDecodedBytes=2*1024*1024;
+    static long decoded;
+    internal static volatile bool Paused;
+    static long Size(BitmapSource image) {return ((image.PixelWidth*image.Format.BitsPerPixel+31L)/32)*4*image.PixelHeight;}
+    static void DropFirst(){
+        string key=order.First.Value;order.RemoveFirst();
+        decoded-=Size(recent[key]);recent.Remove(key);
+    }
+    internal static void TrimRecent(){lock(pending){while(order.Count>0)DropFirst();}}
     static readonly Dictionary<string,string> savedSources=new Dictionary<string,string>();
     static long reconnectedAt;
     internal static void NetworkRestored() {Interlocked.Exchange(ref reconnectedAt,DateTime.UtcNow.Ticks);}
@@ -33,7 +42,7 @@ internal static class GameArtwork {
         Task<BitmapSource> task;
         lock(pending) {
             BitmapSource cached;
-            if(!retry && recent.TryGetValue(key,out cached)) return cached;
+            if(!retry && recent.TryGetValue(key,out cached)){order.Remove(key);order.AddLast(key);return cached;}
             if(!pending.TryGetValue(requestKey,out task)) {
                 task=Load(key,title,steamId,retry,minecraftJar,online);
                 pending.Add(requestKey,task);
@@ -45,18 +54,21 @@ internal static class GameArtwork {
             if(pending.TryGetValue(requestKey,out current) && current==task) {
                 pending.Remove(requestKey);
                 if(result==null) return null;
-                if(!recent.ContainsKey(key)) {
-                    if(order.Count>=64) recent.Remove(order.Dequeue());
-                    order.Enqueue(key);
+                BitmapSource prior;
+                if(recent.TryGetValue(key,out prior)){
+                    decoded-=Size(prior);order.Remove(key);recent.Remove(key);
                 }
-                recent[key]=result;
+                if(!Paused && Size(result)<=MaxDecodedBytes) {
+                    while(order.Count>=64 || decoded+Size(result)>MaxDecodedBytes)DropFirst();
+                    order.AddLast(key);recent[key]=result;decoded+=Size(result);
+                }
             }
         }
         return result;
     }
     static async Task<BitmapSource> Load(string key,string title,string steamId,bool retry,string minecraftJar,bool online) {
         await workers.WaitAsync().ConfigureAwait(false);
-        try { return await Task.Run(()=>ReadOrFetch(key,title,steamId,retry,minecraftJar,online)).ConfigureAwait(false); }
+        try { if(Paused && !retry)return null; return await Task.Run(()=>ReadOrFetch(key,title,steamId,retry,minecraftJar,online)).ConfigureAwait(false); }
         catch(Exception) { return null; }
         finally { workers.Release(); }
     }
@@ -78,7 +90,7 @@ internal static class GameArtwork {
     static byte[] Fetch(string url,int limit,bool prefix=false) {
         var request=(HttpWebRequest)WebRequest.Create(url);
         request.Timeout=5500; request.ReadWriteTimeout=5500; request.AllowAutoRedirect=false;
-        request.UserAgent="GameDock/1.12.1 (github.com/bakR012/GameDock)";
+        request.UserAgent="GameDock/1.13.0 (github.com/bakR012/GameDock)";
         request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
         using(var response=(HttpWebResponse)request.GetResponse())
         using(var stream=response.GetResponseStream())

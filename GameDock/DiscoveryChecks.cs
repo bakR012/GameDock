@@ -306,19 +306,23 @@ internal static class DiscoveryChecks {
         CheckNativeFrames();
         FpsLiveCheck.Recovery();
         FpsLiveCheck.BrokerChannel();
-        using(var control=new FpsSession(Guid.NewGuid().ToString("N"),true))
-        using(var worker=control.StartWorker()) {
-            control.TargetGame(0);
-            bool idle=System.Threading.SpinWait.SpinUntil(delegate {
-                int state;return control.Reading(out state)==0 && state==1;
-            },5000);
-            control.TargetGame(-1);
-            Check(worker.WaitForExit(4500) && idle,"FPS worker connects, acknowledges idle and exits when disabled");
+        var area=new FpsWindows.Rect{Left=-1920,Top=-200,Right=0,Bottom=880};
+        Check(FpsHud.AnchorX(area,58,false)==-1910 && FpsHud.AnchorX(area,58,true)==-68,"FPS anchors on a secondary display");
+        using(var denied=new FpsSession(7,null,pid=>{throw new System.ComponentModel.Win32Exception(5);})) {
+            Check(denied.Completion.Wait(4000) && denied.RequiresSetup && denied.Reading(0)==0,"missing permission stops capture without repeated prompts");
         }
         var overlay=new FpsHud();
         try {
             var handle=new System.Windows.Interop.WindowInteropHelper(overlay).EnsureHandle();
             int style=FpsWindows.Style(handle,-20);
+            var digits=overlay.Content as System.Windows.Controls.TextBlock;
+            bool fixedWidth=true;
+            foreach(var right in new[]{true,false})foreach(int sample in new[]{9,10,99,100,240,1000}) {
+                overlay.SetNumber(sample,right);
+                fixedWidth&=digits!=null && digits.Text==sample.ToString() && digits.Foreground==System.Windows.Media.Brushes.White &&
+                    overlay.Width==58 && digits.TextAlignment==(right?System.Windows.TextAlignment.Right:System.Windows.TextAlignment.Left);
+            }
+            Check(fixedWidth,"white digits only and fixed alignment across digit changes");
             Check(!overlay.ShowActivated && !overlay.ShowInTaskbar && !overlay.IsHitTestVisible &&
                 (style&0x080000a0)==0x080000a0 && (style&0x40000)==0,"FPS overlay passes clicks through and stays out of Alt+Tab");
         } finally {overlay.Close();}
@@ -341,8 +345,8 @@ internal static class DiscoveryChecks {
     }
     [STAThread]
     static int Main(string[] args) {
-        if(args.Length>0 && args[0]=="--fps-session") {FpsSession.Worker(args);return 0;}
         try {
+            if(args.Contains("--headless-frames")) {FpsLiveCheck.Run(true,false,true);return 0;}
             if(args.Contains("--live-fps")) {FpsLiveCheck.Run();return 0;}
             if(args.Contains("--replay-fps")) {FpsLiveCheck.Run(true);return 0;}
             if(args.Contains("--exclusive-fps")) {FpsLiveCheck.Run(true,true);return 0;}
@@ -352,6 +356,42 @@ internal static class DiscoveryChecks {
                     Check(icon!=null && icon.PixelWidth==icon.PixelHeight,"live publisher icon for "+title);
                 }
                 return 0;
+            }
+            Check(AppearanceProduct.Catalog[0].Id=="aquadrift" && AppearanceProduct.Catalog[0].Price=="$1.99" &&
+                AppearanceProduct.Catalog[1].Price=="$0.99","USD price list");
+            Check(AppearanceProduct.SafeUrl("https://shop.gumroad.com/l/reef",true) &&
+                !AppearanceProduct.SafeUrl("https://shop.gumroad.com.example.org/l/reef",true) &&
+                !AppearanceProduct.SafeUrl("http://shop.gumroad.com/l/reef",true) &&
+                !AppearanceProduct.SafeUrl("https://name@shop.gumroad.com/l/reef",true) &&
+                !new AppearanceProduct("none",0,"","").Available,"checkout host and disabled product");
+            var resources=typeof(GameDock).Assembly.GetManifestResourceNames();
+            Check(!resources.Contains("GameDock.Aquarium.png") && !resources.Contains("GameDock.Forge.json") &&
+                resources.Count(x=>x.StartsWith("sample-"))==15,"only static samples in the public build");
+            var squid=ReefEncounter.Squid(0,new System.Windows.Point(175,39));
+            Check(!squid.HasBitten(1) && squid.Done(2.3) && !squid.HasBitten(6),
+                "squid is a brief, non-feeding background visit");
+            var shark=ReefEncounter.Hunt(0,175,34,true,1,0);
+            Check(!shark.HasBitten(ReefEncounter.Bite-.1) && shark.HasBitten(ReefEncounter.Bite),
+                "hammerhead bite matches the end of the lunge");
+            foreach(int skin in new[]{1,2}) {
+                var preview=GameDock.ScenePreview(skin,2,false,true,3,2);
+                preview.Measure(new System.Windows.Size(350,78));
+                preview.Arrange(new System.Windows.Rect(0,0,350,78));preview.UpdateLayout();
+                var bmp=new System.Windows.Media.Imaging.RenderTargetBitmap(350,78,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+                bmp.Render(preview);var pixels=new int[350*78];bmp.CopyPixels(pixels,350*4,0);
+                Check(pixels.Distinct().Count()>30,"skin preview renders actual artwork "+skin);
+                if(skin==1) {
+                    var river=GameDock.ScenePreview(1,2,false,true,3,2,1);
+                    river.Measure(new System.Windows.Size(350,78));
+                    river.Arrange(new System.Windows.Rect(0,0,350,78));
+                    river.UpdateLayout();
+                    bmp.Clear();
+                    bmp.Render(river);
+                    var freshwater=new int[pixels.Length];
+                    bmp.CopyPixels(freshwater,350*4,0);
+                    Check(freshwater.Distinct().Count()>30 && !freshwater.SequenceEqual(pixels),
+                        "the river and ocean previews render distinct habitats");
+                }
             }
             RiotAndShortcuts(); Minecraft(); ExternalGames(); StoreManifests(); Steam(); Icons(); PersonalPins(); FrameRates();
             const string release="{\"tag_name\":\"v1.10.0\",\"draft\":false,\"prerelease\":false}";

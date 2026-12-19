@@ -59,6 +59,17 @@ internal static class FpsWindows {
     [DllImport("user32")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
     [DllImport("user32",EntryPoint="GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
     [DllImport("user32")] static extern bool IsIconic(IntPtr window);
+    internal static bool GameArea(IntPtr window,out Rect viewport) {
+        viewport=new Rect();
+        if(window==IntPtr.Zero || IsIconic(window) || !GetClientRect(window,out viewport))return false;
+        var a=new Point();var b=new Point{X=viewport.Right,Y=viewport.Bottom};
+        if(!ClientToScreen(window,ref a) || !ClientToScreen(window,ref b))return false;
+        var monitor=new MonitorInfo{Size=Marshal.SizeOf(typeof(MonitorInfo))};
+        if(!GetMonitorInfo(MonitorFromWindow(window,0),ref monitor))return false;
+        viewport=new Rect{Left=Math.Max(monitor.Bounds.Left,a.X),Top=Math.Max(monitor.Bounds.Top,a.Y),
+            Right=Math.Min(monitor.Bounds.Right,b.X),Bottom=Math.Min(monitor.Bounds.Bottom,b.Y)};
+        return viewport.Right-viewport.Left>=120 && viewport.Bottom-viewport.Top>=64;
+    }
     internal static bool FullscreenClient(IntPtr window,out Rect viewport) {
         viewport=new Rect();
         if(window==IntPtr.Zero || IsIconic(window) || !GetClientRect(window,out viewport)) return false;
@@ -165,90 +176,26 @@ partial class GameDock {
     int fpsCorner=Preference("FpsCorner",0,0,1);
     readonly string[] fpsLegacy=ReadSetting(prefs,"FpsGames",null) as string[] ?? new string[0];
     readonly List<FpsLaunch> fpsLaunches=new List<FpsLaunch>();
-    FpsWindows.FocusEvent fpsCallback;
-    IntPtr fpsHook,fpsWindow;
-    IntPtr fpsGeometryHook;
-    FpsWindows.FocusEvent fpsGeometryChanged;
+    IntPtr fpsWindow;
     int fpsPid;
-    int lastGamePid;
-    long lastGameBirth;
     int rejectedPid;
     IntPtr rejectedWindow;
     string rejectedTitle;
     long rejectedUntil;
-    long fpsOpened;
-    long focusLostAt;
-    string fpsFailure;
     FpsHud fpsHud;
     DispatcherTimer fpsTimer;
-    bool fpsFocusQueued;
-    long fpsRetryWorkerAt;
-    int fpsWorkerFailures;
-    static readonly TimeSpan FpsActiveInterval=TimeSpan.FromMilliseconds(450);
-    static readonly TimeSpan FpsIdleInterval=TimeSpan.FromSeconds(2);
     FpsSession fpsSession;
-    Process fpsProcess;
-    bool fpsStarting,fpsDeclined,fpsForceConsent,fpsConfiguring;
-    int fpsEpoch;
-    void StartFps() {
-        if(fpsTimer!=null) return;
-        fpsTimer=new DispatcherTimer {Interval=FpsIdleInterval};
-        fpsTimer.Tick+=delegate {FocusFps();};
-        fpsCallback=delegate {
-            if(closing || !fpsEnabled || fpsFocusQueued) return;
-            fpsFocusQueued=true;
-            Dispatcher.BeginInvoke(new Action(delegate {fpsFocusQueued=false;FocusFps();}));
-        };
-        fpsHook=FpsWindows.SetWinEventHook(3,3,IntPtr.Zero,fpsCallback,0,0,0);
-        fpsGeometryChanged=delegate(IntPtr hook,uint ev,IntPtr window,int obj,int child,uint thread,uint time) {
-            if(window==fpsWindow && obj==0 && child==0 && fpsCallback!=null) fpsCallback(hook,ev,window,obj,child,thread,time);
-        };
-        fpsTimer.Start();
-        FocusFps();
-    }
-    async void PrepareFps(bool interactive) {
-        if(!fpsEnabled || closing || fpsStarting || fpsSession!=null || fpsDeclined ||
-            (!interactive && Stopwatch.GetTimestamp()<fpsRetryWorkerAt)) return;
-        fpsStarting=true;int epoch=fpsEpoch;FpsSession channel=null;
-        try {
-            channel=new FpsSession(Guid.NewGuid().ToString("N"),true);
-            var worker=await Task.Run(()=>channel.StartWorker());
-            if(worker==null) throw new IOException();
-            if(!fpsEnabled || closing || epoch!=fpsEpoch) {channel.TargetGame(-1);worker.Dispose();return;}
-            fpsSession=channel;channel=null;fpsProcess=worker;
-            fpsProcess.Exited+=delegate {if(!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(delegate {
-                if(fpsProcess!=worker || !fpsEnabled || closing) return;
-                fpsFailure=T("توقف عدّاد FPS. أطفئ الخيار وفعّله لإعادة المحاولة.","FPS stopped. Switch it off and on to retry.");
-                CloseFpsSession();DelayWorkerRetry();RefreshFpsSettings();
-            }));};
-            fpsSession.TargetGame(fpsPid);
-            try {fpsProcess.EnableRaisingEvents=true;} catch(System.ComponentModel.Win32Exception) { /* IPC heartbeat still monitors the worker. */ }
-            FocusFps();
-        } catch(Exception err) {
-            if(!closing && fpsEnabled && epoch==fpsEpoch) {
-                var win=err as System.ComponentModel.Win32Exception;
-                fpsDeclined=win!=null && (win.NativeErrorCode==1223 || win.NativeErrorCode==5);
-                if(!fpsDeclined) DelayWorkerRetry();
-                fpsFailure=T("تعذّر بدء القياس في هذه الجلسة.","Could not start performance measurement in this session.");
-                RefreshFpsSettings();
-            }
-        } finally {
-            fpsStarting=false;if(channel!=null) channel.Dispose();
-            if(!closing && fpsEnabled && epoch!=fpsEpoch) PrepareFps(true);
-        }
-    }
-    void DelayWorkerRetry() {
-        fpsWorkerFailures=Math.Min(fpsWorkerFailures+1,4);
-        fpsRetryWorkerAt=Stopwatch.GetTimestamp()+(1L<<fpsWorkerFailures)*Stopwatch.Frequency;
-    }
+    Task lastCapture;
+    bool fpsForceConsent,fpsConfiguring;
+    string fpsFailure;
     void RefreshFpsSettings() {if(settingsWindow!=null && settingsPage==2 && !minecraftDetails) DrawSettings();}
     void RememberFpsLaunch(string path,string title,Process root) {
-        if(!fpsEnabled || closing) return;
+        if((!fpsEnabled && !gameMode) || closing) return;
         rejectedUntil=0;
         fpsLaunches.RemoveAll(l=>Paths.Equals(l.PathHint,path) && l.Title==GameArtwork.Normalize(title));
         fpsLaunches.Insert(0,new FpsLaunch(path,title,root));
         if(fpsLaunches.Count>12) fpsLaunches.RemoveAt(12);
-        PrepareFps(true);FocusFps();
+        QueueGameFocus();
     }
     static bool FpsLaunchTarget(string target) {return !String.IsNullOrEmpty(target) && (target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) || target.StartsWith("steam://",StringComparison.OrdinalIgnoreCase) || target.StartsWith("com.epicgames.launcher:",StringComparison.OrdinalIgnoreCase) || target.StartsWith("uplay:",StringComparison.OrdinalIgnoreCase));}
     internal static bool LeagueMatch(string path,string title,string windowClass) {
@@ -286,69 +233,49 @@ partial class GameDock {
         rejectedPid=pid;rejectedWindow=window;rejectedTitle=title;rejectedUntil=now+10*Stopwatch.Frequency;
         return false;
     }
-    static readonly HashSet<string> NonGameProcesses=new HashSet<string>(new[]{"explorer","chrome","msedge","brave","firefox","discord","steamwebhelper","msedgewebview2","riotclientux","riotclientuxrender","leagueclient","leagueclientux","leagueclientuxrender","gamebar"},StringComparer.OrdinalIgnoreCase);
-    static long ProcessBirth(int pid) {
-        try {using(var p=Process.GetProcessById(pid)) return p.StartTime.ToUniversalTime().Ticks;}
-        catch(ArgumentException) {} catch(InvalidOperationException) {} catch(System.ComponentModel.Win32Exception) {}
-        return 0;
-    }
-    void FocusFps() {
-        if(fpsTimer==null || !fpsEnabled || closing) return;
-        var window=FpsWindows.GetForegroundWindow();FpsWindows.Rect viewport;
-        int pid=FpsWindows.FullscreenClient(window,out viewport)?FpsWindows.RenderingPid(window):0;
-        if(pid!=0 && pid!=fpsPid &&
-            !(pid==lastGamePid && lastGameBirth!=0 && ProcessBirth(pid)==lastGameBirth)) {
-            if(RecognizeWindow(pid,window)) {lastGamePid=pid;lastGameBirth=ProcessBirth(pid);}
-            else pid=0;
+    static readonly HashSet<string> NonGameProcesses=new HashSet<string>(new[]{"explorer","chrome","vlc","mpc-hc64","opera","msedge","brave","firefox","discord","steamwebhelper","msedgewebview2","riotclientux","riotclientuxrender","leagueclient","leagueclientux","leagueclientuxrender","gamebar"},StringComparer.OrdinalIgnoreCase);
+    void FollowGame(IntPtr window,int pid) {
+        if(!fpsEnabled || closing || fpsForceConsent)pid=0;
+        if(pid==0) {
+            if(fpsTimer!=null){fpsTimer.Stop();fpsTimer=null;}
+            if(fpsHud!=null){fpsHud.Close();fpsHud=null;}
+            if(fpsSession!=null){
+                lastCapture=fpsSession.Completion;
+                fpsSession.Dispose();fpsSession=null;
+            }
+            fpsPid=0;fpsWindow=IntPtr.Zero;return;
         }
-        // Windows can briefly clear the foreground during a swap-chain or HWND
-        // replacement. Hide immediately but keep the existing capture warm.
-        if(pid==0 && fpsPid!=0) {
-            if(fpsHud!=null && fpsHud.IsVisible) fpsHud.Hide();
-            long now=Stopwatch.GetTimestamp();
-            if(focusLostAt==0) focusLostAt=now;
-            if(now-focusLostAt<Stopwatch.Frequency) return;
-        }
-        focusLostAt=0;fpsWindow=window;
-        if(pid!=fpsPid) {
-            if(fpsGeometryHook!=IntPtr.Zero) FpsWindows.UnhookWinEvent(fpsGeometryHook);
-            fpsGeometryHook=pid==0?IntPtr.Zero:FpsWindows.SetWinEventHook(0x800b,0x800b,IntPtr.Zero,fpsGeometryChanged,(uint)pid,0,0);
-            fpsPid=pid;fpsOpened=Stopwatch.GetTimestamp();
-            if(fpsSession!=null) fpsSession.TargetGame(pid);
-            fpsTimer.Interval=pid==0?FpsIdleInterval:FpsActiveInterval;
-        }
-        if(pid==0) {if(fpsHud!=null && fpsHud.IsVisible) fpsHud.Hide();return;}
-        PrepareFps(false);PaintFps();
+        if(pid==fpsPid) {fpsWindow=window;return;}
+        FollowGame(IntPtr.Zero,0);
+        fpsPid=pid;fpsWindow=window;
+        fpsSession=new FpsSession(pid,lastCapture);
+        fpsTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(500)};
+        fpsTimer.Tick+=delegate{ReadCounter();};fpsTimer.Start();
     }
-    void PaintFps() {
-        int state=0;double rate=fpsSession==null?0:fpsSession.Reading(out state);
-        if(state==-2) fpsForceConsent=true;
-        if(state==-4) {CloseFpsSession();DelayWorkerRetry();}
-        if(state==-2) fpsFailure=T("افتح إعداد العداد للسماح بالقياس على هذا الجهاز.","Use Set up FPS counter to enable measurement on this PC.");
-        else if(state==-3) fpsFailure=null;
-        else if(state==-1) fpsFailure=T("انقطع قياس الإطارات. يعيد GameDock المحاولة تلقائيًا.","Frame capture was interrupted. GameDock is retrying.");
-        else if(state==-4) fpsFailure=T("انقطع اتصال العداد. يعيد GameDock الاتصال تلقائيًا.","The counter disconnected. GameDock will reconnect automatically.");
-        else if(rate>0) {fpsFailure=null;fpsWorkerFailures=0;fpsRetryWorkerAt=0;}
-        else if(state==1 && Stopwatch.GetTimestamp()-fpsOpened>6*Stopwatch.Frequency)
-            fpsFailure=T("لم تصل إطارات من اللعبة بعد. يتابع العداد انتظار إطارات جديدة.","No frames received from the game yet. The counter is still listening.");
-        if(rate<=0) {if(fpsHud!=null && fpsHud.IsVisible) fpsHud.Hide();return;}
-        if(fpsHud==null) fpsHud=new FpsHud();
-        fpsHud.Display(fpsWindow,FpsWindows.GetForegroundWindow(),rate,fpsCorner==1);
-    }
-    void CloseFpsSession() {
-        if(fpsSession!=null) {fpsSession.TargetGame(-1);fpsSession.Dispose();fpsSession=null;}
-        if(fpsProcess!=null) {fpsProcess.Dispose();fpsProcess=null;}
+    void ReadCounter() {
+        if(fpsSession==null || closing)return;
+        var foreground=FpsWindows.GetForegroundWindow();
+        if(foreground!=fpsWindow || FpsWindows.RenderingPid(foreground)!=fpsPid) {
+            if(fpsHud!=null)fpsHud.Hide();
+            QueueGameFocus();return;
+        }
+        if(fpsSession.RequiresSetup) {
+            fpsForceConsent=true;FollowGame(IntPtr.Zero,0);RefreshFpsSettings();return;
+        }
+        double rate=fpsSession.Reading(Stopwatch.GetTimestamp());
+        if(rate<=0) {
+            if(fpsHud!=null && fpsHud.IsVisible)fpsHud.Hide();
+            if(fpsSession.Reconnecting)fpsFailure=T("العدّاد يعيد الاتصال تلقائيًا.","Reconnecting to frame capture.");
+            return;
+        }
+        fpsFailure=null;
+        if(fpsHud==null)fpsHud=new FpsHud();
+        fpsHud.Display(fpsWindow,foreground,rate,fpsCorner==1);
     }
     void StopFps() {
-        fpsEpoch++;
-        fpsRetryWorkerAt=0;fpsWorkerFailures=0;
-        if(fpsHook!=IntPtr.Zero) FpsWindows.UnhookWinEvent(fpsHook);
-        if(fpsGeometryHook!=IntPtr.Zero) FpsWindows.UnhookWinEvent(fpsGeometryHook);
-        fpsGeometryHook=IntPtr.Zero;fpsGeometryChanged=null;
-        fpsHook=IntPtr.Zero;fpsCallback=null;fpsPid=0;lastGamePid=0;lastGameBirth=0;focusLostAt=0;fpsLaunches.Clear();
-        if(fpsTimer!=null) {fpsTimer.Stop();fpsTimer=null;}
-        if(fpsHud!=null) {fpsHud.Close();fpsHud=null;}
-        CloseFpsSession();
+        FollowGame(IntPtr.Zero,0);
+        if(!gameMode || closing)fpsLaunches.Clear();
+        if(closing && lastCapture!=null && !lastCapture.IsCompleted)lastCapture.Wait(1800);
     }
     async void ConfigureFps() {
         if(fpsConfiguring) return;
@@ -359,67 +286,94 @@ partial class GameDock {
                 using(var p=Process.Start(info)) {p.WaitForExit();return p.ExitCode==0;}
             });
             if(!ok) throw new IOException();
-            fpsDeclined=false;fpsForceConsent=false;fpsFailure=null;
-            if(fpsSession!=null) fpsSession.TargetGame(fpsPid);
+            fpsForceConsent=false;fpsFailure=null;
+            FollowGame(IntPtr.Zero,0);QueueGameFocus();
         } catch(Exception) {fpsFailure=T("لم يكتمل إعداد العداد. يمكنك إعادة المحاولة هنا.","Setup was not completed. You can retry here.");}
         finally {fpsConfiguring=false;if(!closing) RefreshFpsSettings();}
     }
     void DrawFpsSettings(StackPanel body) {
-        AddSwitch(body,T("إظهار FPS في ملء الشاشة","Show FPS in fullscreen games"),fpsEnabled,delegate(bool on) {
-            fpsEnabled=on;SavePreference("FpsEnabled",on?1:0);fpsFailure=null;fpsDeclined=false;
-            if(on) {StartFps();PrepareFps(true);} else StopFps();
-            DrawSettings();
-        });
-        Detail(body,T("يظهر الرقم عندما تغطي اللعبة الشاشة كاملة. يختفي عند تصغيرها أو الانتقال إلى تطبيق آخر.","The counter appears when the game fills a monitor. It hides in smaller windows and when you switch apps."));
-        if(!fpsEnabled) return;
+        AddSwitch(body,T("عدّاد الإطارات","FPS counter"),fpsEnabled,delegate(bool on) {
+            fpsEnabled=on;SavePreference("FpsEnabled",on?1:0);fpsFailure=null;fpsForceConsent=false;
+            if(!on)StopFps();
+            WatchGames();DrawSettings();
+        },"\uE9D9");
+        if(!fpsEnabled)return;
+        var panel=new StackPanel();
+        var label=LabelText(T("مكان الرقم داخل اللعبة","Position in game"),14,true);label.Margin=new Thickness(3,0,3,9);
+        panel.Children.Add(label);
+        var row=new System.Windows.Controls.Primitives.UniformGrid{Rows=1,FlowDirection=FlowDirection.LeftToRight};
+        for(int i=0;i<2;i++) {
+            int side=i;
+            string title=i==0?T("أعلى اليسار","Top left"):T("أعلى اليمين","Top right");
+            var button=SettingButton(title,delegate{
+                fpsCorner=side;SavePreference("FpsCorner",side);ReadCounter();DrawSettings();
+            },fpsCorner==side);
+            var content=new StackPanel();
+            var number=FpsHud.Digits();number.Text="120";number.FontSize=12;
+            number.TextAlignment=i==0?TextAlignment.Left:TextAlignment.Right;
+            var sample=new Border{Background=Color("#24262A"),Width=92,Height=43,CornerRadius=new CornerRadius(7),
+                Padding=new Thickness(7,3,7,0),Child=number};
+            content.Children.Add(sample);
+            content.Children.Add(new TextBlock{Text=title,Margin=new Thickness(0,4,0,0),TextAlignment=TextAlignment.Center});
+            button.Content=content;row.Children.Add(button);
+        }
+        panel.Children.Add(row);
+        var card=Surface(panel);card.Padding=new Thickness(12);card.Margin=new Thickness(0,0,0,8);body.Children.Add(card);
         if(fpsForceConsent || (FpsSession.NeedsConsent() && !FpsBroker.Installed())) {
-            Detail(body,T("جهّز القياس المحلي مرة واحدة لهذا الجهاز. يتطلب الإعداد موافقة مسؤول.","Set up local measurement once for this PC. Setup requires administrator approval."));
-            var setup=SettingButton(T("إعداد عداد الإطارات","Set up FPS counter"),ConfigureFps,false);
+            Detail(body,T("يلزم إذن مسؤول مرة واحدة لقياس الإطارات على هذا الجهاز.","Windows needs one-time administrator approval to measure frames."));
+            var setup=SettingButton(T("إعداد العدّاد","Set up counter"),ConfigureFps,false);
             setup.IsEnabled=!fpsConfiguring;body.Children.Add(setup);
         }
-        if(fpsFailure!=null) Detail(body,fpsFailure);
-        Detail(body,T("يدعم العداد ملء الشاشة بلا حدود. إذا أخفى ملء الشاشة الحصري العداد في League of Legends، اضغط Ctrl+F داخل المباراة لإظهار عدّاد اللعبة.","Borderless fullscreen supports the overlay. If exclusive fullscreen hides it in League of Legends, press Ctrl+F in the match to show the game's own counter."));
-        Section(body,T("مكان العدّاد","Counter position"),new[]{T("أعلى اليسار","Top left"),T("أعلى اليمين","Top right")},fpsCorner,
-            delegate(int i){fpsCorner=i;SavePreference("FpsCorner",i);});
+        if(fpsFailure!=null)Detail(body,fpsFailure);
     }
 }
 
 internal sealed class FpsHud : Window {
-    IntPtr lastWindow;
-    FpsWindows.Rect lastViewport;
-    readonly TextBlock number=new TextBlock {FontSize=17,FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center};
+    readonly TextBlock number=Digits();
+    int lastValue=-1;
+    internal static TextBlock Digits() {
+        var digits=new TextBlock {FontFamily=new FontFamily("Segoe UI Variable Display, Segoe UI"),FontSize=14,
+            FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Top,
+            FlowDirection=FlowDirection.LeftToRight,TextWrapping=TextWrapping.NoWrap};
+        System.Windows.Documents.Typography.SetNumeralAlignment(digits,FontNumeralAlignment.Tabular);
+        TextOptions.SetTextFormattingMode(digits,TextFormattingMode.Display);
+        return digits;
+    }
     internal FpsHud() {
-        Title="GameDock FPS"; WindowStyle=WindowStyle.None; AllowsTransparency=true;
-        Background=Brushes.Transparent; ResizeMode=ResizeMode.NoResize; ShowInTaskbar=false;
-        ShowActivated=false; Topmost=true; Focusable=false; IsHitTestVisible=false;
-        Width=88; Height=32; WindowStartupLocation=WindowStartupLocation.Manual;
-        var row=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
-        row.FlowDirection=FlowDirection.LeftToRight;
-        row.Children.Add(new TextBlock {Text="FPS",FontSize=10,FontWeight=FontWeights.Bold,Foreground=Brushes.PaleTurquoise,
-            VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,1,6,0)});
-        row.Children.Add(number);
-        Content=new Border {CornerRadius=new CornerRadius(7),Background=new SolidColorBrush(Color.FromArgb(220,20,24,30)),Child=row};
-        SourceInitialized+=delegate {
+        Title="GameDock FPS";WindowStyle=WindowStyle.None;AllowsTransparency=true;ResizeMode=ResizeMode.NoResize;
+        Background=Brushes.Transparent;ShowInTaskbar=false;ShowActivated=false;Topmost=true;
+        Focusable=false;IsHitTestVisible=false;UseLayoutRounding=true;WindowStartupLocation=WindowStartupLocation.Manual;
+        Width=58;Height=24;Left=-12000;Top=-12000;
+        number.Margin=new Thickness(2);
+        number.Effect=new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=2,ShadowDepth=1,Opacity=.85,Color=Colors.Black};
+        Content=number;
+        SourceInitialized+=delegate{
             var h=new WindowInteropHelper(this).Handle;
             FpsWindows.Style(h,-20,(FpsWindows.Style(h,-20)&~0x40000)|0x08000000|0x80|0x20);
         };
     }
+    internal static int AnchorX(FpsWindows.Rect area,int width,bool right) {
+        return right?Math.Max(area.Left,area.Right-width-10):area.Left+10;
+    }
+    internal void SetNumber(double rate,bool right) {
+        int value=(int)Math.Max(1,Math.Min(99999,Math.Round(rate,MidpointRounding.AwayFromZero)));
+        if(value!=lastValue){number.Text=value.ToString(CultureInfo.InvariantCulture);lastValue=value;}
+        number.TextAlignment=right?TextAlignment.Right:TextAlignment.Left;
+    }
     internal void Display(IntPtr game,IntPtr foreground,double rate,bool right) {
-        FpsWindows.Rect viewport,outer;
-        if(game!=foreground || !FpsWindows.FullscreenClient(game,out viewport)) {if(IsVisible) Hide();return;}
-        number.Text=rate<=0?"—":rate<1?rate.ToString("0.0",CultureInfo.InvariantCulture):Math.Round(rate).ToString(CultureInfo.InvariantCulture);
-        if(!IsVisible) {Opacity=0;Show();}
-        var handle=new WindowInteropHelper(this).Handle;
-        if(!FpsWindows.GetWindowRect(handle,out outer)) {Hide();return;}
-        int x=right?Math.Max(viewport.Left,viewport.Right-(outer.Right-outer.Left)-12):viewport.Left+12;
-        int y=viewport.Top+12;
-        if(x!=outer.Left || y!=outer.Top || Opacity==0 || lastWindow!=game ||
-            lastViewport.Left!=viewport.Left || lastViewport.Right!=viewport.Right ||
-            lastViewport.Top!=viewport.Top || lastViewport.Bottom!=viewport.Bottom || !FpsWindows.IsAbove(handle,game)) {
-            if(!FpsWindows.SetWindowPos(handle,new IntPtr(-1),x,y,0,0,0x11)) return;
-            lastWindow=game;lastViewport=viewport;
+        FpsWindows.Rect area,outer;
+        if(game!=foreground || rate<=0 || Double.IsNaN(rate) || Double.IsInfinity(rate) || !FpsWindows.GameArea(game,out area)){
+            if(IsVisible)Hide();return;
         }
-        Opacity=1;
+        SetNumber(rate,right);
+        if(!IsVisible){Opacity=0;Show();}
+        var h=new WindowInteropHelper(this).Handle;
+        if(!FpsWindows.GetWindowRect(h,out outer)){Hide();return;}
+        int x=AnchorX(area,outer.Right-outer.Left,right),y=area.Top+10;
+        if(outer.Left!=x || outer.Top!=y || Opacity==0 || !FpsWindows.IsAbove(h,game)){
+            if(!FpsWindows.SetWindowPos(h,new IntPtr(-1),x,y,0,0,0x11)){Hide();return;}
+        }
+        if(Opacity==0)Opacity=1;
     }
 }
 

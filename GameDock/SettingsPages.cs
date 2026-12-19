@@ -26,7 +26,7 @@ partial class GameDock {
     bool NotifyUpdate {get{return checkAtStartup && published!=null && published>ProjectInfo.Current &&
         !String.Equals(ReadSetting(prefs,"DeferredUpdate","") as string,published.ToString(),StringComparison.Ordinal);}}
     async void UpdateAndRestart() {
-        if(installingUpdate || closing) return;
+        if(installingUpdate || restartPending || closing) return;
         string installed=Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameDock\Installation","Path","") as string;
         if(String.IsNullOrEmpty(installed) || !Paths.Equals(Path.Combine(installed,"GameDock.exe"),typeof(GameDock).Assembly.Location)) {
             updateStatus=T("لتحديث هذه النسخة تلقائيًا، ثبّت GameDock أولًا.","Install this copy of GameDock to enable one-click updates.");DrawSettings();return;
@@ -152,10 +152,15 @@ partial class GameDock {
         body.Children.Add(new TextBlock {Text=title,FontSize=20,FontWeight=FontWeights.SemiBold,Margin=new Thickness(2,0,2,10)});
     }
     static void Detail(StackPanel body,string text) {
-        body.Children.Add(new TextBlock {Text=text,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(3,4,3,8)});
+        var line=LabelText(text,13,false,"Muted");line.Margin=new Thickness(3,4,3,12);body.Children.Add(line);
     }
     void DrawGameSettings(StackPanel body) {
         if(!minecraftDetails) {
+            AddSwitch(body,T("وضع اللعب","Game mode"),gameMode,delegate(bool on) {
+                gameMode=on;SavePreference("GameMode",on?1:0);WatchGames();
+            });
+            Detail(body,T("يختفي الشريط عن شاشة اللعبة وتتوقف الحركة والتنزيلات في الخلفية أثناء اللعب.","Hide the dock on the game screen and pause animations and background downloads while playing."));
+            DrawFpsSettings(body);
             var card=SettingButton("Minecraft",delegate {minecraftDetails=true; DrawSettings();},false);
             var content=new StackPanel {Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
             content.Children.Add(new Image {Source=MinecraftLogo,Width=36,Height=36,Margin=new Thickness(6)});
@@ -164,7 +169,7 @@ partial class GameDock {
             labels.Children.Add(new TextBlock {Text=T("اللانشر وخيارات التشغيل","Launcher and launch options")});
             content.Children.Add(labels); card.Content=content;
             System.Windows.Automation.AutomationProperties.SetName(card,T("إعدادات Minecraft","Minecraft settings"));
-            body.Children.Add(card); DrawFpsSettings(body); return;
+            body.Children.Add(card);return;
         }
         body.Children.Add(SettingButton(T("العودة إلى الألعاب","Back to games"),delegate {minecraftDetails=false;DrawSettings();},false));
         Detail(body,minecraft==null ? T("اللانشر الحالي · تلقائي","Current launcher · Automatic") : T("اللانشر الحالي · ","Current launcher · ")+minecraft.Name);
@@ -190,7 +195,7 @@ partial class GameDock {
         }
     }
     void StartupUpdateCheck() {
-        if(!checkAtStartup) return;
+        if(!checkAtStartup || gaming) return;
         var ticks=ReadSetting(prefs,"LastUpdateCheckUtc",null);
         long elapsed=ticks is long ? DateTime.UtcNow.Ticks-(long)ticks : Int64.MaxValue;
         if(elapsed<0 || elapsed>=TimeSpan.TicksPerDay) CheckUpdates(false);

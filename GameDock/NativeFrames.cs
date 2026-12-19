@@ -8,32 +8,43 @@ using System.Threading;
 
 // ETW records the game's presents, independently of the dock's render loop.
 internal sealed class FrameSamples {
-    sealed class Chain {internal readonly Queue<long> Frames=new Queue<long>(); internal long Last;}
-    readonly Dictionary<long,Chain> chains=new Dictionary<long,Chain>();
-    internal readonly int Pid;
-    internal FrameSamples(int pid) {Pid=pid;}
-    internal void Add(long chainId,long stamp) {
-        lock(chains) {
-            Chain chain;
-            if(!chains.TryGetValue(chainId,out chain)) {
-                if(chains.Count>=8) chains.Remove(chains.OrderBy(p=>p.Value.Last).First().Key);
-                chains[chainId]=chain=new Chain();
+    // Bound storage independently of refresh rate. Reuse retired chains and avoid allocations on present.
+    sealed class Chain {
+        internal readonly long[] Ticks=new long[1024];
+        internal int First,Count;
+        internal long Key,Last;
+        internal void Push(long stamp) {
+            if(stamp<=Last)return;
+            while(Count==Ticks.Length || (Count>1 && stamp-Ticks[First]>Stopwatch.Frequency)){
+                First=(First+1)&1023;Count--;
             }
-            if(stamp<=chain.Last) return;
-            while(chain.Frames.Count>=4096 || chain.Frames.Count>1 && stamp-chain.Frames.Peek()>Stopwatch.Frequency)
-                chain.Frames.Dequeue();
-            chain.Frames.Enqueue(stamp); chain.Last=stamp;
+            Ticks[(First+Count)&1023]=stamp;Count++;Last=stamp;
+        }
+    }
+    readonly Chain[] chains=new Chain[8];
+    internal readonly int Pid;
+    internal FrameSamples(int pid){Pid=pid;}
+    internal void Add(long chainId,long stamp) {
+        lock(chains){
+            int oldest=0;
+            for(int i=0;i<chains.Length;i++) {
+                var c=chains[i];
+                if(c==null){oldest=i;break;}
+                if(c.Key==chainId){c.Push(stamp);return;}
+                if(c.Last<chains[oldest].Last)oldest=i;
+            }
+            var target=chains[oldest]??(chains[oldest]=new Chain());
+            target.First=target.Count=0;target.Key=chainId;target.Last=0;target.Push(stamp);
         }
     }
     internal double Rate(long now) {
         lock(chains) {
             long newest=0;
-            foreach(var c in chains.Values) if(c.Frames.Count>=2) newest=Math.Max(newest,c.Last);
+            foreach(var c in chains)if(c!=null && c.Count>1)newest=Math.Max(newest,c.Last);
             Chain best=null;
-            foreach(var c in chains.Values)
-                if(c.Frames.Count>=2 && now-c.Last<=3*Stopwatch.Frequency && newest-c.Last<=Stopwatch.Frequency/4 &&
-                    (best==null || best.Frames.Count<c.Frames.Count)) best=c;
-            return best==null?0:(best.Frames.Count-1)*(double)Stopwatch.Frequency/(best.Last-best.Frames.Peek());
+            foreach(var c in chains)if(c!=null && c.Count>1 && now-c.Last<=3*Stopwatch.Frequency &&
+                newest-c.Last<=Stopwatch.Frequency/4 && (best==null || c.Count>best.Count))best=c;
+            return best==null?0:(best.Count-1)*(double)Stopwatch.Frequency/(best.Last-best.Ticks[best.First]);
         }
     }
 }
