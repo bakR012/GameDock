@@ -1,0 +1,24 @@
+name: Withdraw original Windows build
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/withdraw.yml']
+permissions:
+  contents: read
+jobs:
+  withdraw:
+    if: github.repository == 'bakR012/GameDock' && github.event.head_commit.message == 'Withdraw original GameDock 1.14.1 for interface repair'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Withdraw only the superseded release and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/releases/tags/v1.14.1" --jq .id)" = 489711950
+          test "$(gh api "$api/git/ref/tags/v1.14.1" --jq .object.sha)" = '2305682293a5aaf2cfad6fbbedd0468775fd3517'
+          gh release delete v1.14.1 --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
