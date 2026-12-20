@@ -3,6 +3,11 @@ use windows_sys::Win32::UI::Controls::*;
 
 #[derive(Default)]
 pub struct Bar {
+    pub hwnd: HWND,
+    pub area: Option<RECT>,
+    pub skin: std::rc::Rc<themes::Skin>,
+    pub frame: u32,
+    pub options: [u32; 6],
     pub first: usize,
     pub count: usize,
     pub tray: bool,
@@ -15,6 +20,7 @@ pub struct Bar {
     tooltip: HWND,
     names: Vec<Vec<u16>>,
     light: bool,
+    tinted: bool,
 }
 fn rgba(rgb: u32, a: u32) -> u32 {
     let chan = |n: u32| ((((rgb >> n) & 255) * a) / 255) << n;
@@ -69,7 +75,7 @@ impl Canvas {
             }
         }
     }
-    fn upload(&self) {
+    fn upload(&self, window: HWND) {
         unsafe {
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -99,7 +105,7 @@ impl Canvas {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
                 UpdateLayeredWindow(
-                    dock(),
+                    window,
                     null_mut(),
                     null(),
                     &SIZE {
@@ -145,6 +151,17 @@ impl Bar {
     }
     pub fn fit(&mut self, data: &bridge::Library, offscreen: bool) {
         unsafe {
+            if self.hwnd.is_null() {
+                self.hwnd = dock();
+            }
+            self.options = [
+                setting("ReefHabitat", 0).min(1),
+                setting("ReefPalette", 0).min(2),
+                setting("ReefDensity", 2).clamp(1, 3),
+                setting("ReefBubbles", 1),
+                setting("ForgeMetal", 0).min(2),
+                setting("ForgePalette", 0).min(2),
+            ];
             self.tray = !offscreen && preference("TrayAccess", false);
             self.edge = setting("DockEdge", 3).min(3);
             self.light = system_value(
@@ -154,7 +171,16 @@ impl Bar {
             ) != 0;
             let mut area = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
-            self.step = (GetDpiForSystem().clamp(96, 288) * 52 / 96) as i32;
+            if let Some(rect) = self.area {
+                area = rect;
+            }
+            self.step = (GetDpiForWindow(self.hwnd).clamp(96, 288) * 52 / 96) as i32;
+            self.tinted = setting("Theme", 3) == 2;
+            match setting("Theme", 3) {
+                0 => self.light = false,
+                1 => self.light = true,
+                _ => {}
+            }
             self.access = if self.tray { 0 } else { self.step * 39 / 52 };
             let along = if self.vertical() {
                 area.bottom - area.top
@@ -188,7 +214,7 @@ impl Bar {
                 _ => (area.top + area.bottom - self.height) / 2,
             };
             SetWindowPos(
-                dock(),
+                self.hwnd,
                 if preference("AlwaysOnTop", false) {
                     HWND_TOPMOST
                 } else {
@@ -230,7 +256,7 @@ impl Bar {
                     0,
                     0,
                     0,
-                    dock(),
+                    self.hwnd,
                     null_mut(),
                     GetModuleHandleW(null()),
                     null(),
@@ -239,7 +265,7 @@ impl Bar {
             }
             let mut t = TTTOOLINFOW {
                 cbSize: size_of::<TTTOOLINFOW>() as u32,
-                hwnd: dock(),
+                hwnd: self.hwnd,
                 uFlags: TTF_SUBCLASS,
                 ..Default::default()
             };
@@ -285,11 +311,76 @@ impl Bar {
             let mut opaque = 0;
             windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut accent, &mut opaque);
         }
-        let base = if self.light { 0xf7f7f8u32 } else { 0x242426 };
+        let base = if self.tinted {
+            accent & 0xFFFFFF
+        } else if self.light {
+            0xf7f7f8u32
+        } else {
+            0x242426
+        };
         let mix = |n: u32| ((((base >> n) & 255u32) * 11 + ((accent >> n) & 255u32)) / 12) << n;
-        let ink = if self.light { 0xff202329 } else { 0xffffffff };
+        let dark_ink = if self.tinted {
+            (accent >> 16 & 255) * 299 + (accent >> 8 & 255) * 587 + (accent & 255) * 114 > 141000
+        } else {
+            self.light
+        };
+        let ink = if dark_ink { 0xff202329 } else { 0xffffffff };
         let radius = self.step * 18 / 52;
         c.box_at(0, 0, w, h, radius, rgba(mix(0) | mix(8) | mix(16), 244));
+        if let themes::Skin::Aqua(img) = self.skin.as_ref() {
+            let [hab, pal, density, bubbles, _, _] = self.options.map(|x| x as i32);
+            let row = hab * 3 + pal;
+            for j in 0..h {
+                for i in 0..w {
+                    let idx = (j * w + i) as usize;
+                    if c.pixels[idx] >> 24 < 224 {
+                        continue;
+                    }
+                    c.pixels[idx] = if self.vertical() {
+                        img.at(384 + 64 * row + i * 64 / w, j % 512)
+                    } else {
+                        img.at(i % 768, 688 + 64 * row + j * 64 / h)
+                    };
+                }
+            }
+            let t = (self.frame % 1_000_000) as i32;
+            if bubbles == 1 {
+                for k in 0..(w / 50).max(2) {
+                    let y = h - 4 - (t + k * 13) % (h - 8);
+                    let x = 8 + (k * 83 + 3 * (t / 8 % 3)) % (w - 14);
+                    c.box_at(x, y, 3, 3, 2, 0x70707070);
+                }
+            }
+            let count = (density * (if self.vertical() { h } else { w }) / 210).clamp(1, 12);
+            for k in 0..count {
+                let distance = if self.vertical() { h } else { w };
+                let u = (t * (1 + k % 2) + k * distance / count + 20) % (distance + 48) - 24;
+                let lane =
+                    14 + (k * 19 + t / 16) % ((if self.vertical() { w } else { h }) - 28).max(1);
+                let (x, y) = if self.vertical() {
+                    (lane, u)
+                } else {
+                    (if k % 2 == 0 { u } else { w - u }, lane)
+                };
+                let srcy = 32 * (8 * hab + (k + (t / (distance + 48))) % 8);
+                for v in 0..32 {
+                    for a in 0..48 {
+                        let (xx, yy) = (x + a - 24, y + v - 16);
+                        if xx < 3 || xx >= w - 3 || yy < 3 || yy >= h - 3 {
+                            continue;
+                        }
+                        let idx = (yy * w + xx) as usize;
+                        if c.pixels[idx] >> 24 > 220 {
+                            let col = img.at(
+                                ((t / 2 + k) % 8) * 48 + if k % 2 == 0 { a } else { 47 - a },
+                                srcy + v,
+                            );
+                            c.pixels[idx] = over(col, c.pixels[idx]);
+                        }
+                    }
+                }
+            }
+        }
         if !self.tray {
             let (x, y) = self.center(-1);
             let gap = self.step / 8;
@@ -309,6 +400,25 @@ impl Bar {
             let (x, y) = self.center(i);
             let d = self.step * 32 / 52;
             let a = self.step / 2 - 3;
+            if let themes::Skin::Forge(colors) = self.skin.as_ref() {
+                let metal = self.options[4] as usize;
+                let rim = if self.hover == i {
+                    colors[12 + self.options[5] as usize]
+                } else {
+                    colors[metal * 2]
+                };
+                c.box_at(x - a, y - a, 2 * a, 2 * a, 1, rim);
+                c.box_at(
+                    x - a + 3,
+                    y - a + 3,
+                    2 * a - 6,
+                    2 * a - 6,
+                    0,
+                    colors[metal * 2 + 1],
+                );
+                c.box_at(x - a + 3, y + a - 6, 2 * a - 6, 3, 0, colors[metal * 2 + 6]);
+                c.box_at(x + a - 6, y - a + 3, 3, 2 * a - 6, 0, colors[metal * 2 + 7]);
+            }
             if self.hover == i {
                 c.box_at(
                     x - a,
@@ -331,7 +441,7 @@ impl Bar {
                 c.box_at(x - 1, y - 7, 2, 14, 1, ink);
             }
         }
-        c.upload();
+        c.upload(self.hwnd);
     }
 }
 #[cfg(test)]

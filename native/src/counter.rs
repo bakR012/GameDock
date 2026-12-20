@@ -1,15 +1,11 @@
 use super::*;
-use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::{
-    io::Read,
-    process::{Child, Stdio},
     sync::{Arc, Mutex, atomic::AtomicBool},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{Pipes::PeekNamedPipe, Services::*};
-type Sample = Arc<Mutex<Option<(Instant, f64)>>>;
-fn report(slot: &Sample, value: f64) {
+pub(super) type Sample = Arc<Mutex<Option<(Instant, f64)>>>;
+pub(super) fn report(slot: &Sample, value: f64) {
     if value.is_finite() && value > 0. && value < 100000. {
         *slot.lock().unwrap() = Some((Instant::now(), value));
     }
@@ -17,112 +13,95 @@ fn report(slot: &Sample, value: f64) {
 fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Acquire)
 }
-fn service() -> bool {
-    unsafe {
-        let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
-        if manager.is_null() {
-            return false;
-        }
-        let service = OpenServiceW(
-            manager,
-            wide("GameDockFrameMeter").as_ptr(),
-            SERVICE_START | SERVICE_QUERY_STATUS,
-        );
-        CloseServiceHandle(manager);
-        if service.is_null() {
-            return false;
-        }
-        let ok = StartServiceW(service, 0, null()) != 0
-            || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
-        CloseServiceHandle(service);
-        ok
+
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct Running;
+impl Drop for Running {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::AcqRel);
     }
 }
-fn pipe(pid: u32, stop: &AtomicBool, slot: &Sample) -> std::io::Result<()> {
-    read_channel(r"\\.\pipe\GameDockFrameMeter.v1", pid, stop, slot)
-}
-fn read_channel(path: &str, pid: u32, stop: &AtomicBool, slot: &Sample) -> std::io::Result<()> {
-    use std::io::ErrorKind;
-    let start = Instant::now();
-    let mut file = loop {
-        if stopped(stop) {
-            return Ok(());
-        }
-        // Request identification only. The service validates the renderer's Windows session.
-        // ReadWrite on the server ACL does not grant creation of additional pipe instances.
-        match OpenOptions::new()
-            .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
-            .security_qos_flags(0x10000)
-            .open(path)
-        {
-            Ok(f) => break f,
-            Err(e) if start.elapsed() > Duration::from_secs(4) => return Err(e),
-            _ => thread::sleep(Duration::from_millis(100)),
-        }
-    };
-    file.write_all(&pid.to_le_bytes())?;
-    let mut last = Instant::now();
-    while !stopped(stop) {
-        let mut n = 0;
-        if unsafe {
-            PeekNamedPipe(
-                file.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                &mut n,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        if n >= 8 {
-            let mut b = [0; 8];
-            file.read_exact(&mut b)?;
-            report(slot, f64::from_le_bytes(b));
-            last = Instant::now();
-        } else if last.elapsed() > Duration::from_secs(6) {
-            return Err(ErrorKind::TimedOut.into());
-        } else {
-            thread::sleep(Duration::from_millis(120));
-        }
-    }
-    Ok(())
-}
-fn direct(pid: u32, stop: &AtomicBool, slot: &Sample) -> bool {
-    let Ok(mut child) = bridge::helper()
-        .args(["--frames", &pid.to_string()])
-        .stdout(Stdio::piped())
-        .stdin(Stdio::piped())
-        .spawn()
-    else {
-        return false;
-    };
-    let mut out = child.stdout.take().unwrap();
-    let sample = slot.clone();
-    let reader = thread::spawn(move || {
-        let mut b = [0; 8];
-        while out.read_exact(&mut b).is_ok() {
-            report(&sample, f64::from_le_bytes(b));
-        }
-    });
-    while !stopped(stop) && !reader.is_finished() {
-        thread::sleep(Duration::from_millis(150));
-    }
-    drop(child.stdin.take());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while matches!(child.try_wait(), Ok(None)) {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
+pub fn finish() {
+    for _ in 0..80 {
+        if ACTIVE.load(Ordering::Acquire) == 0 {
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(20));
     }
-    let denied = child.wait().is_ok_and(|s| s.code() == Some(5));
-    let _ = reader.join();
-    denied
 }
+pub const RATE: u32 = WM_APP + 88;
+pub fn meter(owner: u32) {
+    unsafe {
+        let mut window = null_mut();
+        let class = wide("GameDock.Host.14");
+        let wait = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, owner);
+        if wait.is_null() {
+            return;
+        }
+        loop {
+            window = FindWindowExW(null_mut(), window, class.as_ptr(), null());
+            if window.is_null() {
+                return;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            if pid == owner {
+                break;
+            }
+        }
+        if !matches!((process_path(window),env::current_exe()),(Some(a),Ok(b)) if a==b) {
+            return;
+        }
+        let lock = CreateMutexW(
+            null(),
+            0,
+            wide(&format!(r"Local\GameDock.Meter.141.{owner}")).as_ptr(),
+        );
+        if lock.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        let mut target = 0;
+        let mut cap: Option<Capture> = None;
+        while WaitForSingleObject(wait, 220) == WAIT_TIMEOUT
+            && IsWindow(window) != 0
+            && preference("FpsEnabled", false)
+        {
+            let mut pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+            if pid != target {
+                cap = None;
+                target = pid;
+            } else if pid > 0 && pid != owner && cap.is_none() {
+                cap = Some(Capture::new(pid));
+            }
+            let fps = cap.as_ref().and_then(Capture::rate).unwrap_or_default();
+            PostMessageW(window, RATE, pid as usize, fps as isize);
+        }
+        drop(cap);
+        finish();
+        CloseHandle(wait);
+        CloseHandle(lock);
+    }
+}
+pub fn sample() {
+    let mut d = Desktop::default();
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open("desktop-fps.csv")
+        .unwrap();
+    let token = Arc::new(AtomicBool::new(false));
+    let s = token.clone();
+    let test = thread::spawn(move || trace::run(std::process::id(), &s, &Arc::default()));
+    for _ in 0..16 {
+        let r = d.read();
+        writeln!(f, "{}", label(None, r)).unwrap();
+        thread::sleep(Duration::from_millis(250));
+    }
+    token.store(true, Ordering::Release);
+    writeln!(f, "capture={:?}", test.join()).unwrap();
+}
+
 struct Capture {
     stop: Arc<AtomicBool>,
     value: Sample,
@@ -133,13 +112,14 @@ impl Capture {
         let value: Sample = Arc::default();
         let s = stop.clone();
         let v = value.clone();
+        ACTIVE.fetch_add(1, Ordering::AcqRel);
         thread::spawn(move || {
+            let _active = Running;
             let mut retries = 0;
             while !stopped(&s) {
-                if service() {
-                    let _ = pipe(pid, &s, &v);
-                } else if direct(pid, &s, &v) {
-                    break;
+                match trace::run(pid, &s, &v) {
+                    Err(ERROR_ACCESS_DENIED) => break,
+                    _ => (),
                 }
                 retries = (retries + 1).min(5);
                 for _ in 0..(1 << retries) {
@@ -165,177 +145,53 @@ impl Drop for Capture {
     }
 }
 
-fn player(name: &str) -> bool {
-    matches!(
-        name,
-        "vlc.exe"
-            | "mpv.exe"
-            | "mpc-hc.exe"
-            | "mpc-hc64.exe"
-            | "mpc-be.exe"
-            | "mpc-be64.exe"
-            | "potplayermini64.exe"
-            | "potplayermini.exe"
-            | "wmplayer.exe"
-            | "microsoft.media.player.exe"
-            | "video.ui.exe"
-            | "smplayer.exe"
-            | "netflix.exe"
-    )
-}
-fn browser(name: &str) -> bool {
-    matches!(
-        name,
-        "chrome.exe"
-            | "msedge.exe"
-            | "firefox.exe"
-            | "opera.exe"
-            | "brave.exe"
-            | "vivaldi.exe"
-            | "arc.exe"
-            | "zen.exe"
-            | "waterfox.exe"
-    )
-}
-fn covers(a: RECT, b: RECT) -> bool {
-    a.right > a.left
-        && a.bottom > a.top
-        && a.left.abs_diff(b.left) <= 2
-        && a.top.abs_diff(b.top) <= 2
-        && a.right.abs_diff(b.right) <= 2
-        && a.bottom.abs_diff(b.bottom) <= 2
-}
-fn fullscreen(h: HWND, m: RECT) -> bool {
-    unsafe {
-        let mut rc = RECT::default();
-        let mut at = POINT::default();
-        if IsIconic(h) != 0 || GetClientRect(h, &mut rc) == 0 || ClientToScreen(h, &mut at) == 0 {
-            return false;
-        }
-        rc.left = at.x;
-        rc.right += at.x;
-        rc.top = at.y;
-        rc.bottom += at.y;
-        covers(rc, m)
-    }
-}
-#[derive(Default)]
-struct Video {
-    key: Option<(usize, String)>,
-    process: Option<(Child, Instant)>,
-    confirmed: bool,
-    since: Option<Instant>,
-    tries: u8,
-    last_input: u32,
-}
-impl Video {
-    fn clear(&mut self) {
-        if let Some((mut child, _)) = self.process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        self.key = None;
-        self.confirmed = false;
-        self.tries = 0;
-        self.since = None;
-        self.last_input = 0;
-    }
-    fn hidden(&mut self, h: HWND, name: &str, full: bool, game: bool) -> bool {
-        if game || !full || !browser(name) {
-            if self.key.is_some() {
-                self.clear()
-            }
-            return !game && full && player(name);
-        }
-        // A site's title alone never suppresses the counter (e.g. F11 on YouTube).
-        let title = title(h);
-        // F11 and a player's own fullscreen mode may have the same title and geometry.
-        let mut input = LASTINPUTINFO {
-            cbSize: size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        unsafe {
-            GetLastInputInfo(&mut input);
-        }
-        if self
-            .key
-            .as_ref()
-            .is_none_or(|(id, t)| *id != h as usize || t != &title)
-        {
-            self.clear();
-            self.key = Some((h as usize, title));
-            self.since = Some(Instant::now());
-            self.last_input = input.dwTime;
-        } else if self.process.is_none()
-            && self.last_input != input.dwTime
-            && self
-                .since
-                .is_some_and(|s| s.elapsed() > Duration::from_secs(8))
-        {
-            // Only a timestamp is inspected. Re-check after interaction, never poll a playing movie.
-            self.since = Some(Instant::now());
-            self.tries = 0;
-            self.last_input = input.dwTime;
-        }
-        if let Some((child, started)) = self.process.as_mut() {
-            if let Ok(Some(exit)) = child.try_wait() {
-                self.confirmed = exit.code() == Some(10);
-                self.process = None;
-            } else if started.elapsed() > Duration::from_secs(3) {
-                let _ = child.kill();
-                let _ = child.wait();
-                self.process = None;
-            }
-        }
-        if (!self.confirmed || self.tries == 0)
-            && self.process.is_none()
-            && self.tries < 2
-            && self.since.is_some_and(|t| {
-                t.elapsed() > Duration::from_millis(if self.tries == 0 { 220 } else { 2200 })
-            })
-        {
-            self.tries += 1;
-            if let Ok(child) = bridge::helper()
-                .args(["--player", &(h as isize).to_string()])
-                .spawn()
-            {
-                self.process = Some((child, Instant::now()));
-            }
-        }
-        self.confirmed
-    }
-}
-impl Drop for Video {
-    fn drop(&mut self) {
-        self.clear();
-    }
-}
 fn title(h: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
-fn refresh(m: &MONITORINFOEXW) -> u32 {
-    let mut mode = DEVMODEW {
-        dmSize: size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    if unsafe { EnumDisplaySettingsW(m.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) } != 0
-        && mode.dmDisplayFrequency > 1
-    {
-        return mode.dmDisplayFrequency;
-    }
-    0
+
+// Count completed compositor work, never refresh ticks or a configured display rate.
+#[derive(Default)]
+struct Desktop {
+    anchor: Option<(Instant, u64)>,
+    value: Option<u32>,
 }
-fn label(game: bool, reading: Option<u32>, hz: u32) -> String {
-    if game {
-        reading.map_or_else(|| "–".into(), |v| v.to_string())
-    } else if hz > 1 {
-        format!("{hz} Hz")
-    } else {
-        "–".into()
+impl Desktop {
+    fn push(&mut self, now: Instant, count: u64) -> Option<u32> {
+        if let Some((then, old)) = self.anchor {
+            let secs = now.duration_since(then).as_secs_f64();
+            if secs < 0.60 {
+                return self.value;
+            }
+            self.value = count
+                .checked_sub(old)
+                .filter(|_| secs < 3.)
+                .map(|n| (n as f64 / secs).round() as u32);
+        }
+        self.anchor = Some((now, count));
+        self.value
+    }
+    fn read(&mut self) -> Option<u32> {
+        use windows_sys::Win32::Graphics::Dwm::*;
+        let mut t = DWM_TIMING_INFO {
+            cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut t) } < 0 {
+            self.anchor = None;
+            self.value = None;
+            return None;
+        }
+        self.push(Instant::now(), t.cFrame)
     }
 }
+fn label(render: Option<u32>, desktop: Option<u32>) -> String {
+    render
+        .or(desktop)
+        .map_or_else(|| "–".to_string(), |v| v.to_string())
+}
+
 thread_local! {static LABEL:RefCell<(Vec<u16>,bool)>=const{RefCell::new((Vec::new(),false))};}
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -354,7 +210,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 DeleteObject(bg);
                 SetBkMode(dc, TRANSPARENT as i32);
                 let font = CreateFontW(
-                    -((rc.bottom * 3) / 5),
+                    -((rc.bottom * 7) / 13),
                     0,
                     0,
                     0,
@@ -367,7 +223,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     0,
                     4,
                     0,
-                    wide("Segoe UI").as_ptr(),
+                    wide("Segoe UI Variable Text").as_ptr(),
                 );
                 let old = SelectObject(dc, font);
                 LABEL.with_borrow(|(text, right)| {
@@ -415,19 +271,18 @@ pub struct Counter {
     name: String,
     pid: u32,
     path: Option<PathBuf>,
-    hz: u32,
-    display: usize,
+    desktop: Desktop,
     capture: Option<Capture>,
+    pub external: Option<(Instant, u32, u32)>,
     target: u32,
     start: Option<Instant>,
-    video: Video,
     last: String,
     right: bool,
     game: bool,
 }
 impl Counter {
     pub fn reset_display(&mut self) {
-        self.display = 0;
+        self.desktop = Desktop::default();
         self.active = null_mut();
     }
     fn hide(&mut self) {
@@ -519,6 +374,12 @@ impl Counter {
         }
     }
     pub fn tick(&mut self, games: &[Game], enabled: bool, right: bool) -> bool {
+        if !enabled {
+            self.hide();
+            self.capture = None;
+            self.target = 0;
+            self.desktop = Desktop::default();
+        }
         let h = unsafe { GetForegroundWindow() };
         // Alt+Tab can report a transient NULL. Keep the last HUD and timer.
         if h.is_null() || h == self.window {
@@ -540,13 +401,11 @@ impl Counter {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_ascii_lowercase();
-            self.game = !browser(&self.name)
-                && !player(&self.name)
-                && (self
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| library::known_game(path, games))
-                    || self.name.ends_with("-win64-shipping.exe"));
+            self.game = self
+                .path
+                .as_ref()
+                .is_some_and(|path| library::known_game(path, games))
+                || self.name.ends_with("-win64-shipping.exe");
             if self.path.is_none() {
                 let mut class = [0u16; 80];
                 let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) };
@@ -569,40 +428,39 @@ impl Counter {
             self.game = title(h).starts_with("Minecraft");
         }
         let game = self.game;
-        let target = if game && enabled { pid } else { 0 };
+
+        if !enabled {
+            return game;
+        }
+        let target = if pid == std::process::id() || self.name == "explorer.exe" {
+            0
+        } else {
+            pid
+        };
         if self.target != target {
             self.capture = None;
             self.target = target;
             self.start = Some(Instant::now());
         }
-        if !enabled {
-            self.hide();
-            self.video.clear();
-            return game;
-        }
-        if target != 0
+        let helper = self
+            .external
+            .filter(|(t, _, _)| t.elapsed() < Duration::from_secs(1));
+        if helper.is_some() {
+            self.capture = None;
+        } else if target != 0
             && self.capture.is_none()
             && self
                 .start
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(180))
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(170))
         {
             self.capture = Some(Capture::new(target));
         }
-        let full = (browser(&self.name) || player(&self.name)) && fullscreen(h, area);
-        if self.video.hidden(h, &self.name, full, game) {
-            self.hide();
-            return game;
-        }
-        if self.display != monitor as usize {
-            self.display = monitor as usize;
-            self.hz = refresh(&info);
-        }
-        self.show(
-            h,
-            area,
-            right,
-            label(game, self.capture.as_ref().and_then(Capture::rate), self.hz),
-        );
+        let measured = helper
+            .filter(|(_, p, v)| *p == target && target != 0 && *v > 0)
+            .map(|x| x.2)
+            .or_else(|| self.capture.as_ref().and_then(Capture::rate));
+        let rate = label(measured, self.desktop.read());
+        self.show(h, area, right, rate);
         game
     }
     pub fn test_hud(&mut self, host: HWND) -> bool {
@@ -613,7 +471,7 @@ impl Counter {
             bottom: -11000,
         };
         let before = unsafe { GetForegroundWindow() };
-        self.show(host, area, false, label(false, None, 240));
+        self.show(host, area, false, label(None, Some(59)));
         let h = self.window;
         let mut rc = RECT::default();
         unsafe {
@@ -635,7 +493,7 @@ impl Counter {
                 return false;
             }
             for value in [9, 120, 1000, 60, 144, 99] {
-                self.show(host, area, true, label(true, Some(value), 240));
+                self.show(host, area, true, label(Some(value), None));
                 GetWindowRect(h, &mut rc);
                 UpdateWindow(h);
                 if rc.right != area.right - 10 || IsWindowVisible(h) == 0 || self.window != h {
@@ -660,82 +518,15 @@ impl Drop for Counter {
 mod tests {
     use super::*;
     #[test]
-    fn rates_are_never_interchanged() {
-        assert_eq!(label(false, None, 240), "240 Hz");
-        assert_eq!(label(false, Some(2), 144), "144 Hz");
-        assert_eq!(label(true, Some(87), 240), "87");
-        assert_eq!(label(true, None, 240), "–");
-    }
-    #[test]
-    fn screen_geometry() {
-        let m = RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1080,
-        };
-        assert!(covers(m, m));
-        assert!(!covers(RECT { top: 32, ..m }, m));
-        assert!(covers(RECT { right: -1, ..m }, m));
-    }
-    #[test]
-    fn players_and_browsers_are_distinct() {
-        assert!(player("mpv.exe"));
-        assert!(browser("msedge.exe"));
-        assert!(!player("chrome.exe"));
-        assert!(!browser("game.exe"));
-    }
-    #[test]
-    fn real_pipe_handles_fragmented_samples_and_disconnect() {
-        use std::os::windows::io::FromRawHandle;
-        use windows_sys::Win32::System::Pipes::*;
-        let path = format!(r"\\.\pipe\GameDock.Test.{}", std::process::id());
-        let handle = unsafe {
-            CreateNamedPipeW(
-                wide(&path).as_ptr(),
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                256,
-                256,
-                5000,
-                null(),
-            )
-        };
-        assert_ne!(handle, INVALID_HANDLE_VALUE);
-        let mut server = unsafe { std::fs::File::from_raw_handle(handle) };
-        let slot: Sample = Arc::default();
-        let received = slot.clone();
-        let reader =
-            thread::spawn(move || read_channel(&path, 42, &AtomicBool::new(false), &received));
-        unsafe {
-            assert!(
-                ConnectNamedPipe(handle, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
-            );
-        }
-        let mut request = [0u8; 4];
-        server.read_exact(&mut request).unwrap();
-        assert_eq!(u32::from_le_bytes(request), 42);
-        let sample = 119.95f64.to_le_bytes();
-        server.write_all(&sample[..3]).unwrap();
-        thread::sleep(Duration::from_millis(140));
-        assert!(slot.lock().unwrap().is_none());
-        server.write_all(&sample[3..]).unwrap();
-        for _ in 0..40 {
-            if slot.lock().unwrap().is_some() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        drop(server);
-        assert!(reader.join().unwrap().is_err());
-        let cap = Capture {
-            stop: Arc::default(),
-            value: slot,
-        };
-        assert_eq!(cap.rate(), Some(120));
-        *cap.value.lock().unwrap() = Some((Instant::now() - Duration::from_secs(2), 120.));
-        assert_eq!(cap.rate(), None);
+    fn real_frames_only() {
+        let mut d = Desktop::default();
+        let now = Instant::now();
+        assert_eq!(d.push(now, 55), None);
+        assert_eq!(d.push(now + Duration::from_secs(1), 115), Some(60));
+        assert_eq!(d.push(now + Duration::from_secs(2), 115), Some(0));
+        assert_eq!(d.push(now + Duration::from_secs(3), 1), None);
+        assert_eq!(label(Some(87), Some(60)), "87");
+        assert_eq!(label(None, Some(23)), "23");
     }
     #[test]
     fn reject_invalid_readings() {

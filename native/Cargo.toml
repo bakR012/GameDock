@@ -1,6 +1,6 @@
 [package]
 name = "gamedock-native"
-version = "1.14.0"
+version = "1.14.1"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -10,12 +10,26 @@ windows-sys = { version = "=0.61.2", features = [
  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem",
  "Win32_UI_Controls","Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Accessibility",
  "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus",
- "Win32_System_Services", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Com", "Win32_System_Registry", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse"
+ "Win32_System_Services", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Com", "Win32_System_Registry", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Diagnostics_Etw","Win32_System_Time","Win32_System_Performance","Win32_Networking_WinHttp","Win32_UI_Controls_Dialogs","Win32_UI_Shell_Common","Win32_System_Diagnostics_ToolHelp","Win32_System_Diagnostics_Debug","Win32_System_Environment","Win32_Graphics_GdiPlus","Win32_System_Variant"
 ] }
 
+winreg = "0.56"
+serde_json = "1"
+png = "0.18"
+sha2 = "0.10"
+ed25519-dalek = {version = "2.2", default-features=false, features=["std","fast"]}
+windows = {version = "=0.62.2",features=["Win32_UI_Shell","Win32_UI_Shell_Common","Win32_System_Com","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem"]}
 [profile.release]
 opt-level = "s"
 strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[features]
+installer = []
+
+[[bin]]
+name = "GameDockSetup"
+path = "setup/main.rs"
+required-features = ["installer"]
