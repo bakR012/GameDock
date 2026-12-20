@@ -8,7 +8,7 @@
 
 فعّل **عدّاد الإطارات** من **الإعدادات ← الألعاب** واختر أعلى اليسار أو أعلى اليمين. إذا احتاج ويندوز إذن القياس، اضغط **إعداد العدّاد** مرة واحدة. يثبت GameDock مكوّنًا محليًا يعمل عند الحاجة بحساب LocalService. يبقى الإعداد بعد إعادة تشغيل الجهاز، ويعمل من دون إنترنت. يمكن إزالته مع GameDock أو الاحتفاظ به إذا كان حساب آخر يستخدمه.
 
-يظل الرقم في زاوية الشاشة النشطة. عند غياب بيانات اللعبة يعرض عدد الإطارات التي يركّبها ويندوز في الثانية، وقد يكون صفرًا على سطح مكتب ساكن. يحاول إخفاء الرقم عند عرض فيديو بملء الشاشة اعتمادًا على اسم المشغّل أو عنوان المتصفح. يتعرّف GameDock على نافذة مباراة League of Legends بشكل منفصل عن الردهة. في ملء الشاشة الحصري قد تحجب اللعبة العدّاد الخارجي؛ ويمكن استخدام Ctrl+F داخل المباراة لإظهار عدّاد League المدمج.
+يدير Rust نافذة العدّاد بشكل مستقل عن الشريط. يعرض الرقم الأبيض إطارات اللعبة المقاسة في الثانية. تعني الشرطة أن القياس غير متاح. خارج الألعاب، يبيّن Hz تردد الشاشة النشطة الذي اختاره Windows. عند عرض فيديو بملء الشاشة يحاول GameDock إخفاء العدّاد حسب المشغّل أو أزرار الفيديو المتاحة في المتصفح. قد تحجب بعض الألعاب العدّاد الخارجي في وضع ملء الشاشة الحصري.
 
 عند أول تشغيل، يظهر الشريط أسفل سطح المكتب وخلف نوافذ التطبيقات. لإبقائه فوق التطبيقات، فعّل خيار «دائمًا في المقدمة» في الإعدادات العامة. يبقى اختيار المستخدم المحفوظ ساريًا بعد التحديث.
 
@@ -20,13 +20,13 @@
 
 من **الإعدادات ← عن التطبيق** يمكنك التحقق من الإصدار المنشور وفتح صفحة التحديث. تعرض **المكتبة** مصدر الألعاب والعناصر المثبّتة. من **الألعاب ← Minecraft** اختر لانشرًا مثبّتًا أو حدّد ملفه من جهازك. يحفظ الدوك اختيارك ويعرض اللعبة بأيقونة Minecraft.
 
-على ويندوز شغّل `GameDock\Build-Release.cmd` لبناء التطبيق والمثبّت باستخدام .NET Framework. يجهّز `tools\Stage-Release.ps1` أرشيفًا نظيفًا للمصدر، ويفحص المثبّت ويحفظ بصمات الملفات. يحتاج اختبار التفعيل إلى Node.js 24. يشغّل مسار الإصدار على GitHub اختبارات البناء قبل النشر.
+على ويندوز شغّل `GameDock\Build-Release.cmd` لبناء التطبيق والمثبّت باستخدام Rust وWindows SDK وPowerShell 7 و.NET Framework. يجهّز `tools\Stage-Release.ps1` أرشيفًا نظيفًا للمصدر، ويفحص المثبّت ويحفظ بصمات الملفات. يحتاج اختبار التفعيل إلى Node.js 24. يشغّل مسار الإصدار على GitHub اختبارات البناء قبل النشر.
 
 ## الترخيص
 
 حقوق شيفرة GameDock © 2026 bakR. تُوزّع الشيفرة بموجب GNU GPL الإصدار الثالث (GPL-3.0-only). يتوفر النص الكامل في [LICENSE](LICENSE). أيقونة Minecraft مملوكة لأصحابها ومستثناة من ترخيص الشيفرة.
 
-## إعدادات 1.13.1
+## إعدادات 1.14.0
 
 - اليسار على أيقونة الساعة أو ⋯ يفتح الإعدادات. اليمين يعرض إعادة التشغيل والخروج. زر × يغلق الإعدادات فقط.
 - يمكنك نقل الشريط بين حواف الشاشة وتبقى الإعدادات في مكانها. يأتي خيار «التشغيل مع Windows» تحت موضع الشريط مباشرة.
@@ -38,9 +38,9 @@
 
 Use **GameDock → Settings → Appearance** to preview Standard, AquaDrift and Pixel Forge. Preview motion pauses when the page leaves view or Windows animations are off. Standard is free. Checkout is disabled. The public package contains 15 small preview sheets. Full appearance packs stay outside the public build.
 
-Under **Games**, turn on **FPS counter** and choose either upper corner. The white number shows game frames when available and Windows composition frames otherwise. Fullscreen video detection is approximate. Some exclusive fullscreen games hide external overlays. Windows may ask for one-time setup of the optional local frame service.
+Under **Games**, turn on **FPS counter** and choose either upper corner. A white number shows measured game FPS. A dash indicates missing samples. Outside games the configured refresh rate of the active monitor is labelled Hz. Fullscreen video detection is approximate. Some exclusive fullscreen games hide external overlays. Windows may ask for one-time setup of the optional local frame service.
 
-Run `GameDock\Build-Release.cmd` for the Windows app and installer. Run `tools\Stage-Release.ps1 -Replay` for a checked source archive, installer and SHA-256 list. The [Rust prototype](native/README.md) is independent of the 1.13.1 application. See [release notes](RELEASE-1.13.1.md) for details.
+Run `GameDock\Build-Release.cmd` for the Windows app and installer. Run `tools\Stage-Release.ps1 -Replay` for a checked source archive, installer and SHA-256 list. The [Rust host](native/README.md) runs the standard dock and counter. Keep GameDock.Desktop.exe alongside it for library discovery, settings and compatibility layouts. See [release notes](RELEASE-1.14.0.md) for details.
 
 ## Ideas for later
 

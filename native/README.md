@@ -1,8 +1,13 @@
-# GameDock native 1.14.0 alpha
+# GameDock for Windows 1.14.0
 
-This Win32 prototype runs separately from the 1.13 installer. It uses Rust, windows-sys and event-driven GDI. The message loop blocks between Windows events. A timer is used only in measurement mode.
+GameDock.exe is a Rust Win32 application. The standard dock uses a layered GDI surface and waits for input, foreground changes and directory notifications. The optional corner counter runs in its own click-through window. Game detection uses local installation records and known renderers. ETW measures presents from supported games. Outside games the display reports configured refresh in Hz. Exclusive fullscreen and browser accessibility limitations still apply.
 
-- The prototype reads local pinned links, the existing folder.txt and Steam manifests. It displays up to 12 icons at once. Use the mouse wheel to change pages. Click an icon to open the game. Visible Steam entries try the game executable matching the install folder or title, falling back to the Steam icon. Only the original Steam URI launches the game.
-- Left-click ⋯ or the tray icon for a single settings window. Right-click for Restart or Exit. Game mode follows supported foreground games on the dock display. Its switch is session-only. The prototype reads language and game mode preferences without writing them.
-- Build with `cargo build --locked --release`. Copy GameDock-White.ico next to the executable. Use `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`. In an empty working directory, `gamedock-native.exe --bench` renders 12 sample icons offscreen, opens settings and hides the dock over 60 seconds. The CSV records one sample per second and will not overwrite an existing file. This mode never launches games.
-- The prototype lacks full launcher integration, per-game Steam artwork, live folder watching, multiple docks, customisation, paid skins, FPS service and update parity. It must not be distributed as a replacement for 1.13. Validate real gameplay, focus transitions, device scaling, accessibility and migration on a clean Windows account before promotion.
+GameDock.Desktop.exe reads the existing library and settings and sends an in-memory snapshot with 32-pixel icons. It also opens the settings editor, handles contextual commands and supports custom themes, multi-display layouts, libraries above 256 entries and Alt+Tab integration. Those layouts retain the desktop helper. The optional frame service or a capture worker adds memory while measuring a game.
+
+## Build and test
+
+Use Windows x64, a current stable Rust MSVC toolchain, Windows SDK, .NET Framework and PowerShell 7. Build both executables and the installer with GameDock/Build-Release.cmd. Run tools/Stage-Release.ps1 -Replay with Node 24 for a clean distribution check. Run cargo test --locked and cargo clippy --locked --all-targets -- -D warnings inside native.
+
+## Measurement
+
+Run GameDock.exe --bench from an empty working directory for 12 synthetic entries or --bench-local for a snapshot of your own library. The 60-second offscreen test measures the Rust process after discovery. It includes a standard bar, synthetic counter redraws and a hidden bar for 20 seconds each. The CSV separates resident private bytes, private commit and total working set. It excludes helper processes, service memory and actual gameplay. Use a real game to check frame accuracy, exclusive fullscreen support and frame-time impact.

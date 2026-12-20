@@ -11,6 +11,7 @@ pub struct Game {
     pub directory: Option<PathBuf>,
 }
 
+#[cfg(test)]
 pub fn offset(start: usize, n: usize, down: bool) -> usize {
     let last = n.saturating_sub(1) / PAGE * PAGE;
     if down {
@@ -183,6 +184,15 @@ pub fn known_game(exe: &Path, games: &[Game]) -> bool {
             | "gamebar.exe"
             | "epicgameslauncher.exe"
             | "riotclientservices.exe"
+            | "riotclientux.exe"
+            | "leagueclient.exe"
+            | "leagueclientux.exe"
+            | "leagueclientuxrender.exe"
+            | "steamwebhelper.exe"
+            | "discord.exe"
+            | "minecraftlauncher.exe"
+            | "prismlauncher.exe"
+            | "msedgewebview2.exe"
     ) {
         return false;
     }
@@ -193,6 +203,14 @@ pub fn known_game(exe: &Path, games: &[Game]) -> bool {
             | "league of legends.exe"
             | "fortniteclient-win64-shipping.exe"
             | "cs2.exe"
+            | "minecraft.windows.exe"
+            | "shootergame.exe"
+            | "dota2.exe"
+            | "overwatch.exe"
+            | "eldenring.exe"
+            | "gta5.exe"
+            | "gta5_enhanced.exe"
+            | "r5apex.exe"
     ) {
         return true;
     }

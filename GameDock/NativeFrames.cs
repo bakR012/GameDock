@@ -15,7 +15,8 @@ internal sealed class FrameSamples {
         internal long Key,Last;
         internal void Push(long stamp) {
             if(stamp<=Last)return;
-            while(Count==Ticks.Length || (Count>1 && stamp-Ticks[First]>Stopwatch.Frequency)){
+            if(stamp-Last>2*Stopwatch.Frequency)First=Count=0;
+            while(Count==Ticks.Length || (Count>1 && stamp-Ticks[First]>Stopwatch.Frequency*3/4)){
                 First=(First+1)&1023;Count--;
             }
             Ticks[(First+Count)&1023]=stamp;Count++;Last=stamp;
@@ -42,7 +43,7 @@ internal sealed class FrameSamples {
             long newest=0;
             foreach(var c in chains)if(c!=null && c.Count>1)newest=Math.Max(newest,c.Last);
             Chain best=null;
-            foreach(var c in chains)if(c!=null && c.Count>1 && now-c.Last<=3*Stopwatch.Frequency &&
+            foreach(var c in chains)if(c!=null && c.Count>1 && now-c.Last<=Stopwatch.Frequency*3/2 &&
                 newest-c.Last<=Stopwatch.Frequency/4 && (best==null || c.Count>best.Count))best=c;
             return best==null?0:(best.Count-1)*(double)Stopwatch.Frequency/(best.Last-best.Ticks[best.First]);
         }

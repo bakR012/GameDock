@@ -23,7 +23,7 @@ using Forms = System.Windows.Forms;
 #if GAMEDOCK_LIVE
 [assembly: System.Reflection.AssemblyInformationalVersion("Development preview")]
 #else
-[assembly: System.Reflection.AssemblyFileVersion("1.13.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.14.0.0")]
 #endif
 partial class GameDock : Window {
 #if GAMEDOCK_LIVE
@@ -608,7 +608,7 @@ partial class GameDock : Window {
             settingsItem.Click+=delegate {OpenMinecraftSettings();}; menu.Items.Add(settingsItem);
             var hide=new MenuItem {Header=T("إزالة من الشريط","Remove from dock")};
             hide.Click+=delegate {RemoveEntry(path,false);}; menu.Items.Add(hide);
-            menu.PlacementTarget=tile; menu.IsOpen=true; return;
+            menu.PlacementTarget=tile; CloseEditorOnDismiss(menu);menu.IsOpen=true; return;
         }
         bool pin=host.automatic && DockPins.IsPin(path);
         string shortcut=pin ? host.pins.FileFor(path) : path;
@@ -627,6 +627,8 @@ partial class GameDock : Window {
             string id=host.automatic && path.StartsWith("steam-") ? path.Substring(6) : manual==null ? null : manual.SteamId;
             var find=new MenuItem {Header=T("البحث عن أيقونة اللعبة","Find game icon")};
             find.Click+=async delegate {
+                editorBusy++;
+                try {
                 var art=await GameArtwork.Get(title,id,true,host.automatic && path=="prism-minecraft" && game!=null ? game.Proof : null);
                 if(closing) return;
                 if(art==null) {Alert(T("ما لقينا صورة مطابقة الآن. جرّب لاحقًا.","No matching game icon was available. Try again later."));return;}
@@ -634,6 +636,7 @@ partial class GameDock : Window {
                     Registry.SetValue(prefs+@"\Artwork",iconKey,1);
                     Refresh();
                 } catch(Exception e) {Alert(e.Message);}
+                } finally {editorBusy--;}
             };
             menu.Items.Add(find);
             if(Object.Equals(ReadSetting(prefs+@"\Artwork",iconKey,0),1)) {
@@ -651,7 +654,16 @@ partial class GameDock : Window {
         }
         var remove = new MenuItem { Header = T("إزالة من الشريط","Remove from dock") };
         remove.Click += delegate { RemoveEntry(path,false); };
-        menu.Items.Add(remove); menu.PlacementTarget = tile; menu.IsOpen = true;
+        menu.Items.Add(remove); menu.PlacementTarget = tile; CloseEditorOnDismiss(menu);menu.IsOpen = true;
+    }
+    int editorBusy;
+    void CloseEditorOnDismiss(ContextMenu menu) {
+        if(!managed || Environment.GetCommandLineArgs().ElementAtOrDefault(1)!="--context")return;
+        menu.Closed+=async delegate{
+            await System.Threading.Tasks.Task.Delay(1200);
+            while(!closing && (editorBusy>0 || !IsEnabled))await System.Threading.Tasks.Task.Delay(200);
+            if(!closing && settingsWindow==null && IsEnabled)Close();else panel=true;
+        };
     }
     int marked = -1;
     void Mark(int gap) {
@@ -878,7 +890,7 @@ partial class GameDock : Window {
     }
     void ApplyAccess() {
         access.Children.Clear();
-        if (useTray && host == this) {
+        if (!catalogOnly && useTray && host == this) {
             if (tray == null) CreateTray();
             var previousMenu=tray.ContextMenuStrip;
             tray.ContextMenuStrip=TrayActions();
@@ -1133,7 +1145,8 @@ partial class GameDock : Window {
             if(!closing)Dispatcher.BeginInvoke(new Action(delegate{
                 if(settingsWindow==null && !gaming)GC.Collect(2,GCCollectionMode.Optimized,false);
             }),DispatcherPriority.ApplicationIdle);
-            settingsWindow = null; pageScroll=null;standardPreview=null; drawnPage=-1; sliderTemplate = null; ResumeDockPreview(); };
+            settingsWindow = null; pageScroll=null;
+            if(panel && !closing && !installingUpdate)Dispatcher.BeginInvoke(new Action(delegate{if(settingsWindow==null && !closing)Close();}));standardPreview=null; drawnPage=-1; sliderTemplate = null; ResumeDockPreview(); };
         DrawSettings(); PlaceSettings(w,settingsAnchor.WorkArea); w.Show(); w.Activate();
     }
     GameDock(GameDock owner = null, Forms.Screen display = null) {
@@ -1422,7 +1435,7 @@ partial class GameDock : Window {
         }
         ScrollTo(offset);
     }
-    string Command { get { return "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\""; } }
+    string Command { get { return "\"" + (managed?HostPath:typeof(GameDock).Assembly.Location) + "\""; } }
     bool StartsWithWindows() {
         return String.Equals(ReadSetting(@"HKEY_CURRENT_USER\" + runKey, "GameDock", "") as string, Command, StringComparison.OrdinalIgnoreCase);
     }
@@ -1442,8 +1455,13 @@ partial class GameDock : Window {
         if(args.Length==1 && args[0]=="--setup-fps") {Environment.ExitCode=FpsSetup.Configure(false);return;}
         if (args.Contains("--refresh-icon"))
             SHChangeNotify(0x2000,0x0005,System.Reflection.Assembly.GetExecutingAssembly().Location,IntPtr.Zero);
+        if(!LivePreview && args.Length>0 && new[]{"--snapshot","--update-check","--launch","--drop","--move","--frames","--player"}.Contains(args[0])){
+            Environment.ExitCode=EngineCommand(args);return;
+        }
+        managed=!LivePreview && args.Length>0 && new[]{"--panel","--full","--context","--update-failed"}.Contains(args[0]);
+        panel=managed && args[0]=="--panel";
         bool first;
-        using (var mutex = new System.Threading.Mutex(true, InstanceMutex, out first)) {
+        using (var mutex = new System.Threading.Mutex(true, managed?@"Local\GameDock.Panel.14":InstanceMutex, out first)) {
             if (!first) return;
             var app=new Application();var dock=new GameDock();
             Guid updateId;
@@ -1458,6 +1476,9 @@ partial class GameDock : Window {
                     ProjectInfo.ClearDownload(updateId);
                 };
             }
+            if(managed)dock.ContentRendered+=delegate{
+                try{dock.ShowPanel(args);}catch(Exception){dock.OpenSettings();}
+            };
             app.Run(dock);
         }
     }

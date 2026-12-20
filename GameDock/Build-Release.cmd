@@ -8,8 +8,8 @@ set "COMMON=/nologo /target:winexe /optimize+ /codepage:65001 /win32icon:GameDoc
 set "GAME_REFS=/reference:"%FX%\System.Security.dll" /reference:"%FX%\System.ServiceProcess.dll" /reference:"%FX%\System.IO.Compression.dll" /reference:"%FX%\Microsoft.CSharp.dll" /reference:"%FX%\System.Drawing.dll" /reference:"%FX%\System.Windows.Forms.dll" /reference:"%FX%\System.Xaml.dll" /reference:"%FX%\WPF\PresentationCore.dll" /reference:"%FX%\WPF\PresentationFramework.dll" /reference:"%FX%\WPF\WindowsBase.dll" /reference:"%FX%\System.Web.Extensions.dll" /reference:"%FX%\System.Xml.Linq.dll""
 set "PREVIEWS="
 for %%S in (1 2) do for %%V in (0 1 2) do for %%C in (0 1 2) do if exist "Catalog\sample-%%S-%%V-%%C.png" call set "PREVIEWS=%%PREVIEWS%% /resource:Catalog\sample-%%S-%%V-%%C.png,sample-%%S-%%V-%%C.png"
-set "SHELL_SOURCES=SettingsShell.cs DockLifecycle.cs StoreConfig.cs"
-set "APP_OUT=GameDock.exe"
+set "SHELL_SOURCES=DesktopBridge.cs /reference:"%FX%\WPF\UIAutomationClient.dll" /reference:"%FX%\WPF\UIAutomationTypes.dll" SettingsShell.cs DockLifecycle.cs StoreConfig.cs"
+set "APP_OUT=GameDock.Desktop.exe"
 set "FRAME_RESOURCE=/resource:GameDockFrameMeter.exe,GameDock.FrameService.exe"
 if /i "%~1"=="live" (
     set "APP_OUT=GameDock-Live.exe"
@@ -53,7 +53,9 @@ if not "%UPDATE_RESULT%"=="0" exit /b %UPDATE_RESULT%
 if errorlevel 1 exit /b 1
 if /i "%~1"=="live" exit /b 0
 if /i "%~1"=="sandbox" exit /b 0
-"%CSC%" %COMMON% /out:"..\GameDock-Setup.exe" /resource:GameDock.exe,GameDock.exe /reference:"%FX%\Microsoft.CSharp.dll" /reference:"%FX%\System.Drawing.dll" /reference:"%FX%\System.Windows.Forms.dll" /reference:"%FX%\System.ServiceProcess.dll" FpsSetup.cs Distribution.cs
+pwsh.exe -NoProfile -File "..\tools\Build-Native.ps1"
+if errorlevel 1 exit /b 1
+"%CSC%" %COMMON% /out:"..\GameDock-Setup.exe" /resource:GameDock.exe,GameDock.exe /resource:GameDock.Desktop.exe,GameDock.Desktop.exe /reference:"%FX%\Microsoft.CSharp.dll" /reference:"%FX%\System.Drawing.dll" /reference:"%FX%\System.Windows.Forms.dll" /reference:"%FX%\System.ServiceProcess.dll" FpsSetup.cs Distribution.cs
 if errorlevel 1 exit /b 1
 if not exist "..\Releases\" mkdir "..\Releases" || exit /b 1
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $setup=Get-Item '..\GameDock-Setup.exe'; $version=([version]$setup.VersionInfo.FileVersion).ToString(3); Copy-Item -LiteralPath $setup.FullName -Destination ('..\Releases\GameDock-Setup-'+$version+'.exe') -Force; Copy-Item -LiteralPath $setup.FullName -Destination '..\Releases\GameDock-Setup.exe' -Force"

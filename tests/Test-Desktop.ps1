@@ -6,7 +6,7 @@ $src=(Resolve-Path -LiteralPath $Source).Path
 $root=Split-Path $src -Parent
 $out=[IO.Directory]::CreateDirectory($OutDir).FullName
 $fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-$refs=@("System.Security","System.ServiceProcess","System.IO.Compression","Microsoft.CSharp","System.Drawing","System.Windows.Forms","System.Xaml","WPF\PresentationCore","WPF\PresentationFramework","WPF\WindowsBase","System.Web.Extensions","System.Xml.Linq") | ForEach-Object {"/reference:$fx\$_.dll"}
+$refs=@("System.Security","System.ServiceProcess","System.IO.Compression","Microsoft.CSharp","System.Drawing","System.Windows.Forms","System.Xaml","WPF\PresentationCore","WPF\PresentationFramework","WPF\WindowsBase","WPF\UIAutomationClient","WPF\UIAutomationTypes","System.Web.Extensions","System.Xml.Linq") | ForEach-Object {"/reference:$fx\$_.dll"}
 $files=(Get-ChildItem -LiteralPath $src -Filter *.cs | Where-Object Name -notin @('Distribution.cs','UpdateChecks.cs','GameDock.cs')).FullName
 # Build a private test entry point with no tray, launch, startup update, preferences or automatic library scan.
 $code=[IO.File]::ReadAllText("$src\GameDock.cs")

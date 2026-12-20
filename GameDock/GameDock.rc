@@ -1,0 +1,24 @@
+
+1 ICON "GameDock-White.ico"
+1 VERSIONINFO
+ FILEVERSION 1,14,0,0
+ PRODUCTVERSION 1,14,0,0
+ FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "bakR\0"
+   VALUE "FileDescription", "GameDock\0"
+   VALUE "ProductName", "GameDock\0"
+   VALUE "FileVersion", "1.14.0.0\0"
+   VALUE "ProductVersion", "1.14.0.0\0"
+   VALUE "OriginalFilename", "GameDock.exe\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END

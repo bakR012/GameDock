@@ -1,5 +1,14 @@
 #![windows_subsystem = "windows"]
+mod bar;
+mod bridge;
+mod counter;
 mod library;
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{Storage::FileSystem::*, UI::Input::KeyboardAndMouse::*};
 
 use library::{Game, PAGE};
 use std::{
@@ -26,13 +35,10 @@ const OPEN: usize = 100;
 const EXIT: usize = 101;
 const RESTART: usize = 102;
 const MENU: usize = 103;
-const TOGGLE: usize = 104;
 const RESCAN: usize = 105;
-const SETTINGS_CLOSE: usize = 106;
 const REFIT: usize = 107;
 const PREV: usize = 108;
 const NEXT: usize = 109;
-const TILE: usize = 120;
 static DOCK: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 
 fn wide(s: &str) -> Vec<u16> {
@@ -62,13 +68,13 @@ fn reg_string(sub: &str, val: &str) -> Option<String> {
     };
     (rc == 0 && bytes >= 2).then(|| String::from_utf16_lossy(&data[..(bytes as usize / 2) - 1]))
 }
-fn preference(name: &str, default: bool) -> bool {
-    let mut d = default as u32;
+fn system_value(sub: &str, name: &str, default: u32) -> u32 {
+    let mut d = default;
     let mut n = 4;
     let rc = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            wide("Software\\GameDock").as_ptr(),
+            wide(sub).as_ptr(),
             wide(name).as_ptr(),
             RRF_RT_REG_DWORD,
             null_mut(),
@@ -76,10 +82,20 @@ fn preference(name: &str, default: bool) -> bool {
             &mut n,
         )
     };
-    if rc == 0 { d != 0 } else { default }
+    if rc == 0 { d } else { default }
 }
-fn games() -> Vec<Game> {
-    library::scan(reg_string("Software\\Valve\\Steam", "SteamPath").map(PathBuf::from))
+fn setting(name: &str, default: u32) -> u32 {
+    system_value(r"Software\GameDock", name, default)
+}
+fn preference(name: &str, default: bool) -> bool {
+    setting(name, u32::from(default)) != 0
+}
+fn full_mode() -> bool {
+    setting("Theme", 3) != 3
+        || setting("DockScene", 0) != 0
+        || preference("ShowInSwitcher", false)
+        || reg_string(r"Software\GameDock", "Display").is_some_and(|s| s != "primary")
+        || preference("ClassicDock", false)
 }
 fn process_path(window: HWND) -> Option<PathBuf> {
     unsafe {
@@ -100,7 +116,9 @@ fn process_path(window: HWND) -> Option<PathBuf> {
     }
 }
 
+#[cfg(test)]
 struct Icon(HICON);
+#[cfg(test)]
 impl Drop for Icon {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -110,6 +128,7 @@ impl Drop for Icon {
         }
     }
 }
+#[cfg(test)]
 fn icon(path: &str) -> Option<Icon> {
     unsafe {
         let mut info: SHFILEINFOW = zeroed();
@@ -127,125 +146,6 @@ fn icon(path: &str) -> Option<Icon> {
         }
     }
 }
-struct Surface {
-    icons: Vec<Option<Icon>>,
-    slot: i32,
-    brand: HICON,
-}
-thread_local! {static SURFACE: RefCell<Surface>=const{RefCell::new(Surface{icons:Vec::new(),slot:48,brand:null_mut()})};}
-fn reload_icons(entries: &[Game], first: usize, benchmark: bool) {
-    let steam = reg_string("Software\\Valve\\Steam", "SteamExe");
-    let icons: Vec<_> = entries
-        .iter()
-        .skip(first)
-        .take(PAGE)
-        .map(|g| {
-            if benchmark {
-                return icon(&g.target);
-            }
-            if g.target.starts_with("steam://") {
-                library::steam_icon_source(g)
-                    .and_then(|p| icon(p.to_str()?))
-                    .or_else(|| steam.as_deref().and_then(icon))
-            } else {
-                icon(&g.target)
-            }
-        })
-        .collect();
-    SURFACE.with_borrow_mut(|s| s.icons = icons);
-}
-
-fn layout(benchmark: bool) {
-    unsafe {
-        let mut area: RECT = zeroed();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
-        let slot = (GetDpiForWindow(dock()).max(96) as i32 / 2).min(96);
-        let width = SURFACE.with_borrow_mut(|s| {
-            s.slot = slot;
-            (s.icons.len() as i32 + 1) * slot + 12
-        });
-        let height = slot + 10;
-        let x = if benchmark {
-            -12000
-        } else {
-            (area.left + area.right - width) / 2
-        };
-        let y = if benchmark {
-            -12000
-        } else {
-            area.bottom - height - 8
-        };
-        SetWindowPos(
-            dock(),
-            null_mut(),
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        );
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, 28, 28);
-        if SetWindowRgn(dock(), region, 1) == 0 {
-            DeleteObject(region);
-        }
-        InvalidateRect(dock(), null(), 1);
-    }
-}
-fn paint(hwnd: HWND) {
-    unsafe {
-        let mut ps: PAINTSTRUCT = zeroed();
-        let dc = BeginPaint(hwnd, &mut ps);
-        SURFACE.with_borrow(|s| {
-            let brush = CreateSolidBrush(0x302922);
-            FillRect(dc, &ps.rcPaint, brush);
-            DeleteObject(brush);
-            let size = s.slot * 2 / 3;
-            for (i, ic) in s.icons.iter().enumerate() {
-                let x = 6 + s.slot * i as i32 + (s.slot - size) / 2;
-                DrawIconEx(
-                    dc,
-                    x,
-                    5 + (s.slot - size) / 2,
-                    ic.as_ref().map_or(s.brand, |v| v.0),
-                    size,
-                    size,
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
-            }
-            let x = 6 + s.slot * s.icons.len() as i32;
-            let pen = CreateSolidBrush(0x705648);
-            FillRect(
-                dc,
-                &RECT {
-                    left: x + 1,
-                    right: x + 2,
-                    top: 12,
-                    bottom: s.slot - 2,
-                },
-                pen,
-            );
-            DeleteObject(pen);
-            let ink = CreateSolidBrush(0xf9dac3);
-            for j in -1..=1 {
-                let cx = x + s.slot / 2 + j * s.slot / 6;
-                FillRect(
-                    dc,
-                    &RECT {
-                        left: cx - 2,
-                        right: cx + 2,
-                        top: s.slot / 2 + 3,
-                        bottom: s.slot / 2 + 7,
-                    },
-                    ink,
-                );
-            }
-            DeleteObject(ink);
-        });
-        EndPaint(hwnd, &ps);
-    }
-}
 unsafe extern "system" fn focus_event(
     _: HWINEVENTHOOK,
     _: u32,
@@ -259,36 +159,6 @@ unsafe extern "system" fn focus_event(
         PostMessageW(dock(), FOCUS, 0, 0);
     }
 }
-// All launches and window creation run in the outer event loop, outside reentrant callbacks.
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_PAINT if hwnd == dock() => paint(hwnd),
-            WM_LBUTTONUP if hwnd == dock() => {
-                let x = (l as i16) as i32 - 6;
-                if x >= 0 {
-                    SURFACE.with_borrow(|s| {
-                        let i = (x / s.slot) as usize;
-                        post(if i < s.icons.len() { TILE + i } else { OPEN })
-                    });
-                }
-            }
-            WM_RBUTTONUP if hwnd == dock() => post(MENU),
-            WM_MOUSEWHEEL if hwnd == dock() => post(if (w as i32 >> 16) < 0 { NEXT } else { PREV }),
-            WM_COMMAND => post(w & 0xffff),
-            WM_CLOSE => post(if hwnd == dock() { EXIT } else { SETTINGS_CLOSE }),
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED if hwnd == dock() => post(REFIT),
-            TRAY => match l as u32 {
-                WM_LBUTTONUP => post(OPEN),
-                WM_RBUTTONUP => post(MENU),
-                _ => (),
-            },
-            _ => return DefWindowProcW(hwnd, msg, w, l),
-        }
-        0
-    }
-}
-
 fn tray(brand: HICON, action: u32) -> bool {
     unsafe {
         let mut data: NOTIFYICONDATAW = zeroed();
@@ -298,7 +168,7 @@ fn tray(brand: HICON, action: u32) -> bool {
         data.uID = 1;
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = TRAY;
-        let tip = wide("GameDock  ·  Rust preview");
+        let tip = wide("GameDock");
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(action, &data) != 0
     }
@@ -350,109 +220,9 @@ fn menu(en: bool) {
         PostMessageW(dock(), WM_NULL, 0, 0);
     }
 }
-fn game_text(en: bool, enabled: bool) -> &'static str {
-    match (en, enabled) {
-        (true, true) => "Game mode  ·  On",
-        (true, false) => "Game mode  ·  Off",
-        (false, true) => "وضع اللعب  ·  مفعّل",
-        (false, false) => "وضع اللعب  ·  متوقف",
-    }
-}
-fn settings(class: &[u16], en: bool, mode: bool, n: usize) -> HWND {
-    unsafe {
-        let module = GetModuleHandleW(null());
-        let ex = if en { 0 } else { WS_EX_LAYOUTRTL };
-        let h = CreateWindowExW(
-            ex,
-            class.as_ptr(),
-            wide(if en {
-                "GameDock settings  ·  Rust preview"
-            } else {
-                "إعدادات GameDock  ·  معاينة Rust"
-            })
-            .as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            505,
-            250,
-            null_mut(),
-            null_mut(),
-            module,
-            null(),
-        );
-        if h.is_null() {
-            return h;
-        }
-        let subtitle = if en {
-            format!("{n} games    ·    Steam and local shortcuts")
-        } else {
-            format!("{n} لعبة    ·    Steam والاختصارات المحلية")
-        };
-        let font = GetStockObject(DEFAULT_GUI_FONT);
-        for (caption, id, x, y, width) in [
-            ("GameDock    /    1.14.0 alpha", 0, 20, 22, 240),
-            (
-                if en {
-                    "Exit GameDock"
-                } else {
-                    "خروج من GameDock"
-                },
-                EXIT,
-                305,
-                12,
-                160,
-            ),
-            (&subtitle, 0, 20, 75, 440),
-            (game_text(en, mode), TOGGLE, 20, 130, 200),
-            (
-                if en {
-                    "Refresh library"
-                } else {
-                    "تحديث المكتبة"
-                },
-                RESCAN,
-                236,
-                130,
-                225,
-            ),
-        ] {
-            let control = CreateWindowExW(
-                0,
-                wide(if id == 0 { "STATIC" } else { "BUTTON" }).as_ptr(),
-                wide(caption).as_ptr(),
-                WS_CHILD | WS_VISIBLE | if id == 0 { 0 } else { WS_TABSTOP },
-                x,
-                y,
-                width,
-                38,
-                h,
-                id as HMENU,
-                module,
-                null(),
-            );
-            SendMessageW(control, WM_SETFONT, font as usize, 1);
-        }
-        h
-    }
-}
 fn hidden(mode: bool, known: bool, same_screen: bool) -> bool {
     mode && known && same_screen
 }
-fn game_focus(mode: bool, entries: &[Game]) -> bool {
-    unsafe {
-        let active = GetForegroundWindow();
-        let same = MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST)
-            == MonitorFromWindow(dock(), MONITOR_DEFAULTTONEAREST);
-        hidden(
-            mode,
-            mode && same
-                && process_path(active).is_some_and(|path| library::known_game(&path, entries)),
-            same,
-        )
-    }
-}
-
 fn bytes() -> Option<PROCESS_MEMORY_COUNTERS_EX2> {
     unsafe {
         let mut info: PROCESS_MEMORY_COUNTERS_EX2 = zeroed();
@@ -469,56 +239,213 @@ fn bytes() -> Option<PROCESS_MEMORY_COUNTERS_EX2> {
     }
 }
 
-fn main() {
-    let bench = env::args().any(|x| x == "--bench");
-    let mut report = if bench {
-        let Ok(mut f) = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open("native-metrics.csv")
-        else {
-            std::process::exit(2)
+const DOWN: usize = 200;
+const UP: usize = 201;
+const ALT: usize = 202;
+const HOVER: usize = 203;
+const LEAVE: usize = 204;
+const DROP: usize = 205;
+
+const LOADED: usize = 207;
+const CHECK: usize = 208;
+const TRIGGER: usize = 209;
+const TIMER: usize = 210;
+
+unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let action = match msg {
+            WM_MOUSEMOVE => HOVER,
+            0x02a3 => LEAVE,
+            WM_LBUTTONDOWN => {
+                SetCapture(h);
+                DOWN
+            }
+            WM_LBUTTONUP => {
+                ReleaseCapture();
+                UP
+            }
+            WM_RBUTTONUP => ALT,
+            WM_MOUSEWHEEL => {
+                if (w as i32 >> 16) < 0 {
+                    NEXT
+                } else {
+                    PREV
+                }
+            }
+            WM_DROPFILES => DROP,
+            WM_CLOSE => EXIT,
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED => REFIT,
+            TRAY => match l as u32 {
+                WM_LBUTTONUP => OPEN,
+                WM_RBUTTONUP => MENU,
+                _ => return 0,
+            },
+            _ => return DefWindowProcW(h, msg, w, l),
         };
+        PostMessageW(
+            h,
+            EVENT,
+            action,
+            if action == DROP { w as isize } else { l },
+        );
+        0
+    }
+}
+fn watch(paths: &[String]) -> Vec<HANDLE> {
+    paths
+        .iter()
+        .filter_map(|s| {
+            let handle = unsafe {
+                FindFirstChangeNotificationW(
+                    wide(s).as_ptr(),
+                    0,
+                    FILE_NOTIFY_CHANGE_FILE_NAME
+                        | FILE_NOTIFY_CHANGE_DIR_NAME
+                        | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                )
+            };
+            (handle != INVALID_HANDLE_VALUE && !handle.is_null()).then_some(handle)
+        })
+        .take(60)
+        .collect()
+}
+fn clear_watch(handles: &mut Vec<HANDLE>) {
+    for handle in handles.drain(..) {
+        unsafe {
+            FindCloseChangeNotification(handle);
+        }
+    }
+}
+fn benchmark(bar: &mut bar::Bar, library: &bridge::Library, check: bool) {
+    bar.fit(library, true);
+    unsafe {
+        ShowWindow(dock(), SW_SHOWNOACTIVATE);
+    }
+    let mut counter = counter::Counter::default();
+    if !counter.test_hud(dock()) {
+        std::process::exit(6)
+    }
+    let mut report = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open("native-metrics.csv")
+        .expect("fresh benchmark folder");
+    writeln!(
+        report,
+        "state,second,residentPrivateBytes,privateBytes,workingSetBytes,pageFaults"
+    )
+    .unwrap();
+    for second in 1..=if check { 3 } else { 60 } {
+        let phase = (second - 1) / if check { 1 } else { 20 };
+        let state = ["standard", "counter", "hidden"][phase];
+        if phase == 1 {
+            counter.test_hud(dock());
+        }
+        if phase == 2 {
+            unsafe {
+                ShowWindow(dock(), SW_HIDE);
+            }
+        }
+        let until = Instant::now() + Duration::from_millis(if check { 80 } else { 1000 });
+        while Instant::now() < until {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let i = bytes().unwrap();
         writeln!(
-            f,
-            "state,second,residentPrivateBytes,privateBytes,workingSetBytes,pageFaults"
+            report,
+            "{state},{second},{},{},{},{}",
+            i.PrivateWorkingSetSize, i.PrivateUsage, i.WorkingSetSize, i.PageFaultCount
         )
         .unwrap();
-        Some(f)
-    } else {
-        None
-    };
-    let mut mode = preference("GameMode", true);
-    let en = preference("English", false);
-    let mut restart = false;
+    }
+}
+fn command(input: Vec<u8>, op: &'static str) {
+    thread::spawn(move || {
+        if let Ok(mut child) = bridge::action(&[op], &input) {
+            let _ = child.wait();
+        }
+        if op != "--launch" {
+            post(RESCAN);
+        }
+    });
+}
+fn poll_update() {
+    thread::spawn(|| {
+        if bridge::helper()
+            .arg("--update-check")
+            .status()
+            .is_ok_and(|s| s.code() == Some(8))
+        {
+            post(CHECK)
+        }
+    });
+}
+fn file_drop(handle: HDROP, gap: usize) {
     unsafe {
-        let mutex = CreateMutexW(
-            null(),
-            0,
-            wide(if bench {
-                "Local\\GameDockNativeBench"
-            } else {
-                "Local\\GameDockNativePreview"
-            })
-            .as_ptr(),
-        );
+        let count = DragQueryFileW(handle, u32::MAX, null_mut(), 0);
+        if count > 0 && count <= 100 {
+            let mut bytes = (gap as u32).to_le_bytes().to_vec();
+            bytes.extend(count.to_le_bytes());
+            for i in 0..count {
+                let n = DragQueryFileW(handle, i, null_mut(), 0);
+                let mut buf = vec![0u16; n as usize + 1];
+                DragQueryFileW(handle, i, buf.as_mut_ptr(), n + 1);
+                bridge::field(&mut bytes, &String::from_utf16_lossy(&buf[..n as usize]));
+            }
+            command(bytes, "--drop");
+        }
+        DragFinish(handle);
+    }
+}
+fn acknowledge(token: &str) {
+    if token.len() != 32 || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return;
+    }
+    unsafe {
+        let key = wide(&format!(r"Local\GameDock.Update.{token}.loaded"));
+        let handle = OpenEventW(EVENT_MODIFY_STATE, 0, key.as_ptr());
+        if !handle.is_null() {
+            SetEvent(handle);
+            CloseHandle(handle);
+        }
+    }
+}
+fn signal_scan(tx: &mpsc::Sender<std::io::Result<bridge::Library>>) {
+    let sender = tx.clone();
+    thread::spawn(move || {
+        let _ = sender.send(bridge::Library::load());
+        post(LOADED);
+    });
+}
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    let arg = args.get(1).map_or("", String::as_str);
+    let bench = matches!(arg, "--bench" | "--check" | "--bench-local");
+    let probe = arg == "--check-host";
+    let path = env::current_exe().expect("executable");
+    unsafe {
+        let key = wide(if bench || probe {
+            r"Local\GameDock.Test.14"
+        } else {
+            r"Local\GameDock.FolderDock.1"
+        });
+        let mutex = CreateMutexW(null(), 0, key.as_ptr());
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
+            std::process::exit(1)
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let module = GetModuleHandleW(null());
-        let class = wide("GameDockNativePreview");
-        let path = env::current_exe().unwrap_or_default();
-        let logo = path.with_file_name("GameDock-White.ico");
-        let custom = LoadImageW(
-            null_mut(),
-            wide(&logo.to_string_lossy()).as_ptr(),
-            IMAGE_ICON,
-            32,
-            32,
-            LR_LOADFROMFILE,
-        );
+        let class = wide("GameDock.Host.14");
+        // MAKEINTRESOURCEW(1) is an integer resource ID, not a dereferenceable pointer.
+        let custom = LoadIconW(module, std::ptr::without_provenance(1));
         let brand = if custom.is_null() {
             LoadIconW(null_mut(), IDI_APPLICATION)
         } else {
@@ -528,18 +455,17 @@ fn main() {
             lpfnWndProc: Some(window_proc),
             hInstance: module,
             hIcon: brand,
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hCursor: LoadCursorW(null_mut(), IDC_HAND),
             lpszClassName: class.as_ptr(),
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-            ..zeroed()
+            ..Default::default()
         };
         if RegisterClassW(&wc) == 0 {
             std::process::exit(3)
         }
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            wide("GameDock Rust").as_ptr(),
+            wide("GameDock").as_ptr(),
             WS_POPUP,
             -12000,
             -12000,
@@ -550,219 +476,378 @@ fn main() {
             module,
             null(),
         );
-        if hwnd.is_null() {
+        if h.is_null() {
             std::process::exit(4)
         }
-        DOCK.store(hwnd, Ordering::Relaxed);
-        SURFACE.with_borrow_mut(|s| s.brand = brand);
-        let mut entries = if bench {
-            (0..PAGE)
-                .map(|i| Game {
-                    name: format!("Sample {i}"),
-                    target: path.to_string_lossy().into_owned(),
-                    directory: None,
-                })
-                .collect()
-        } else {
-            games()
-        };
-        let mut first = 0;
-        reload_icons(&entries, first, bench);
-        layout(bench);
-        let mut dialog: HWND = null_mut();
-        let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
-        let mut hook = null_mut();
+        DOCK.store(h, Ordering::Relaxed);
+        let mut bar = bar::Bar::default();
         if bench {
-            if SetTimer(hwnd, 1, 1000, None) == 0 {
-                std::process::exit(5)
+            let mut data = bridge::Library::default();
+            if arg == "--bench-local" {
+                data = bridge::Library::load().expect("local snapshot");
+            } else {
+                for i in 0..PAGE {
+                    data.games.push(bridge::Entry {
+                        name: format!("Sample {i}"),
+                        image: vec![255; 4096],
+                        ..Default::default()
+                    });
+                }
             }
-        } else {
-            tray(brand, NIM_ADD);
-            hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
+            benchmark(&mut bar, &data, arg == "--check");
+            return;
+        }
+        if !path.with_file_name("GameDock.Desktop.exe").is_file() {
+            MessageBoxW(
                 null_mut(),
-                Some(focus_event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
+                wide("GameDock.Desktop.exe is missing. Please reinstall GameDock.").as_ptr(),
+                wide("GameDock").as_ptr(),
+                MB_ICONERROR,
             );
+            std::process::exit(7)
         }
-        let mut dim = !bench && game_focus(mode, &entries);
-        if !dim {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(focus_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        DragAcceptFiles(h, 1);
+        let mut data = bridge::Library::default();
+        let mut enabled = !probe && preference("FpsEnabled", false);
+        let mut right = setting("FpsCorner", 0) == 1;
+        let mut mode = !probe && preference("GameMode", true);
+        let mut en = preference("English", false);
+        let mut counter = counter::Counter::default();
+        let mut watching = vec![];
+        let mut ready = false;
+        let mut active_tray = false;
+        let mut pressed = None;
+        let mut dirty = false;
+        let mut pending = false;
+        let mut restart = false;
+        let mut game = false;
+        let mut handing: Option<std::process::Child> = None;
+        let mut compatibility = false;
+        let mut update = arg == "--update-ready";
+        let mut check = !probe;
+        let (tx, rx) = mpsc::channel();
+        let mut timer_ms = 0;
+        let mut loaded = false;
+        let mut manage = if arg == "--update-failed" {
+            Some("--update-failed")
+        } else if arg == "--settings" {
+            Some("--panel")
+        } else {
+            None
+        };
+        let mut input = vec![];
+        SetTimer(h, 4, 86400000, None);
+        if probe {
+            SetTimer(h, 6, 30000, None);
         }
-        let mut seconds = 0;
-        let mut msg: MSG = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_TIMER && msg.hwnd == hwnd && bench {
-                seconds += 1;
-                let state = if seconds <= 20 {
-                    "standard"
-                } else if seconds <= 40 {
-                    "settings"
-                } else {
-                    "hidden"
+        post(RESCAN);
+        'event: loop {
+            let interval = if enabled {
+                250
+            } else if handing.is_some() {
+                400
+            } else if hook.is_null() {
+                1500
+            } else {
+                0
+            };
+            if interval != timer_ms {
+                KillTimer(h, 1);
+                if interval != 0 {
+                    SetTimer(h, 1, interval, None);
+                }
+                timer_ms = interval;
+            }
+            let index = MsgWaitForMultipleObjectsEx(
+                watching.len() as u32,
+                watching.as_ptr(),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if index == WAIT_FAILED {
+                clear_watch(&mut watching);
+            }
+            if (index as usize) < watching.len() {
+                if FindNextChangeNotification(watching[index as usize]) == 0 {
+                    clear_watch(&mut watching);
+                }
+                SetTimer(h, 2, 750, None);
+            }
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                let action = match msg.message {
+                    WM_QUIT => break 'event,
+                    WM_TIMER if msg.hwnd == h => match msg.wParam {
+                        6 if probe => std::process::exit(9),
+                        5 if probe => {
+                            let mut rc = RECT::default();
+                            if !loaded
+                                || !ready
+                                || IsWindowVisible(h) == 0
+                                || GetWindowRect(h, &mut rc) == 0
+                                || rc.left >= 0
+                                || rc.right <= rc.left
+                                || !counter.test_hud(h)
+                            {
+                                std::process::exit(10);
+                            }
+                            break 'event;
+                        }
+                        1 => TIMER,
+                        2 => {
+                            KillTimer(h, 2);
+                            RESCAN
+                        }
+                        4 => {
+                            check = true;
+                            TRIGGER
+                        }
+                        _ => continue,
+                    },
+                    EVENT if msg.hwnd == h => msg.wParam,
+                    FOCUS if msg.hwnd == h => TRIGGER,
+                    x if x == taskbar && msg.hwnd == h => {
+                        if active_tray {
+                            tray(brand, NIM_ADD);
+                        }
+                        continue;
+                    }
+                    _ => {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                        continue;
+                    }
                 };
-                if let Some(info) = bytes()
-                    && let Some(out) = report.as_mut()
-                {
-                    writeln!(
-                        out,
-                        "{state},{seconds},{},{},{},{}",
-                        info.PrivateWorkingSetSize,
-                        info.PrivateUsage,
-                        info.WorkingSetSize,
-                        info.PageFaultCount
-                    )
-                    .unwrap()
-                }
-                if seconds == 20 {
-                    dialog = settings(&class, en, true, entries.len());
-                    if dialog.is_null() {
-                        std::process::exit(6)
-                    }
-                    SetWindowPos(
-                        dialog,
-                        null_mut(),
-                        -12000,
-                        -12000,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-                    );
-                    ShowWindow(dialog, SW_SHOWNOACTIVATE);
-                } else if seconds == 40 {
-                    DestroyWindow(dialog);
-                    dialog = null_mut();
-                    ShowWindow(hwnd, SW_HIDE);
-                } else if seconds == 60 {
-                    break;
-                }
-                continue;
-            }
-            if msg.message == taskbar && !bench && msg.hwnd == hwnd {
-                tray(brand, NIM_ADD);
-                continue;
-            }
-            if msg.message == FOCUS && !bench && msg.hwnd == hwnd {
-                let now = game_focus(mode, &entries);
-                if now != dim {
-                    dim = now;
-                    ShowWindow(hwnd, if dim { SW_HIDE } else { SW_SHOWNOACTIVATE });
-                }
-                continue;
-            }
-            if msg.message == EVENT && msg.hwnd == hwnd {
-                if bench {
-                    continue;
-                }
-                match msg.wParam {
-                    OPEN => {
-                        if dialog.is_null() {
-                            dialog = settings(&class, en, mode, entries.len())
-                        }
-                        if !dialog.is_null() {
-                            ShowWindow(dialog, SW_RESTORE);
-                            SetForegroundWindow(dialog);
-                        }
-                    }
-                    MENU => menu(en),
-                    RESTART | EXIT => {
-                        restart = msg.wParam == RESTART;
-                        break;
-                    }
-                    SETTINGS_CLOSE => {
-                        if !dialog.is_null() {
-                            DestroyWindow(dialog);
-                            dialog = null_mut();
-                        }
-                    }
-                    TOGGLE => {
-                        mode = !mode;
-                        SetDlgItemTextW(dialog, TOGGLE as i32, wide(game_text(en, mode)).as_ptr());
-                        PostMessageW(hwnd, FOCUS, 0, 0);
-                    }
-                    REFIT => layout(false),
-                    RESCAN | NEXT | PREV => {
-                        let old = first;
-                        if msg.wParam == RESCAN {
-                            entries = games();
-                            first = 0;
-                            if !dialog.is_null() {
-                                DestroyWindow(dialog);
-                                dialog = null_mut();
-                                post(OPEN);
+                let p = POINT {
+                    x: msg.lParam as i16 as i32,
+                    y: (msg.lParam >> 16) as i16 as i32,
+                };
+                let at = bar.hit(p);
+                let item = bar.first + at.max(0) as usize;
+                match action {
+                    TIMER | TRIGGER => {
+                        if let Some(child) = handing.as_mut() {
+                            enabled = preference("FpsEnabled", false);
+                            right = setting("FpsCorner", 0) == 1;
+                            if let Ok(Some(status)) = child.try_wait() {
+                                match status.code() {
+                                    Some(14) => break 'event,
+                                    Some(15) => {
+                                        restart = true;
+                                        break 'event;
+                                    }
+                                    _ if compatibility => break 'event,
+                                    _ => (),
+                                }
+                                handing = None;
+                                en = preference("English", false);
+                                mode = preference("GameMode", true);
+                                bar.fit(&data, false);
+                                post(RESCAN);
                             }
+                        }
+                    }
+                    RESCAN => {
+                        if pending || handing.is_some() || (game && loaded) {
+                            dirty = true;
+                            continue;
+                        }
+                        dirty = false;
+                        pending = true;
+                        signal_scan(&tx);
+                    }
+                    LOADED => {
+                        pending = false;
+                        match rx.try_recv() {
+                            Ok(Ok(new)) => {
+                                data = new;
+                                loaded = true;
+                                counter.reset_display();
+                                if handing.is_none() {
+                                    clear_watch(&mut watching);
+                                    watching = watch(&data.watch);
+                                    bar.fit(&data, probe);
+                                    ready = true;
+                                    if probe {
+                                        SetTimer(h, 5, 600, None);
+                                    } else if full_mode() || data.games.len() > 256 {
+                                        manage = Some("--full");
+                                    }
+                                }
+                            }
+                            _ => {
+                                if probe {
+                                    std::process::exit(11);
+                                }
+                                if !loaded {
+                                    manage = Some("--full")
+                                }
+                            }
+                        }
+                    }
+                    CHECK => {
+                        data.update = true;
+                        if ready {
+                            bar.paint(&data);
+                        }
+                    }
+                    REFIT => {
+                        counter.reset_display();
+                        if ready {
+                            bar.fit(&data, probe)
+                        }
+                    }
+                    HOVER | LEAVE => {
+                        if action == HOVER {
+                            let mut track = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: h,
+                                dwHoverTime: 0,
+                            };
+                            TrackMouseEvent(&mut track);
+                        }
+                        let hover = if action == HOVER { at } else { -2 };
+                        if hover != bar.hover && ready {
+                            bar.hover = hover;
+                            bar.paint(&data);
+                        }
+                        continue;
+                    }
+                    NEXT | PREV => {
+                        bar.scroll(&data, action == NEXT);
+                        continue;
+                    }
+                    DOWN => {
+                        pressed = Some(at);
+                        continue;
+                    }
+                    UP => {
+                        let Some(start) = pressed.take() else {
+                            continue;
+                        };
+                        if start == at && (at < 0 || data.games.is_empty()) {
+                            manage = Some("--panel");
+                        } else if start == at {
+                            if let Some(g) = data.games.get(item)
+                                && !bridge::launch(h, g)
+                            {
+                                let mut b = vec![];
+                                bridge::field(&mut b, &g.id);
+                                command(b, "--launch");
+                            }
+                        } else if start >= 0
+                            && at >= 0
+                            && let Some(g) = data.games.get(bar.first + start as usize)
+                        {
+                            let mut b = vec![];
+                            bridge::field(&mut b, &g.id);
+                            b.extend(((item + usize::from(at > start)) as u32).to_le_bytes());
+                            command(b, "--move");
+                        }
+                    }
+                    DROP => {
+                        file_drop(msg.lParam as HDROP, data.games.len());
+                        continue;
+                    }
+                    ALT => {
+                        if at >= 0
+                            && let Some(g) = data.games.get(item)
+                        {
+                            input.clear();
+                            bridge::field(&mut input, &g.id);
+                            manage = Some("--context")
                         } else {
-                            first = library::offset(first, entries.len(), msg.wParam == NEXT);
-                        }
-                        if old != first || msg.wParam == RESCAN {
-                            reload_icons(&entries, first, false);
-                            layout(false);
+                            menu(en);
                         }
                     }
-                    id if (TILE..TILE + PAGE).contains(&id) => {
-                        if let Some(game) = entries.get(first + id - TILE) {
-                            let working = Path::new(&game.target)
-                                .parent()
-                                .filter(|p| p.is_absolute())
-                                .map(|p| wide(&p.to_string_lossy()));
-                            let result = ShellExecuteW(
-                                hwnd,
-                                wide("open").as_ptr(),
-                                wide(&game.target).as_ptr(),
-                                null(),
-                                working.as_ref().map_or(null(), |d| d.as_ptr()),
-                                SW_SHOWNORMAL,
-                            );
-                            if result as usize <= 32 {
-                                MessageBoxW(
-                                    hwnd,
-                                    wide(&game.name).as_ptr(),
-                                    wide(if en {
-                                        "Could not launch"
-                                    } else {
-                                        "تعذّر التشغيل"
-                                    })
-                                    .as_ptr(),
-                                    MB_ICONERROR,
-                                );
+                    OPEN => manage = Some("--panel"),
+                    MENU => menu(en),
+                    EXIT | RESTART => {
+                        restart = action == RESTART;
+                        break 'event;
+                    }
+                    _ => continue,
+                }
+                if let Some(op) = manage.take()
+                    && handing.is_none()
+                {
+                    if active_tray {
+                        tray(brand, NIM_DELETE);
+                        active_tray = false;
+                    }
+                    let mut cmd = vec![op];
+                    if op == "--update-failed"
+                        && let Some(token) = args.get(2)
+                    {
+                        cmd.push(token);
+                    }
+                    match bridge::action(&cmd, &input) {
+                        Ok(child) => {
+                            compatibility = op == "--full";
+                            AllowSetForegroundWindow(child.id());
+                            handing = Some(child);
+                            ready = false;
+                            clear_watch(&mut watching);
+                            ShowWindow(h, SW_HIDE);
+                        }
+                        Err(_) => {
+                            if !loaded {
+                                std::process::exit(8)
                             }
                         }
                     }
-                    _ => (),
+                    input.clear();
                 }
-                continue;
+                game = counter.tick(&data.matches, enabled, right);
+                if ready {
+                    let same = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
+                        == MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                    let hide = hidden(mode, game, same);
+                    if hide == (IsWindowVisible(h) != 0) {
+                        ShowWindow(h, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                    }
+                    if bar.tray && !active_tray {
+                        active_tray = tray(brand, NIM_ADD);
+                    }
+                    if check && !game {
+                        check = false;
+                        poll_update();
+                    }
+                }
+                if !game && dirty && !pending && handing.is_none() {
+                    dirty = false;
+                    SetTimer(h, 2, 600, None);
+                }
+                if update
+                    && loaded
+                    && let Some(token) = args.get(2)
+                {
+                    acknowledge(token);
+                    update = false;
+                }
             }
-            if !dialog.is_null() && msg.message == WM_KEYDOWN && msg.wParam == 27 {
-                post(SETTINGS_CLOSE);
-                continue;
-            }
-            if !dialog.is_null() && IsDialogMessageW(dialog, &msg) != 0 {
-                continue;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
+        clear_watch(&mut watching);
         if !hook.is_null() {
             UnhookWinEvent(hook);
         }
-        if bench {
-            KillTimer(hwnd, 1);
-        } else {
+        if active_tray {
             tray(brand, NIM_DELETE);
         }
-        if !dialog.is_null() {
-            DestroyWindow(dialog);
-        }
-        DestroyWindow(hwnd);
-        SURFACE.with_borrow_mut(|s| s.icons.clear());
-        UnregisterClassW(class.as_ptr(), module);
-        if !custom.is_null() {
-            DestroyIcon(custom);
-        }
-        DOCK.store(null_mut(), Ordering::Relaxed);
+        drop(counter);
+        DestroyWindow(h);
         if com {
             CoUninitialize();
         }
@@ -772,6 +857,7 @@ fn main() {
         }
     }
 }
+
 #[cfg(test)]
 mod checks {
     use super::*;

@@ -70,7 +70,7 @@ internal sealed class FrameService : ServiceBase {
                         var reply=BitConverter.GetBytes(meter.Rate(Stopwatch.GetTimestamp()));
                         deadline.CancelAfter(4000);
                         await pipe.WriteAsync(reply,0,reply.Length,deadline.Token);
-                        await Task.Delay(450,deadline.Token);
+                        await Task.Delay(250,deadline.Token);
                     }
                 } finally {capture.Cancel();trace.GetAwaiter().GetResult();}
             }

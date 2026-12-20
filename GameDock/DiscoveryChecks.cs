@@ -277,6 +277,11 @@ internal static class DiscoveryChecks {
         } finally {System.Runtime.InteropServices.Marshal.FreeHGlobal(data);}
     }
     static void FrameRates() {
+        Check(GameDock.PlayerControls(new[]{"Exit full screen (f)"}) &&
+            GameDock.PlayerControls(new[]{"إيقاف مؤقت","الخروج من وضع ملء الشاشة"}) &&
+            !GameDock.PlayerControls(new[]{"Exit full screen (F11)","Play"}) &&
+            !GameDock.PlayerControls(new[]{"Pause","Full screen (f)"}) &&
+            !GameDock.PlayerControls(new[]{"Exit fullscreen","Calendar"}),"browser player controls distinguish fullscreen media from F11 and inline video");
         Check(GameDock.VideoFullscreen(true,"chrome","Test - YouTube - Chrome") &&
             GameDock.VideoFullscreen(true,"vlc","demo") &&
             !GameDock.VideoFullscreen(false,"firefox","Video - YouTube") &&
@@ -299,6 +304,10 @@ internal static class DiscoveryChecks {
         for(int i=1;i<=135;i++) meter.Add(100,baseline+hz+i*hz/30);
         Check(Math.Abs(meter.Rate(baseline+hz*5+hz/2)-30)<0.01,"FPS tracks a change from 120 to 30 FPS");
         Check(meter.Rate(baseline+hz*9)==0,"stale FPS expires");
+        meter.Add(100,baseline+hz*10);
+        Check(meter.Rate(baseline+hz*10)==0,"first present after a pause does not bridge the inactive period");
+        meter.Add(100,baseline+hz*10+hz/60);
+        Check(Math.Abs(meter.Rate(baseline+hz*10+hz/60)-60)<0.1,"FPS recovers on the first complete interval");
         var transition=new FrameSamples(42);
         for(int i=0;i<=144;i++) transition.Add(41,baseline+i*hz/144);
         for(int i=1;i<=20;i++) transition.Add(42,baseline+hz+i*hz/40);

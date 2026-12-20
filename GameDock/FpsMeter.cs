@@ -347,7 +347,7 @@ partial class GameDock {
             WatchGames();DrawSettings();
         },"\uE9D9");
         if(!fpsEnabled)return;
-        Detail(body,T("يعرض إطارات ويندوز عند غياب قياس اللعبة. يختفي عند اكتشاف فيديو بملء الشاشة.","Shows desktop frames when game readings are unavailable. Hides for detected fullscreen video."));
+        Detail(body,T("داخل اللعبة يظهر معدل الإطارات، وخارجها تردد الشاشة بوحدة Hz. تشير الشرطة إلى عدم توفر قراءة.","Games show measured FPS. Elsewhere Hz means display refresh rate. A dash means no reading yet."));
         var panel=new StackPanel();
         var label=LabelText(T("مكان الرقم داخل اللعبة","Position in game"),14,true);label.Margin=new Thickness(3,0,3,9);
         panel.Children.Add(label);

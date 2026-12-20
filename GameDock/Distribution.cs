@@ -14,8 +14,8 @@ using D = System.Drawing;
 [assembly: System.Reflection.AssemblyCopyright("© 2026 bakR")]
 [assembly: System.Reflection.AssemblyTitle("GameDock")]
 [assembly: System.Reflection.AssemblyProduct("GameDock")]
-[assembly: System.Reflection.AssemblyVersion("1.13.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.13.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.14.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.14.0.0")]
 
 internal sealed class Distribution : F.Form {
     const string Arp = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock";
@@ -38,6 +38,23 @@ internal sealed class Distribution : F.Form {
     static string Exe(string directory) { return Path.Combine(directory,"GameDock.exe"); }
     static bool Equal(string a,string b) { return String.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
     static string OldExe { get { return Exe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GameDock")); } }
+    const string Desktop="GameDock.Desktop.exe";
+    static bool OwnedPanel(string path) {
+        var info=FileVersionInfo.GetVersionInfo(path);
+        return info.ProductName=="GameDock" && info.CompanyName=="bakR" && info.OriginalFilename==Desktop;
+    }
+    static void Panel(Changes tx,string directory) {
+        string path=Path.Combine(directory,Desktop);
+        if(File.Exists(path) && !OwnedPanel(path))throw new IOException("Another application already uses "+path);
+        using(var stream=typeof(Distribution).Assembly.GetManifestResourceStream(Desktop)){
+            if(stream==null)throw new InvalidDataException("Missing desktop component");
+            string temp=Path.Combine(directory,Guid.NewGuid().ToString("N")+".tmp");
+            try{
+                using(var file=new FileStream(temp,FileMode.CreateNew))stream.CopyTo(file);
+                tx.Replace(path,temp);
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+        }
+    }
     static bool Running() {
         try { using (Mutex.OpenExisting(@"Local\GameDock.FolderDock.1")) return true; }
         catch (WaitHandleCannotBeOpenedException) { return false; }
@@ -125,16 +142,17 @@ internal sealed class Distribution : F.Form {
                 using(var parent=Process.GetProcessById(pid))
                 using(var prepared=EventWaitHandle.OpenExisting(key+".prepared"))
                 using(var loaded=new EventWaitHandle(false,EventResetMode.ManualReset,key+".loaded")) {
-                    if(parent.StartTime.ToUniversalTime().Ticks!=birth || !Equal(parent.MainModule.FileName,exe) ||
+                    if(parent.StartTime.ToUniversalTime().Ticks!=birth || (!Equal(parent.MainModule.FileName,exe) && !Equal(parent.MainModule.FileName,Path.Combine(dir,Desktop))) ||
                         new Version(FileVersionInfo.GetVersionInfo(Self).FileVersion)<=new Version(FileVersionInfo.GetVersionInfo(exe).FileVersion)) return;
                     string payload=Path.Combine(dir,Guid.NewGuid().ToString("N")+".tmp");
                     try {
                         using(var input=typeof(Distribution).Assembly.GetManifestResourceStream("GameDock.exe"))
                         using(var output=new FileStream(payload,FileMode.CreateNew,FileAccess.Write,FileShare.None)) input.CopyTo(output);
                         prepared.Set();
-                        if(!parent.WaitForExit(20000) || Running()) return;
+                        if(!parent.WaitForExit(20000) || !SpinWait.SpinUntil(()=>!Running(),6000)) return;
                         accepted=true;
                         ReplaceAndLaunch(dir,payload,Self,token,loaded,delegate(Changes tx) {
+                            Panel(tx,dir);
                             tx.Value(Arp,"DisplayVersion",new Version(FileVersionInfo.GetVersionInfo(Self).FileVersion).ToString(3));
                         });
                     } finally {if(File.Exists(payload)) File.Delete(payload);}
@@ -242,6 +260,7 @@ internal sealed class Distribution : F.Form {
                 using (var output = new FileStream(payload, FileMode.CreateNew)) input.CopyTo(output);
                 tx.Replace(exe, payload);
             } finally { File.Delete(payload); }
+            Panel(tx,target);
             tx.Replace(helper,Self);
             SetLink(tx,LinkPath(Environment.SpecialFolder.Programs),exe,true);
             SetLink(tx,LinkPath(Environment.SpecialFolder.DesktopDirectory),exe,desktop.Checked);
@@ -250,7 +269,7 @@ internal sealed class Distribution : F.Form {
             else if(Equal(run,Quote(exe)) || Equal(run,Quote(OldExe))) tx.Value(RunSub,"GameDock",null);
             tx.Value(InstallSub,"Path",target);
             tx.Value(Arp,"DisplayName","GameDock");
-            tx.Value(Arp,"DisplayVersion","1.13.1");
+            tx.Value(Arp,"DisplayVersion","1.14.0");
             tx.Value(Arp,"Publisher","bakR"); tx.Value(Arp,"InstallLocation",target);
             tx.Value(Arp,"DisplayIcon",Quote(exe)+",0");
             tx.Value(Arp,"NoModify",1); tx.Value(Arp,"NoRepair",1);
@@ -297,6 +316,8 @@ internal sealed class Distribution : F.Form {
                         string link=LinkPath(place);
                         if(File.Exists(link) && Equal(Shortcut(link,null),exe)) tx.Replace(link,null);
                     }
+                    string panel=Path.Combine(dir,Desktop);
+                    if(File.Exists(panel) && OwnedPanel(panel))tx.Replace(panel,null);
                     tx.Replace(exe,null); tx.Replace(helper,null);
                     if(Equal(Registry.GetValue(RunKey,"GameDock","") as string,Quote(exe))) tx.Value(RunSub,"GameDock",null);
                     tx.Value(InstallSub,"Path",null);

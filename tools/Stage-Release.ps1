@@ -1,19 +1,20 @@
 param([switch]$Replay,[string]$Previous)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.13.1'
+$version='1.14.0'
 $work=[IO.Directory]::CreateDirectory((Join-Path $root ('.local\stage-'+[Guid]::NewGuid().ToString('N')))).FullName
 $src=[IO.Directory]::CreateDirectory("$work\source").FullName
 $out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
 $allowed=@(
-  'README.md','LICENSE','.gitignore','RELEASE-1.13.1.md','.github\workflows\release.yml',
+  'README.md','LICENSE','.gitignore','RELEASE-1.14.0.md','.github\workflows\release.yml',
   'GameDock\Build-Release.cmd','GameDock\Start-GameDock.cmd','GameDock\GameDock-White.ico','GameDock\Minecraft.png',
+  'tools\Build-Native.ps1','GameDock\GameDock.rc','native\src\counter.rs','native\src\bar.rs','native\src\bridge.rs',
   'tools\Stage-Release.ps1','tests\InstallChecks.cs','tests\ReceiptChecks.cs','tests\DesktopChecks.cs',
   'tests\Test-Install.ps1','tests\Test-Store.ps1','tests\Test-Desktop.ps1',
   'store\README.md','store\catalog.json','store\service.mjs','store\service.test.mjs',
   'native\Cargo.toml','native\Cargo.lock','native\README.md','native\src\main.rs','native\src\library.rs'
 )
-$code='GameDock SettingsPages SettingsShell DockLifecycle GameScan GameArtwork AppearanceArt AppearanceGallery Distribution FpsMeter FpsBroker FpsSession FpsSetup DiscoveryChecks UpdateChecks DockPins MinecraftLauncher ReefEncounter ProjectInfo AppearanceStore StoreConfig NativeFrames FrameService FpsLiveCheck'
+$code='DesktopBridge GameDock SettingsPages SettingsShell DockLifecycle GameScan GameArtwork AppearanceArt AppearanceGallery Distribution FpsMeter FpsBroker FpsSession FpsSetup DiscoveryChecks UpdateChecks DockPins MinecraftLauncher ReefEncounter ProjectInfo AppearanceStore StoreConfig NativeFrames FrameService FpsLiveCheck'
 foreach ($file in $code.Split(' ')) {$allowed+="GameDock\$file.cs"}
 foreach ($id in 1,2) {
   foreach ($variant in 0..$id) {

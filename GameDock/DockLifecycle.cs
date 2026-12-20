@@ -13,6 +13,7 @@ partial class GameDock {
     bool restartPending;
     void QuitDock() {
         if(host.closing || host.installingUpdate)return;
+        if(managed)Environment.ExitCode=14;
         host.Close();
     }
     // A new process first acknowledges its identity, then waits for this instance to
@@ -20,6 +21,7 @@ partial class GameDock {
     async void RestartDock() {
         if(host!=this){host.RestartDock();return;}
         if(restartPending || closing || installingUpdate || LivePreview)return;
+        if(managed){Environment.ExitCode=15;Close();return;}
         restartPending=true;
         try {
             var token=Guid.NewGuid().ToString("N");
@@ -91,7 +93,7 @@ partial class GameDock {
         QueueGameFocus();
     }
     void QueueGameFocus() {
-        if(queuedFocus || closing || (!gameMode && !fpsEnabled) || host!=this || LivePreview)return;
+        if(catalogOnly || queuedFocus || closing || (!gameMode && !fpsEnabled) || host!=this || LivePreview)return;
         queuedFocus=true;
         Dispatcher.BeginInvoke(new Action(delegate {
             queuedFocus=false;
@@ -100,7 +102,7 @@ partial class GameDock {
             int pid=FpsWindows.RenderingPid(window);
             bool game=pid>0 && RecognizeWindow(pid,window);
             SetGameDisplay(gameMode && game?Forms.Screen.FromHandle(window).DeviceName:null);
-            FollowGame(window,game?pid:0);
+            if(!managed && !catalogOnly)FollowGame(window,game?pid:0);
         }),DispatcherPriority.Background);
     }
     void SetGameDisplay(string name) {

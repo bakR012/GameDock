@@ -28,7 +28,7 @@ partial class GameDock {
     async void UpdateAndRestart() {
         if(installingUpdate || restartPending || closing) return;
         string installed=Registry.GetValue(@"HKEY_CURRENT_USER\Software\GameDock\Installation","Path","") as string;
-        if(String.IsNullOrEmpty(installed) || !Paths.Equals(Path.Combine(installed,"GameDock.exe"),typeof(GameDock).Assembly.Location)) {
+        if(String.IsNullOrEmpty(installed) || !Paths.Equals(Path.Combine(installed,managed?"GameDock.Desktop.exe":"GameDock.exe"),typeof(GameDock).Assembly.Location)) {
             updateStatus=T("لتحديث هذه النسخة تلقائيًا، ثبّت GameDock أولًا.","Install this copy of GameDock to enable one-click updates.");DrawSettings();return;
         }
         installingUpdate=true;updateDownload=new CancellationTokenSource();updateStatus=null;updatePercent=0;
@@ -55,7 +55,7 @@ partial class GameDock {
                     return false;
                 });
                 if(!ready) throw new IOException();
-                if(!closing) Application.Current.Shutdown();
+                if(!closing) {if(managed)Environment.ExitCode=14;Application.Current.Shutdown();}
             }
         } catch(Exception) {
             updateStatus=T("تعذّر إكمال التحديث. نسختك الحالية جاهزة للاستخدام. أعد المحاولة.","Update could not be completed. Your current version is ready to use. Try again.");
