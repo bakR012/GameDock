@@ -6,7 +6,24 @@ pub struct Bar {
     pub hwnd: HWND,
     pub area: Option<RECT>,
     pub skin: std::rc::Rc<themes::Skin>,
-    pub frame: u32,
+
+    dpi: i32,
+    colour: Paint,
+    anim: bool,
+    motion: bool,
+    tank: Tank,
+    selected: usize,
+    offset: f64,
+    target: f64,
+    scroll_last: Option<Instant>,
+    lift: [f32; 24],
+    old_lift: [f32; 24],
+    lift_start: Option<Instant>,
+    gap: Option<usize>,
+    marks: [f32; 24],
+    old_marks: [f32; 24],
+    mark_start: Option<Instant>,
+
     pub options: [u32; 6],
     pub first: usize,
     pub count: usize,
@@ -20,13 +37,12 @@ pub struct Bar {
     tooltip: HWND,
     names: Vec<Vec<u16>>,
     light: bool,
-    tinted: bool,
 }
 fn rgba(rgb: u32, a: u32) -> u32 {
     let chan = |n: u32| ((((rgb >> n) & 255) * a) / 255) << n;
     a << 24 | chan(0) | chan(8) | chan(16)
 }
-fn over(fg: u32, bg: u32) -> u32 {
+pub fn over(fg: u32, bg: u32) -> u32 {
     let a = 255 - (fg >> 24);
     let scale = |n: u32| (((bg >> n) & 255) * a / 255) << n;
     fg.wrapping_add(scale(0) | scale(8) | scale(16) | scale(24))
@@ -129,26 +145,196 @@ impl Bar {
     fn vertical(&self) -> bool {
         matches!(self.edge, 0 | 2)
     }
-    fn center(&self, i: i32) -> (i32, i32) {
-        let axis = if i < 0 {
-            self.access / 2 + 4
+    fn forge(&self) -> bool {
+        matches!(*self.skin, themes::Skin::Forge(_))
+    }
+    fn dim(&self, x: i32) -> i32 {
+        (x * self.dpi.max(96) + 48).div_euclid(96)
+    }
+    fn pad(&self) -> i32 {
+        self.dim(if self.forge() {
+            1
+        } else if self.vertical() {
+            5
         } else {
-            self.access + self.step * i + self.step / 2 + 6
-        };
+            7
+        })
+    }
+    fn center(&self, i: i32) -> (i32, i32) {
+        let axis = self.pad()
+            + if i < 0 {
+                self.dim(17)
+            } else {
+                self.access + self.step * i + self.step / 2
+            };
         if self.vertical() {
             (self.width / 2, axis)
         } else {
             (axis, self.height / 2)
         }
     }
-    pub fn hit(&self, point: POINT) -> i32 {
-        let pos = if self.vertical() { point.y } else { point.x };
-        if self.step == 0 || pos < self.access + 6 {
-            return -1;
-        }
-        let at = (pos - self.access - 6) / self.step;
-        if at < self.count as i32 { at } else { -1 }
+    fn along(&self, point: POINT) -> i32 {
+        if self.vertical() { point.y } else { point.x }
     }
+    fn shift(&self) -> i32 {
+        self.first as i32 * self.step - self.offset.round() as i32
+    }
+    pub fn hit(&self, point: POINT) -> i32 {
+        if point.x < 0
+            || point.y < 0
+            || point.x >= self.width
+            || point.y >= self.height
+            || self.step == 0
+        {
+            return -2;
+        }
+        let pos = self.along(point) - self.pad() - self.access;
+        if pos < 0 {
+            return if self.tray { -2 } else { -1 };
+        }
+        if pos >= self.count as i32 * self.step {
+            return -2;
+        }
+        let i = (pos - self.shift()).div_euclid(self.step);
+        if i < 0 || i >= self.count as i32 {
+            return -2;
+        }
+        i
+    }
+    pub fn gap(&self, p: POINT, n: usize) -> usize {
+        let idx =
+            (self.along(p) - self.access - self.pad() + self.offset.round() as i32 + self.step / 2)
+                .div_euclid(self.step.max(1));
+        idx.clamp(0, n as i32) as usize
+    }
+    pub fn drag(&mut self, to: Option<usize>) {
+        if self.gap != to {
+            self.gap = to;
+            self.mark_start = Some(Instant::now());
+            self.old_marks = self.marks;
+        }
+    }
+    pub fn hover_at(&mut self, i: i32) {
+        self.hover = i;
+        if i >= 0 {
+            self.selected = self.first + i as usize
+        }
+        if self.anim && !self.forge() {
+            self.lift_start = Some(Instant::now());
+            self.old_lift = self.lift
+        }
+    }
+    fn layout(&mut self, n: usize, visible: usize, along: i32) {
+        self.access = if self.tray { 0 } else { self.dim(42) };
+        let vertical = self.vertical();
+        let forge = self.forge();
+        let tile_h = if forge { 52 } else { 49 };
+        self.step = self.dim(if vertical { tile_h } else { 52 });
+        let room =
+            ((along - self.dim(if self.tray { 30 } else { 76 })) / self.step).max(1) as usize;
+        self.count = room.min(if forge {
+            9
+        } else {
+            n.max(1).min(visible.clamp(1, 24))
+        });
+        self.first = self.first.min(n.saturating_sub(self.count));
+        self.offset = (self.first as i32 * self.step) as f64;
+        self.target = self.offset;
+        self.scroll_last = None;
+        self.hover = -2;
+        self.selected = self.first;
+        self.lift = [0.; 24];
+        self.marks = [0.; 24];
+        self.gap = None;
+        self.lift_start = None;
+        self.mark_start = None;
+        let len = self.count as i32 * self.step + self.access + 2 * self.pad();
+        let cross = self.dim(if forge {
+            54
+        } else if vertical {
+            66
+        } else {
+            59
+        });
+        (self.width, self.height) = if vertical { (cross, len) } else { (len, cross) };
+    }
+    pub fn step_reef(&mut self) {
+        let k = self.dpi.max(96) as f64 / 96.;
+        let w = self.width as f64 / k;
+        let h = self.height as f64 / k;
+        self.tank.advance(
+            w,
+            h,
+            fish_count(w, h, self.options[2]),
+            self.options[0] == 0,
+        );
+    }
+    pub fn scroll(&mut self, data: &bridge::Library, delta: i32) {
+        let max = (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
+        self.target = (self.target - self.step as f64 * delta as f64 / 120.).clamp(0., max);
+        if self.offset != self.target {
+            self.scroll_last.get_or_insert_with(Instant::now);
+            self.tick(data);
+        }
+    }
+    pub fn tick(&mut self, data: &bridge::Library) -> bool {
+        let now = Instant::now();
+        let mut draw = false;
+        if let Some(prev) = self.scroll_last {
+            let elapsed = now.duration_since(prev).as_secs_f64();
+            self.offset += (self.target - self.offset) * (1. - (-24. * elapsed).exp());
+            if !self.anim || (self.offset - self.target).abs() < 0.4 {
+                self.offset = self.target;
+                self.scroll_last = None
+            } else {
+                self.scroll_last = Some(now)
+            }
+            self.first = (self.offset / self.step as f64).floor() as usize;
+            self.first = self.first.min(data.games.len().saturating_sub(self.count));
+            if self.scroll_last.is_none() {
+                self.tooltips(data)
+            }
+            draw = true;
+        }
+        if let Some(start) = self.lift_start {
+            let p = (now.duration_since(start).as_secs_f32() / 0.115).min(1.);
+            for i in 0..self.count {
+                let e = if self.hover == i as i32 { 3. } else { 0. };
+                self.lift[i] = e + (self.old_lift[i] - e) * (1. - p).powi(3);
+            }
+            if p >= 1. {
+                self.lift_start = None
+            }
+            draw = true;
+        }
+        if let Some(start) = self.mark_start {
+            let p = if self.anim {
+                (now.duration_since(start).as_secs_f32() / 0.09).min(1.)
+            } else {
+                1.
+            };
+            for i in 0..self.count {
+                let j = self.first + i;
+                let e = if self.gap == Some(j) {
+                    4.
+                } else if self.gap == Some(j + 1) {
+                    -4.
+                } else {
+                    0.
+                };
+                self.marks[i] = self.old_marks[i] + p * (e - self.old_marks[i])
+            }
+            if p >= 1. {
+                self.mark_start = None
+            }
+            draw = true;
+        }
+        if draw {
+            self.paint(data)
+        }
+        self.lift_start.is_some() || self.scroll_last.is_some() || self.mark_start.is_some()
+    }
+
     pub fn fit(&mut self, data: &bridge::Library, offscreen: bool) {
         unsafe {
             if self.hwnd.is_null() {
@@ -174,43 +360,31 @@ impl Bar {
             if let Some(rect) = self.area {
                 area = rect;
             }
-            self.step = (GetDpiForWindow(self.hwnd).clamp(96, 288) * 52 / 96) as i32;
-            self.tinted = setting("Theme", 3) == 2;
-            match setting("Theme", 3) {
-                0 => self.light = false,
-                1 => self.light = true,
-                _ => {}
-            }
-            self.access = if self.tray { 0 } else { self.step * 39 / 52 };
+
+            self.dpi = GetDpiForWindow(self.hwnd).clamp(96, 288) as i32;
+            self.anim = animations();
+            self.motion = self.anim && preference("ReefMotion", true);
+            self.colour = paint_for(self.light, panel::accent());
+            self.light = self.light && setting("Theme", 3) == 3;
             let along = if self.vertical() {
                 area.bottom - area.top
             } else {
                 area.right - area.left
             };
-            let max = ((along - 32 - self.access) / self.step).max(1) as usize;
-            self.count = data
-                .games
-                .len()
-                .max(1)
-                .min(max)
-                .min(setting("VisibleCount", 12).clamp(1, 24) as usize);
-            self.first = self.first.min(data.games.len().saturating_sub(self.count));
-            self.hover = -2;
-            let length = self.count as i32 * self.step + self.access + 12;
-            let cross = self.step + 6;
-            (self.width, self.height) = if self.vertical() {
-                (cross, length)
-            } else {
-                (length, cross)
-            };
+            self.layout(
+                data.games.len(),
+                setting("VisibleCount", 12) as usize,
+                along,
+            );
+
             let x = match self.edge {
-                0 => area.left + 8,
-                2 => area.right - self.width - 8,
+                0 => area.left + self.dim(8),
+                2 => area.right - self.width - self.dim(8),
                 _ => (area.left + area.right - self.width) / 2,
             };
             let y = match self.edge {
-                1 => area.top + 8,
-                3 => area.bottom - self.height - 8,
+                1 => area.top + self.dim(8),
+                3 => area.bottom - self.height - self.dim(8),
                 _ => (area.top + area.bottom - self.height) / 2,
             };
             SetWindowPos(
@@ -226,20 +400,6 @@ impl Bar {
                 self.height,
                 SWP_NOACTIVATE,
             );
-            self.paint(data);
-            self.tooltips(data);
-        }
-    }
-    pub fn scroll(&mut self, data: &bridge::Library, forward: bool) {
-        let n = if forward {
-            self.first
-                .saturating_add(1)
-                .min(data.games.len().saturating_sub(self.count))
-        } else {
-            self.first.saturating_sub(1)
-        };
-        if n != self.first {
-            self.first = n;
             self.paint(data);
             self.tooltips(data);
         }
@@ -261,7 +421,7 @@ impl Bar {
                     GetModuleHandleW(null()),
                     null(),
                 );
-                SendMessageW(self.tooltip, TTM_SETDELAYTIME, TTDT_INITIAL as usize, 240);
+                SendMessageW(self.tooltip, TTM_SETDELAYTIME, TTDT_INITIAL as usize, 220);
             }
             let mut t = TTTOOLINFOW {
                 cbSize: size_of::<TTTOOLINFOW>() as u32,
@@ -296,154 +456,711 @@ impl Bar {
             }
         }
     }
+
     pub fn paint(&self, data: &bridge::Library) {
-        let (w, h) = (self.width, self.height);
-        if w <= 0 || h <= 0 {
+        if self.width <= 0 || self.height <= 0 {
             return;
         }
+        self.render(data).upload(self.hwnd);
+    }
+    fn render(&self, data: &bridge::Library) -> Canvas {
+        let (w, h) = (self.width, self.height);
         let mut c = Canvas {
+            w,
+            h,
+            pixels: vec![if self.forge() { 0x01000000 } else { 0 }; (w * h) as usize],
+        };
+        let ink = if self.light { 0xff22242a } else { 0xffffffff };
+        let forge = self.forge();
+        let scale = self.dpi.max(96) as f64 / 96.;
+        let width = w as f64 / scale;
+        let height = h as f64 / scale;
+        let border = self.dim(1);
+        let radius = if forge { 0 } else { self.dim(18) };
+        if !forge {
+            for y in 0..h {
+                for x in 0..w {
+                    c.pixels[(y * w + x) as usize] = if self.vertical() {
+                        self.colour.at(y, h - 1)
+                    } else {
+                        self.colour.at(x, w - 1)
+                    };
+                }
+            }
+        }
+        let mut reef = None;
+        if let themes::Skin::Aqua(img) = self.skin.as_ref() {
+            let r = Reef {
+                img,
+                scale,
+                w: width,
+                h: height,
+                n: fish_count(width, height, self.options[2]),
+                hab: self.options[0] as i32,
+                pal: self.options[1] as i32,
+                bubbles: self.options[3] == 1,
+                tank: &self.tank,
+                motion: self.motion,
+            };
+            r.draw(&mut c, false);
+            reef = Some(r);
+        }
+        if !self.tray {
+            let (x, y) = self.center(-1);
+            if self.hover == -1 {
+                let (a, b) = if self.vertical() { (52, 33) } else { (33, 49) };
+                c.box_at(
+                    x - self.dim(a) / 2,
+                    y - self.dim(b) / 2,
+                    self.dim(a),
+                    self.dim(b),
+                    self.dim(11),
+                    0x32323232,
+                );
+            }
+            for i in -1..=1 {
+                c.box_at(
+                    x + self.dim(i * 6 - 2),
+                    y - self.dim(4),
+                    self.dim(4),
+                    self.dim(4),
+                    self.dim(2),
+                    ink,
+                )
+            }
+            if data.update {
+                c.box_at(
+                    x + self.dim(6),
+                    y - self.dim(10),
+                    self.dim(6),
+                    self.dim(6),
+                    self.dim(3),
+                    0xff40e0d0,
+                )
+            }
+            let pos = self.pad() + self.dim(35);
+            if self.vertical() {
+                c.box_at(
+                    x - self.dim(12),
+                    pos,
+                    self.dim(24),
+                    border,
+                    0,
+                    rgba(0xdddddd, 96),
+                )
+            } else {
+                c.box_at(
+                    pos,
+                    y - self.dim(12),
+                    border,
+                    self.dim(24),
+                    0,
+                    rgba(0xdddddd, 96),
+                )
+            }
+        }
+        let mut strip = Canvas {
             w,
             h,
             pixels: vec![0; (w * h) as usize],
         };
-        let mut accent = 0xff0078d4u32;
-        unsafe {
-            let mut opaque = 0;
-            windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut accent, &mut opaque);
-        }
-        let base = if self.tinted {
-            accent & 0xFFFFFF
-        } else if self.light {
-            0xf7f7f8u32
-        } else {
-            0x242426
-        };
-        let mix = |n: u32| ((((base >> n) & 255u32) * 11 + ((accent >> n) & 255u32)) / 12) << n;
-        let dark_ink = if self.tinted {
-            (accent >> 16 & 255) * 299 + (accent >> 8 & 255) * 587 + (accent & 255) * 114 > 141000
-        } else {
-            self.light
-        };
-        let ink = if dark_ink { 0xff202329 } else { 0xffffffff };
-        let radius = self.step * 18 / 52;
-        c.box_at(0, 0, w, h, radius, rgba(mix(0) | mix(8) | mix(16), 244));
-        if let themes::Skin::Aqua(img) = self.skin.as_ref() {
-            let [hab, pal, density, bubbles, _, _] = self.options.map(|x| x as i32);
-            let row = hab * 3 + pal;
-            for j in 0..h {
-                for i in 0..w {
-                    let idx = (j * w + i) as usize;
-                    if c.pixels[idx] >> 24 < 224 {
-                        continue;
-                    }
-                    c.pixels[idx] = if self.vertical() {
-                        img.at(384 + 64 * row + i * 64 / w, j % 512)
-                    } else {
-                        img.at(i % 768, 688 + 64 * row + j * 64 / h)
-                    };
-                }
-            }
-            let t = (self.frame % 1_000_000) as i32;
-            if bubbles == 1 {
-                for k in 0..(w / 50).max(2) {
-                    let y = h - 4 - (t + k * 13) % (h - 8);
-                    let x = 8 + (k * 83 + 3 * (t / 8 % 3)) % (w - 14);
-                    c.box_at(x, y, 3, 3, 2, 0x70707070);
-                }
-            }
-            let count = (density * (if self.vertical() { h } else { w }) / 210).clamp(1, 12);
-            for k in 0..count {
-                let distance = if self.vertical() { h } else { w };
-                let u = (t * (1 + k % 2) + k * distance / count + 20) % (distance + 48) - 24;
-                let lane =
-                    14 + (k * 19 + t / 16) % ((if self.vertical() { w } else { h }) - 28).max(1);
-                let (x, y) = if self.vertical() {
-                    (lane, u)
-                } else {
-                    (if k % 2 == 0 { u } else { w - u }, lane)
-                };
-                let srcy = 32 * (8 * hab + (k + (t / (distance + 48))) % 8);
-                for v in 0..32 {
-                    for a in 0..48 {
-                        let (xx, yy) = (x + a - 24, y + v - 16);
-                        if xx < 3 || xx >= w - 3 || yy < 3 || yy >= h - 3 {
-                            continue;
-                        }
-                        let idx = (yy * w + xx) as usize;
-                        if c.pixels[idx] >> 24 > 220 {
-                            let col = img.at(
-                                ((t / 2 + k) % 8) * 48 + if k % 2 == 0 { a } else { 47 - a },
-                                srcy + v,
-                            );
-                            c.pixels[idx] = over(col, c.pixels[idx]);
-                        }
-                    }
-                }
-            }
-        }
-        if !self.tray {
-            let (x, y) = self.center(-1);
-            let gap = self.step / 8;
-            for i in -1..=1 {
-                c.box_at(x + i * gap - 2, y - 2, 4, 4, 2, ink);
-            }
-            if data.update {
-                c.box_at(x + 9, y - 11, 7, 7, 3, 0xff29cbb6)
-            }
+        let d = self.dim(32);
+        let cell = self.dim(52);
+        let high = if forge { cell } else { self.dim(49) };
+        for i in 0..(self.count as i32 + (self.shift() != 0) as i32) {
+            let item = self.first + i as usize;
+            let (mut x, mut y) = self.center(i);
+            let pos = i as usize;
+            let shift = self.shift()
+                + self.dim(self.marks.get(pos).copied().unwrap_or_default().round() as i32);
             if self.vertical() {
-                c.box_at(14, self.access + 2, w - 28, 1, 0, 0x50454545)
+                y += shift
             } else {
-                c.box_at(self.access + 2, 14, 1, h - 28, 0, 0x50454545)
+                x += shift
             }
-        }
-        for i in 0..self.count as i32 {
-            let (x, y) = self.center(i);
-            let d = self.step * 32 / 52;
-            let a = self.step / 2 - 3;
-            if let themes::Skin::Forge(colors) = self.skin.as_ref() {
-                let metal = self.options[4] as usize;
-                let rim = if self.hover == i {
-                    colors[12 + self.options[5] as usize]
+            let (a, b) = (x - cell / 2, y - high / 2);
+            if let themes::Skin::Forge(cols) = self.skin.as_ref() {
+                let metal = self.options[4] as usize * 2;
+                let thick = self.dim(2);
+                let rim = if self.selected == item && item < data.games.len() {
+                    cols[12 + self.options[5] as usize]
                 } else {
-                    colors[metal * 2]
+                    0xff11151d
                 };
-                c.box_at(x - a, y - a, 2 * a, 2 * a, 1, rim);
-                c.box_at(
-                    x - a + 3,
-                    y - a + 3,
-                    2 * a - 6,
-                    2 * a - 6,
-                    0,
-                    colors[metal * 2 + 1],
-                );
-                c.box_at(x - a + 3, y + a - 6, 2 * a - 6, 3, 0, colors[metal * 2 + 6]);
-                c.box_at(x + a - 6, y - a + 3, 3, 2 * a - 6, 0, colors[metal * 2 + 7]);
-            }
-            if self.hover == i {
-                c.box_at(
-                    x - a,
-                    y - a,
-                    2 * a,
-                    2 * a,
-                    10,
-                    if self.light { 0x1c000000 } else { 0x28282828 },
-                );
-            }
-            if let Some(entry) = data.games.get(self.first + i as usize) {
-                if entry.image.len() == 4096 {
-                    c.image(&entry.image, x - d / 2, y - d / 2, d);
+                let face = Paint {
+                    a: cols[metal],
+                    b: cols[metal + 1],
+                    rim,
+                };
+                let edge = Paint {
+                    a: cols[6 + metal],
+                    b: cols[7 + metal],
+                    rim,
+                };
+                strip.box_at(a, b, cell, cell, 0, rim);
+                let inner = cell - 2 * thick;
+                for j in 0..inner {
+                    strip.box_at(a + thick, b + thick + j, inner, 1, 0, edge.at(j, inner - 1));
+                    if j < inner - thick {
+                        strip.box_at(a + thick, b + thick + j, inner - thick, 1, 0, 0xff171723)
+                    }
+                    if j >= thick && j < inner - thick {
+                        strip.box_at(
+                            a + 2 * thick,
+                            b + thick + j,
+                            inner - 2 * thick,
+                            1,
+                            0,
+                            face.at(j - thick, inner - 2 * thick - 1),
+                        )
+                    }
+                }
+            } else if i == self.hover {
+                strip.box_at(a, b, cell, high, self.dim(11), 0x32323232);
+                let lift = self.dim(self.lift.get(pos).copied().unwrap_or_default().round() as i32)
+                    * if self.edge < 2 { 1 } else { -1 };
+                if self.vertical() {
+                    x += lift
                 } else {
-                    c.box_at(x - 11, y - 11, 22, 22, 6, 0xff4c83b3);
-                    c.box_at(x - 6, y - 2, 12, 4, 2, ink);
+                    y += lift
                 }
             } else {
-                c.box_at(x - 7, y - 1, 14, 2, 1, ink);
-                c.box_at(x - 1, y - 7, 2, 14, 1, ink);
+                let lift = self.dim(self.lift.get(pos).copied().unwrap_or_default().round() as i32)
+                    * if self.edge < 2 { 1 } else { -1 };
+                if self.vertical() {
+                    x += lift
+                } else {
+                    y += lift
+                }
+            }
+            if let Some(e) = data.games.get(item) {
+                if e.image.len() == 4096 {
+                    strip.image(&e.image, x - d / 2, y - d / 2, d)
+                } else {
+                    let init = bridge::initial(&e.name);
+                    strip.image(&init, x - d / 2, y - d / 2, d)
+                }
+            } else if item == 0 && data.games.is_empty() {
+                strip.box_at(
+                    x - self.dim(7),
+                    y - border,
+                    self.dim(14),
+                    2 * border,
+                    1,
+                    ink,
+                );
+                strip.box_at(
+                    x - border,
+                    y - self.dim(7),
+                    2 * border,
+                    self.dim(14),
+                    1,
+                    ink,
+                );
             }
         }
-        c.upload(self.hwnd);
+        let start = self.pad() + self.access;
+        let span = self.count as i32 * self.step;
+        let fade = (span * 35 / 1000).max(1);
+        let near = self.offset > 0.5;
+        let far = self.offset + 0.5
+            < (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
+        let corner = |x: i32, y: i32, r: i32| {
+            let dx = (r - x - 1).max(0);
+            let dy = (r - y - 1).max(0);
+            if dx + dy == 0 {
+                255
+            } else {
+                ((r as f32 - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0., 1.) * 255.) as u32
+            }
+        };
+        for j in 0..h {
+            for i in 0..w {
+                let idx = (j * w + i) as usize;
+                let pos = if self.vertical() { j } else { i } - start;
+                if strip.pixels[idx] != 0 && (0..span).contains(&pos) {
+                    let blend = if near && pos < fade {
+                        pos * 255 / fade
+                    } else if far && pos > span - fade {
+                        (span - pos) * 255 / fade
+                    } else {
+                        255
+                    };
+                    c.pixels[idx] = over(alpha(strip.pixels[idx], blend as u32), c.pixels[idx])
+                }
+            }
+        }
+        if let Some(reef) = reef {
+            reef.draw(&mut c, true)
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x.min(w - 1 - x);
+                let dy = y.min(h - 1 - y);
+                if dx >= radius.max(border) && dy >= radius.max(border) {
+                    continue;
+                }
+                let idx = (y * w + x) as usize;
+                let coverage = corner(dx, dy, radius);
+                let rim = if dx < border || dy < border {
+                    255
+                } else {
+                    255 - corner(dx - border, dy - border, (radius - border).max(0))
+                };
+                let pixel = if rim > 0 {
+                    over(alpha(self.colour.rim, rim), c.pixels[idx])
+                } else {
+                    c.pixels[idx]
+                };
+                c.pixels[idx] = alpha(pixel, coverage);
+            }
+        }
+        c
     }
 }
+pub fn animations() -> bool {
+    let mut on = 1i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut i32).cast(),
+            0,
+        );
+    }
+    on != 0
+}
+fn fish_count(w: f64, h: f64, density: u32) -> i32 {
+    (density.clamp(1, 3) as i32 * 2).min((w.max(h) as i32 / 40).max(1))
+}
+
+fn alpha(c: u32, a: u32) -> u32 {
+    if a == 255 {
+        return c;
+    }
+    let f = |i: u32| ((c >> i & 255) * a / 255) << i;
+    f(0) | f(8) | f(16) | f(24)
+}
+fn ease(z: f64) -> f64 {
+    let t = z.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+#[derive(Clone, Copy, Default)]
+struct Fish {
+    x: f64,
+    y: f64,
+    lap: i32,
+    species: i32,
+    left: bool,
+}
+#[derive(Default)]
+struct Tank {
+    time: f64,
+    last: Option<Instant>,
+    next: f64,
+    eye: bool,
+    x: f64,
+    y: f64,
+    right: bool,
+    start: Option<f64>,
+    target: Option<(i32, i32)>,
+    eaten: [i32; 6],
+    seed: u32,
+}
+impl Tank {
+    fn random(&mut self) -> u32 {
+        if self.seed == 0 {
+            self.seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .subsec_nanos()
+        }
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        self.seed
+    }
+    fn locate(&self, w: f64, h: f64, n: i32, i: i32, t: f64, motion: bool) -> Fish {
+        let left = i % 2 == 1;
+        let initial = if h > w && !motion {
+            0.5
+        } else {
+            (24. + (i as f64 + 0.5) * w / n as f64) / (w + 48.)
+        };
+        let duration = if h > w {
+            9. + i as f64 * 0.78
+        } else {
+            ((w + 48.) / if left { 22. } else { 19. }).max(9.)
+        };
+        let turn = if left { 1. - initial } else { initial } + t / duration;
+        let lap = turn as i32;
+        let x = if left {
+            1. - turn.fract()
+        } else {
+            turn.fract()
+        } * (w + 48.)
+            - 24.;
+        let lane = if h > w || n == 1 {
+            (i as f64 + 0.5) / n as f64
+        } else if left {
+            0.94
+        } else {
+            0.06
+        };
+        let mut y = 15. + (h - 33.).max(0.) * lane;
+        if motion {
+            y += 1.9 * (1.55 * t + (i * 2) as f64).sin() + 1.2 * (0.63 * t + i as f64).sin()
+        }
+        let species = (i + lap
+            * if n == 1 {
+                1
+            } else if left {
+                6
+            } else {
+                2
+            })
+            % 8;
+        Fish {
+            x,
+            y,
+            lap,
+            species,
+            left,
+        }
+    }
+    fn advance(&mut self, w: f64, h: f64, count: i32, ocean: bool) {
+        let now = Instant::now();
+        self.time += self
+            .last
+            .map_or(0., |t| now.duration_since(t).as_secs_f64().min(0.2));
+        self.last = Some(now);
+        if self.next == 0. {
+            self.next = 240. + (self.random() % 301) as f64
+        }
+        if !ocean {
+            self.start = None;
+            self.eaten = [0; 6];
+            return;
+        }
+        if let Some(t) = self.start {
+            let d = self.time - t;
+            if d >= 5.
+                && let Some((i, lap)) = self.target
+            {
+                self.eaten[i as usize] = lap + 1
+            }
+            if d >= if self.eye { 2.24 } else { 10.5 } {
+                self.start = None;
+            }
+        }
+        if self.start.is_some() || self.time < self.next {
+            return;
+        }
+        self.next = self.time + 240. + (self.random() % 301) as f64;
+        self.eye = self.random().is_multiple_of(4);
+        self.start = Some(self.time);
+        self.x = w / 2.;
+        self.y = h / 2.;
+        self.right = true;
+        self.target = None;
+        if self.eye {
+            return;
+        }
+        let mut best = f64::MAX;
+        for i in 0..count {
+            let f = self.locate(w, h, count, i, self.time + 5., true);
+            if f.x < 6. || f.x > w - 6. || f.lap < self.eaten[i as usize] {
+                continue;
+            }
+            let score = (f.x - w / 2.).abs()
+                + (self.random() % 1000) as f64 * w / 10000.
+                + if f.left == (f.x < w / 2.) {
+                    w * 0.12
+                } else {
+                    0.
+                };
+            if score < best {
+                best = score;
+                self.x = f.x;
+                self.y = f.y.max(27.);
+                self.right = f.x > w * 0.6 || f.x > w * 0.4 && f.left;
+                self.target = Some((i, f.lap))
+            }
+        }
+    }
+}
+struct Reef<'a> {
+    img: &'a themes::Image,
+    scale: f64,
+    w: f64,
+    h: f64,
+    n: i32,
+    hab: i32,
+    pal: i32,
+    bubbles: bool,
+    tank: &'a Tank,
+    motion: bool,
+}
+impl Reef<'_> {
+    fn draw(&self, c: &mut Canvas, front: bool) {
+        let (w, h, tank) = (self.w, self.h, self.tank);
+        let time = if self.motion { tank.time } else { 0. };
+        let d = if self.motion {
+            tank.start.map(|s| time - s)
+        } else {
+            None
+        };
+        let (cw, ch) = (c.w, c.h);
+        let sc = self.scale;
+        let row = self.hab * 3 + self.pal;
+        let px = |n: f64| (n * sc).round() as i32;
+        let blit = |c: &mut Canvas,
+                    x: f64,
+                    y: f64,
+                    sx: i32,
+                    sy: i32,
+                    sw: i32,
+                    sh: i32,
+                    flip: bool,
+                    opacity: u32| {
+            let left = px(x - sw as f64 / 2.);
+            let top = px(y - sh as f64 / 2.);
+            let ww = px(sw as f64);
+            let hh = px(sh as f64);
+            for j in top.max(0)..(top + hh).min(ch) {
+                for i in left.max(0)..(left + ww).min(cw) {
+                    let a = (i - left) * sw / ww;
+                    let col = self.img.at(
+                        sx + if flip { sw - 1 - a } else { a },
+                        sy + (j - top) * sh / hh,
+                    );
+                    let idx = (j * cw + i) as usize;
+                    c.pixels[idx] = over(alpha(col, opacity), c.pixels[idx])
+                }
+            }
+        };
+        if !front {
+            let cap = 128.min(h as i32 / 2);
+            for j in 0..ch {
+                let y = (j as f64 / sc) as i32;
+                let yy = if y < cap {
+                    y
+                } else if y >= h as i32 - cap {
+                    (512 - h as i32 + y).min(511)
+                } else {
+                    128 + (y - cap) % 256
+                };
+                for x in 0..cw {
+                    let p = if h <= 80. {
+                        self.img
+                            .at((x as f64 / sc) as i32 % 768, 688 + 64 * row + j * 64 / ch)
+                    } else {
+                        self.img.at(384 + 64 * row + x * 64 / cw, yy)
+                    };
+                    let i = (j * cw + x) as usize;
+                    c.pixels[i] = over(p, c.pixels[i])
+                }
+            }
+            if tank.eye
+                && let Some(t) = d
+            {
+                let frame = if t < 0.15 {
+                    (t / 0.05) as i32
+                } else if t < 0.82 {
+                    3
+                } else if t < 0.89 {
+                    4
+                } else if t < 1.96 {
+                    5
+                } else if t < 2.13 {
+                    6
+                } else if t < 2.19 {
+                    7
+                } else {
+                    0
+                };
+                let a = (255. * (t / 0.09).min((2.24 - t) / 0.08).clamp(0., 1.)) as u32;
+                c.box_at(0, 0, cw, ch, 0, rgba(0x081832, a * 69 / 255));
+                blit(
+                    c,
+                    tank.x + 4.,
+                    tank.y,
+                    frame % 4 * 192,
+                    592 + frame / 4 * 48,
+                    192,
+                    48,
+                    false,
+                    a,
+                );
+            }
+            if self.bubbles {
+                for i in 0..16.min(2 + w.max(h) as i32 / 54) {
+                    let phase =
+                        (time * (9 + i % 4 * 2) as f64 / (h + 6.) + i as f64 * 0.371 + 0.17) % 1.;
+                    let x = px((w - 5.) * ((0.11 + i as f64 * 0.388) % 1.)
+                        + 2. * (phase * 8. + i as f64).sin());
+                    let y = px(h - (h + 6.) * phase);
+                    let size = px((1 + i % 3) as f64);
+                    let b = px(1.).max(1);
+                    let rim = rgba(0x91deeb, 144);
+                    c.box_at(x + b, y, size, b, 0, rgba(0xeaffff, 203));
+                    c.box_at(x, y + b, b, size, 0, rim);
+                    c.box_at(x + size + b, y + b, b, size, 0, rim);
+                    c.box_at(x + b, y + size + b, size, b, 0, rim);
+                }
+            }
+        }
+        for i in 0..self.n {
+            let f = tank.locate(w, h, self.n, i, time, self.motion);
+            if ((i + f.lap) % 3 == 1) != front || self.motion && f.lap < tank.eaten[i as usize] {
+                continue;
+            }
+            let y = if let Some(t) = d
+                && tank.target == Some((i, f.lap))
+            {
+                f.y + (tank.y - f.y) * ease((t - 3.9) / 1.1)
+            } else {
+                f.y
+            };
+            let sx = ((time * (9. + i as f64 * 0.55) + (3 * i) as f64) as i32 % 8) * 48;
+            blit(
+                c,
+                f.x,
+                y,
+                sx,
+                (self.hab * 8 + f.species) * 32,
+                48,
+                32,
+                f.left,
+                255,
+            )
+        }
+        if front
+            && !tank.eye
+            && let Some(t) = d
+        {
+            let contact = if tank.right { tank.x } else { w - tank.x };
+            let strike = contact - 33.;
+            let approach = strike - 84f64.min(contact * 0.39);
+            let centre = if tank.target.is_none() {
+                -50. + (w + 100.) * t / 10.5
+            } else if t < 4.46 {
+                -50. + (approach + 50.) * t / 4.46
+            } else if t < 5. {
+                approach + (strike - approach) * ease((t - 4.46) / 0.54)
+            } else {
+                strike + (w + 50. - strike) * (t - 5.) / 5.5
+            };
+            let dive = ease((t - 3.5) / 1.5) * (1. - ease((t - 5.) / 1.7));
+            let cruise = h / 2. + (t * 1.6).sin() * 2.;
+            let depth = if h > w {
+                tank.y - 7. + 2. * (t * 1.6).sin()
+            } else {
+                cruise + (tank.y - 7. - cruise) * dive
+            };
+            let beat = (t * 8. + ease((t - 4.1) / 1.4) * 9.) as i32 % 8;
+            let jaw = tank.target.is_some() && (4.72..5.06).contains(&t);
+            blit(
+                c,
+                if tank.right { centre } else { w - centre },
+                depth,
+                beat * 96,
+                512 + 40 * jaw as i32,
+                96,
+                40,
+                !tank.right,
+                255,
+            );
+            if tank.target.is_some() && (5.0..6.0).contains(&t) {
+                let age = t - 5.;
+                for i in 0..16 {
+                    let reach = (1. - (-age * 4.).exp()) * (6 + i % 6 * 3) as f64;
+                    let angle = i as f64 * 2.4;
+                    c.box_at(
+                        px(tank.x + reach * angle.cos()),
+                        px(tank.y + reach * 0.6 * angle.sin() - age * 7.),
+                        px((1 + i % 3) as f64),
+                        px((1 + i % 2) as f64),
+                        0,
+                        rgba(
+                            if i % 4 == 0 {
+                                0xb6ffff
+                            } else if i % 2 == 0 {
+                                0xef4555
+                            } else {
+                                0xa32949
+                            },
+                            (255. * (1. - ease(age))) as u32,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    use super::*;
+    #[test]
+    fn original_metrics_and_clipping() {
+        for dpi in [96, 120, 144, 192] {
+            for edge in 0..4 {
+                for tray in [false, true] {
+                    let mut b = Bar {
+                        dpi,
+                        edge,
+                        tray,
+                        ..Default::default()
+                    };
+                    b.layout(19, 8, 1920);
+                    if dpi == 96 {
+                        let add = if tray { 0 } else { 42 };
+                        assert_eq!(
+                            (b.width, b.height),
+                            if b.vertical() {
+                                (66, 402 + add)
+                            } else {
+                                (430 + add, 59)
+                            }
+                        );
+                    }
+                    for i in 0..8 {
+                        let (x, y) = b.center(i);
+                        assert_eq!(b.hit(POINT { x, y }), i);
+                    }
+                    b.skin = std::rc::Rc::new(themes::Skin::Forge([0xff000000; 15]));
+                    b.layout(2, 5, 1920);
+                    assert_eq!(b.count, 9);
+                    if dpi == 96 {
+                        assert_eq!(b.width.max(b.height), if tray { 470 } else { 512 });
+                        assert_eq!(b.width.min(b.height), 54);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn animation_limits() {
+        let mut tank = Tank {
+            seed: 1234,
+            next: 0.001,
+            time: 1.,
+            ..Default::default()
+        };
+        tank.advance(430., 59., 4, true);
+        assert!(tank.start.is_some());
+        assert!(tank.next >= 241. && tank.next <= 541.2);
+        for t in 0..2400 {
+            for i in 0..6 {
+                let fish = tank.locate(430., 59., 6, i, t as f64 / 25., true);
+                assert!((0..8).contains(&fish.species));
+                assert!((11.0..46.0).contains(&fish.y));
+            }
+        }
+        tank.advance(430., 59., 4, false);
+        assert!(tank.start.is_none())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +1186,86 @@ mod tests {
     fn alpha() {
         assert_eq!(over(0, 0xff112233), 0xff112233);
         assert_eq!(over(0xffabcdef, 0xff998866), 0xffabcdef);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Paint {
+    pub a: u32,
+    pub b: u32,
+    pub rim: u32,
+}
+pub fn component(i: u32, k: u32) -> (String, u32, u32) {
+    let key = format!(
+        "Color{}{}",
+        i + 1,
+        ["Hue", "Saturation", "Brightness"][k as usize]
+    );
+    let max = if k == 0 { 360 } else { 100 };
+    let fallback = if k == 2 {
+        if i == 0 { 92 } else { 52 }
+    } else {
+        0
+    };
+    let v = setting(&key, fallback).min(max);
+    (key, v, max)
+}
+fn custom(i: u32) -> u32 {
+    let h = component(i, 0).1 as f32 / 60.;
+    let s = component(i, 1).1 as f32 / 100.;
+    let v = component(i, 2).1 as f32 / 100.;
+    let c = v * s;
+    let x = c * (1. - (h % 2. - 1.).abs());
+    let (r, g, b) = match h as u32 % 6 {
+        0 => (c, x, 0.),
+        1 => (x, c, 0.),
+        2 => (0., c, x),
+        3 => (0., x, c),
+        4 => (x, 0., c),
+        _ => (c, 0., x),
+    };
+    let chan = |a: f32| ((a + v - c) * 255.).round() as u32;
+    rgba(chan(r) << 16 | chan(g) << 8 | chan(b), 224)
+}
+pub fn paint_for(light: bool, tint: u32) -> Paint {
+    let (a, rim) = match setting("Theme", 3) {
+        0 => (rgba(0x212121, 115), rgba(0xdddddd, 128)),
+        1 => (rgba(0x141414, 240), rgba(0x666666, 100)),
+        2 => (custom(0), rgba(0xeeeeee, 128)),
+        _ => {
+            if light {
+                (
+                    rgba(panel::mix(0xf7f7f8, tint, 7), 244),
+                    rgba(panel::mix(0xffffff, tint, 12), 186),
+                )
+            } else {
+                (
+                    rgba(panel::mix(0x242426, tint, 10), 244),
+                    rgba(panel::mix(0xcbcbd0, tint, 12), 50),
+                )
+            }
+        }
+    };
+    Paint {
+        a,
+        b: if setting("Theme", 3) == 2 && preference("Gradient", true) {
+            custom(1)
+        } else {
+            a
+        },
+        rim,
+    }
+}
+impl Paint {
+    pub fn at(&self, n: i32, max: i32) -> u32 {
+        if self.a == self.b {
+            return self.a;
+        }
+        let f = |s| {
+            (((self.a >> s & 255u32) * (max - n) as u32 + (self.b >> s & 255u32) * n as u32)
+                / max.max(1) as u32)
+                << s
+        };
+        f(0) | f(8) | f(16) | f(24)
     }
 }

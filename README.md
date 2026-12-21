@@ -6,21 +6,27 @@ GameDock is a native Rust game launcher for Windows. It discovers games, watches
 
 شريط ألعاب عربي وإنجليزي لويندوز. اسحب الاختصارات إلى الشريط لإضافتها وحرّك الأيقونات لترتيبها. اضغط على زر الشريط أو أيقونته بجانب الساعة لفتح الإعدادات، وبالزر الأيمن لإعادة التشغيل أو الخروج. عند التحديث اليدوي، أغلق GameDock ثم شغّل المثبّت الجديد. تبقى إعداداتك ومكتبتك على الجهاز.
 
+**Reinstalling 1.14.1**
+
+The original 1.14.1 installer was withdrawn. If you already installed it, exit GameDock, download the replacement installer from [the release page](https://github.com/bakR012/GameDock/releases/tag/v1.14.1) and run it without uninstalling. The in-app updater accepts only higher version numbers.
+
+إذا كنت تستخدم 1.14.1، أغلق GameDock وشغّل المثبّت البديل من [صفحة الإصدار](https://github.com/bakR012/GameDock/releases/tag/v1.14.1) فوق نسختك الحالية. لا تحتاج لإلغاء التثبيت.
+
 ## Settings
 
-- **General** controls startup, monitor selection, dock position and the number of visible games. Settings stays where you put it.
+- **General** controls startup, monitor selection, dock position and settings access. Settings stays where you put it.
 - **Library** scans supported launchers and lets you choose a shortcut folder or pin individual games.
 - **Games** controls Game Mode, the FPS overlay and the Minecraft launcher.
-- **Appearance** previews each style at the same size. Standard is included. To add a theme, extract its ZIP, choose **Import theme** and select the .gdtheme file. Keep the download for reinstalls.
+- **Appearance** keeps the preview controls in place. Select Standard to adjust the dock colour and the number of visible icons. To add a theme, extract its ZIP, choose **Import theme** and select the .gdtheme file. Keep the download for reinstalls.
 - **About** checks GitHub for stable updates. You can disable automatic checks. Setup verifies the initial app launch and restores the previous files if startup fails.
 
 ## FPS
 
-Use **Games → FPS counter** to show a small number in either top corner. The overlay stays enabled during video playback. On supported foreground applications the optional session capture measures successful DXGI and Direct3D 9 presents per swap chain. If Windows requires permission, select **Enable detailed FPS capture for this session**. Only the separate capture process requests elevation. It ends when the counter is switched off or GameDock exits.
+Use **Games → FPS counter** to show a small number in either top corner. The overlay stays enabled during video playback. On supported foreground applications the optional session capture measures successful DXGI and Direct3D 9 presents per swap chain. If Windows requires permission, select **Set up counter**. Only the separate capture process requests elevation. It ends when the counter is switched off or GameDock exits.
 
 When no supported stream is available, the number measures Windows desktop composition. An idle desktop may record very few frames. A dash indicates there is no valid sample yet. Submitted frames, desktop composition and frames seen on screen can differ. Exclusive or protected surfaces can obscure external overlays.
 
-فعّل العدّاد من **الألعاب** واختر الزاوية. للقياس المباشر في التطبيقات المدعومة استخدم **تفعيل القياس المفصل لهذه الجلسة** إذا طلب ويندوز إذنًا. عند غياب بيانات التطبيق يعرض العدّاد إطارات سطح المكتب، وقد ينخفض الرقم عند سكون الصورة. تعني الشرطة أن القياس غير متاح بعد. قد تحجب بعض الألعاب العدّاد في وضع ملء الشاشة الحصري.
+فعّل العدّاد من **الألعاب** واختر الزاوية. للقياس المباشر في التطبيقات المدعومة استخدم **إعداد العداد** إذا طلب ويندوز إذنًا. عند غياب بيانات التطبيق يعرض العدّاد إطارات سطح المكتب، وقد ينخفض الرقم عند سكون الصورة. تعني الشرطة أن القياس غير متاح بعد. قد تحجب بعض الألعاب العدّاد في وضع ملء الشاشة الحصري.
 
 ## Build
 

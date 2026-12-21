@@ -8,9 +8,9 @@ $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().To
 $out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
 $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml","RELEASE-$version.md",
- 'GameDock/GameDock-White.ico','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1',
+ 'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1',
  'native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
-foreach($module in 'main','bar','bridge','counter','library','panel','trace','themes','issuer','update'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','bar','bridge','artwork','steam','counter','library','panel','trace','themes','issuer','update'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"

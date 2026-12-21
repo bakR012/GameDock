@@ -2,9 +2,9 @@
 use super::*;
 use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
-pub const WIDTH: i32 = 836;
-pub const HEIGHT: i32 = 590;
-const SWITCH_Y: i32 = 264;
+pub const WIDTH: i32 = 840;
+pub const HEIGHT: i32 = 580;
+const SWITCH_Y: i32 = 268;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const SELECT: u32 = WM_APP + 62;
@@ -30,13 +30,13 @@ pub fn url(s: &str) {
         );
     }
 }
-fn choose(h: HWND, theme: bool) -> Option<PathBuf> {
+pub fn choose(h: HWND, theme: bool) -> Option<PathBuf> {
     unsafe {
         let mut buf = [0u16; 8192];
         let filter = wide(if theme {
             "GameDock theme\0*.gdtheme\0"
         } else {
-            "Applications & shortcuts\0*.exe;*.lnk;*.url\0All files\0*.*\0"
+            "Applications & shortcuts\0*.exe;*.lnk;*.url;*.jar\0All files\0*.*\0"
         });
         let mut o = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -44,7 +44,11 @@ fn choose(h: HWND, theme: bool) -> Option<PathBuf> {
             lpstrFilter: filter.as_ptr(),
             lpstrFile: buf.as_mut_ptr(),
             nMaxFile: buf.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT,
+            Flags: OFN_NODEREFERENCELINKS
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_NOCHANGEDIR
+                | OFN_DONTADDTORECENT,
             ..Default::default()
         };
         if GetOpenFileNameW(&mut o) == 0 {
@@ -80,7 +84,7 @@ fn folder(h: HWND) -> Option<PathBuf> {
 fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xff00) | (c >> 16) & 255
 }
-fn mix(a: u32, b: u32, n: u32) -> u32 {
+pub fn mix(a: u32, b: u32, n: u32) -> u32 {
     let f = |x: u32| ((((a >> x) & 255) * (100 - n) + ((b >> x) & 255) * n) / 100) << x;
     f(0) | f(8) | f(16)
 }
@@ -97,14 +101,59 @@ impl Spot {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 }
+
+use windows_sys::Win32::Graphics::GdiPlus::*;
+struct GraphicsToken(usize);
+impl GraphicsToken {
+    fn new() -> Self {
+        unsafe {
+            let mut id = 0;
+            let input = GdiplusStartupInput {
+                GdiplusVersion: 1,
+                ..zeroed()
+            };
+            GdiplusStartup(&mut id, &input, null_mut());
+            Self(id)
+        }
+    }
+}
+impl Drop for GraphicsToken {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { GdiplusShutdown(self.0) }
+        }
+    }
+}
+pub fn accent() -> u32 {
+    let raw = system_value(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+        "AccentColorMenu",
+        system_value(r"Software\Microsoft\Windows\DWM", "AccentColor", 0),
+    );
+    if raw != 0 {
+        return rgb(raw & 0xffffff);
+    }
+    let mut c = 0x687781;
+    let mut opaque = 0;
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut opaque);
+    }
+    c & 0xffffff
+}
+const W: i32 = 612;
+const X: i32 = 209;
+const BOTTOM: i32 = 570;
+#[derive(Default)]
 struct Ui {
     page: u32,
     scene: u32,
     en: bool,
     light: bool,
     accent: u32,
+    tint: u32,
     scale: i32,
     hot: u32,
+    down: u32,
     focus: u32,
     spots: Vec<Spot>,
     preview: Option<(u32, themes::Image)>,
@@ -112,25 +161,34 @@ struct Ui {
     tick: i32,
     screen: Vec<Screen>,
     info: String,
+    more: bool,
+    mc: bool,
+    launchers: Vec<(String, String)>,
+    menu: u32,
+    offset: i32,
+    limit: i32,
+    start: i32,
+    colour: u32,
+    demo: [u32; 4],
+    clip: bool,
+    drag_y: i32,
+    drag_offset: i32,
 }
 impl Ui {
     fn new(page: u32) -> Self {
         let mut u = Self {
-            page,
-            scene: setting("DockScene", 0).min(2),
+            page: if page == 5 { 2 } else { page.min(4) },
+            mc: page == 5,
             en: preference("English", false),
-            light: false,
-            accent: 0,
             scale: 96,
-            hot: 0,
-            focus: 0,
-            spots: vec![],
-            preview: None,
+            scene: setting("DockScene", 0).min(2),
+            screen: Self::display_list(),
             owned: [true, themes::load(1).is_some(), themes::load(2).is_some()],
-            tick: 0,
-            screen: screens(),
-            info: String::new(),
+            ..Default::default()
         };
+        if u.mc {
+            u.scan()
+        }
         u.colours();
         u
     }
@@ -140,78 +198,143 @@ impl Ui {
             "AppsUseLightTheme",
             1,
         ) != 0;
-        let mut a = 0x2582cb;
-        let mut op = 0;
-        unsafe {
-            windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut a, &mut op);
-        }
-        self.accent = mix(
-            a & 0xffffff,
-            if self.light { 0x152444 } else { 0xffffff },
-            if self.light { 33 } else { 48 },
-        );
+        self.tint = accent();
+        self.recolor();
+    }
+    fn recolor(&mut self) {
+        let t = self.tint;
+        let lum = ((t >> 16) * 213 + (t >> 8 & 255) * 715 + (t & 255) * 72) / 1000;
+        self.accent = if self.light {
+            mix(0x08090b, t, (10900 / lum.max(1)).min(88))
+        } else {
+            mix(0xfafafb, t, (7800 / (255 - lum).max(1)).min(80))
+        };
     }
     fn t<'a>(&self, en: &'a str, ar: &'a str) -> &'a str {
         if self.en { en } else { ar }
     }
     fn dim(&self, x: i32) -> i32 {
-        x * self.scale / 96
+        (x * self.scale + 48).div_euclid(96)
+    }
+    fn x(&self, x: i32, w: i32) -> i32 {
+        if self.en { x } else { WIDTH - x - w }
     }
     fn fg(&self) -> u32 {
-        if self.light { 0x181b21 } else { 0xf4f5f7 }
+        if self.light { 0x212327 } else { 0xf4f4f5 }
     }
     fn muted(&self) -> u32 {
-        if self.light { 0x565e69 } else { 0xb5bdc9 }
+        if self.light { 0x585b64 } else { 0xb9bbc3 }
+    }
+    fn rail(&self) -> u32 {
+        if self.light { 0x888c94 } else { 0x82848b }
     }
     fn bg(&self) -> u32 {
-        if self.light { 0xf3f5f8 } else { 0x1b1d21 }
+        mix(if self.light { 0xf7f7f9 } else { 0x1c1d20 }, self.tint, 3)
     }
     fn card(&self) -> u32 {
-        if self.light { 0xffffff } else { 0x272a2f }
+        mix(if self.light { 0xffffff } else { 0x292a2e }, self.tint, 2)
     }
-    fn box_at(&self, dc: HDC, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
-        unsafe {
-            let brush = CreateSolidBrush(rgb(c));
-            let old = SelectObject(dc, brush);
-            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            RoundRect(
-                dc,
-                self.dim(x),
-                self.dim(y),
-                self.dim(x + w) + 1,
-                self.dim(y + h) + 1,
-                self.dim(r * 2),
-                self.dim(r * 2),
-            );
-            SelectObject(dc, pen);
-            SelectObject(dc, old);
-            DeleteObject(brush);
+    fn surface(&self, id: u32, on: bool) -> u32 {
+        if on {
+            mix(
+                if self.light { 0xeff1f4 } else { 0x33353a },
+                self.accent,
+                if self.hot == id {
+                    24
+                } else if self.light {
+                    12
+                } else {
+                    17
+                },
+            )
+        } else if id != 0 && self.hot == id {
+            mix(if self.light { 0xe9eaec } else { 0x414247 }, self.accent, 6)
+        } else {
+            mix(if self.light { 0xf1f2f4 } else { 0x35363b }, self.tint, 3)
         }
     }
+    #[allow(clippy::too_many_arguments)]
+    fn box_at(&self, dc: HDC, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
+        if w <= 0 || h <= 0 || y >= HEIGHT || y + h <= 0 {
+            return;
+        }
+        let left = self.x(x, w);
+        let (x0, y0, x1, y1) = (
+            self.dim(left),
+            self.dim(y),
+            self.dim(left + w),
+            self.dim(y + h),
+        );
+        let d = self.dim(2 * r).min(x1 - x0).min(y1 - y0);
+        unsafe {
+            if d < 2 {
+                let brush = CreateSolidBrush(rgb(c));
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: x0,
+                        top: y0,
+                        right: x1,
+                        bottom: y1,
+                    },
+                    brush,
+                );
+                DeleteObject(brush);
+                return;
+            }
+            let (mut gfx, mut brush, mut shape) = (null_mut(), null_mut(), null_mut());
+            if GdipCreateFromHDC(dc, &mut gfx) != 0 {
+                return;
+            }
+            GdipSetSmoothingMode(gfx, SmoothingModeAntiAlias);
+            GdipCreatePath(FillModeAlternate, &mut shape);
+            GdipCreateSolidFill(0xff000000 | c, &mut brush);
+            for (x, y, angle) in [
+                (x0, y0, 180.),
+                (x1 - d, y0, 270.),
+                (x1 - d, y1 - d, 0.),
+                (x0, y1 - d, 90.),
+            ] {
+                GdipAddPathArcI(shape, x, y, d, d, angle, 90.);
+            }
+            GdipClosePathFigure(shape);
+            GdipFillPath(gfx, brush.cast(), shape);
+            GdipDeleteBrush(brush.cast());
+            GdipDeletePath(shape);
+            GdipDeleteGraphics(gfx);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
     fn text(&self, dc: HDC, b: [i32; 4], s: &str, size: i32, bold: bool, color: u32, center: bool) {
         let [x, y, w, h] = b;
+        if h <= 0 || w <= 0 || y >= HEIGHT || y + h <= 0 || s.is_empty() {
+            return;
+        }
+        let x = self.x(x, w);
+        let icon = s.chars().any(|v| ('\u{e000}'..='\u{f8ff}').contains(&v));
+        let rtl = !self.en && !icon && s.chars().any(|v| ('\u{0600}'..='\u{06ff}').contains(&v));
         unsafe {
             let font = CreateFontW(
                 -self.dim(size),
                 0,
                 0,
                 0,
-                if bold { 600 } else { 400 },
+                400,
                 0,
                 0,
                 0,
                 1,
                 0,
                 0,
-                5,
+                4,
                 0,
-                wide(
-                    if s.chars().any(|v| ('\u{e000}'..='\u{f8ff}').contains(&v)) {
-                        "Segoe MDL2 Assets"
-                    } else {
-                        "Segoe UI"
-                    },
-                )
+                wide(if icon {
+                    "Segoe MDL2 Assets"
+                } else if bold {
+                    "Segoe UI Semibold"
+                } else {
+                    "Segoe UI"
+                })
                 .as_ptr(),
             );
             let old = SelectObject(dc, font);
@@ -233,702 +356,1528 @@ impl Ui {
                     DT_RIGHT
                 } else {
                     0
-                };
-            DrawTextW(dc, wide(s).as_ptr(), -1, &mut rect, flags);
+                }
+                | if rtl { DT_RTLREADING } else { 0 };
+            let mut drawn = false;
+            if !icon {
+                let (mut gfx, mut brush, mut face, mut fmt) =
+                    (null_mut(), null_mut(), null_mut(), null_mut());
+                if GdipCreateFromHDC(dc, &mut gfx) == 0 {
+                    GdipSetTextRenderingHint(gfx, TextRenderingHintAntiAliasGridFit);
+                    if GdipCreateFontFromDC(dc, &mut face) == 0
+                        && GdipStringFormatGetGenericTypographic(&mut fmt) == 0
+                        && GdipCreateSolidFill(0xff000000 | color, &mut brush) == 0
+                    {
+                        GdipSetStringFormatFlags(
+                            fmt,
+                            StringFormatFlagsNoWrap
+                                | if rtl {
+                                    StringFormatFlagsDirectionRightToLeft
+                                } else {
+                                    0
+                                },
+                        );
+                        GdipSetStringFormatAlign(
+                            fmt,
+                            if center {
+                                StringAlignmentCenter
+                            } else if !self.en && !rtl {
+                                StringAlignmentFar
+                            } else {
+                                StringAlignmentNear
+                            },
+                        );
+                        GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+                        GdipSetStringFormatTrimming(fmt, StringTrimmingEllipsisCharacter);
+                        let b = RectF {
+                            X: rect.left as f32,
+                            Y: rect.top as f32,
+                            Width: (rect.right - rect.left) as f32,
+                            Height: (rect.bottom - rect.top) as f32,
+                        };
+                        drawn =
+                            GdipDrawString(gfx, wide(s).as_ptr(), -1, face, &b, fmt, brush.cast())
+                                == 0;
+                    }
+                    if !face.is_null() {
+                        GdipDeleteFont(face);
+                    }
+                    if !brush.is_null() {
+                        GdipDeleteBrush(brush.cast());
+                    }
+                    if !fmt.is_null() {
+                        GdipDeleteStringFormat(fmt);
+                    }
+                    GdipDeleteGraphics(gfx);
+                }
+            }
+            if !drawn {
+                DrawTextW(dc, wide(s).as_ptr(), -1, &mut rect, flags);
+            }
             SelectObject(dc, old);
             DeleteObject(font);
         }
     }
-    fn btn(&mut self, dc: HDC, id: u32, b: [i32; 4], s: &str, on: bool) {
+    fn spot(&mut self, id: u32, b: [i32; 4]) {
         let [x, y, w, h] = b;
-        self.spots.push(Spot { x, y, w, h, id });
-        let base = if self.light { 0xe6eaf0 } else { 0x34383f };
-        let bg = if id == 89 {
-            self.accent
-        } else if on {
-            mix(base, self.accent, 32)
-        } else {
-            base
-        };
-        let color = if id == 89 {
-            if self.light { 0xffffff } else { 0x101216 }
-        } else if id == 98 {
-            if self.light { 0x90252b } else { 0xffb7ba }
-        } else {
-            self.fg()
-        };
-        if self.focus == id {
-            self.box_at(dc, x - 2, y - 2, w + 4, h + 4, 11, self.accent);
+        let top = if self.clip { self.start } else { 0 };
+        let bottom = if self.clip { BOTTOM } else { HEIGHT };
+        if y + h > top && y < bottom {
+            self.spots.push(Spot {
+                x: self.x(x, w),
+                y: y.max(top),
+                w,
+                h: (y + h).min(bottom) - y.max(top),
+                id,
+            });
+        }
+    }
+    fn tile(&mut self, dc: HDC, id: u32, b: [i32; 4], on: bool, c: u32) {
+        let [x, y, w, h] = b;
+        self.spot(id, b);
+        let border = on || self.focus == id;
+        let inset = border as i32;
+        if border {
+            self.box_at(
+                dc,
+                x,
+                y,
+                w,
+                h,
+                11,
+                if self.focus == id {
+                    self.accent
+                } else {
+                    mix(c, self.accent, 48)
+                },
+            );
         }
         self.box_at(
             dc,
-            x,
-            y,
-            w,
-            h,
-            9,
-            if self.hot == id {
-                mix(bg, self.fg(), 10)
+            x + inset,
+            y + inset,
+            w - inset * 2,
+            h - inset * 2,
+            11 - inset,
+            if self.down == id {
+                mix(c, self.bg(), 24)
             } else {
-                bg
+                c
             },
         );
-        if on && id != 89 {
-            self.box_at(dc, x + w / 2 - 12, y + h - 3, 24, 3, 1, self.accent)
-        }
-        self.text(
-            dc,
-            [x + 3, y, w - 6, h],
-            s,
-            if id == 99 { 22 } else { 14 },
-            on,
-            color,
-            true,
-        );
     }
-    fn row(&mut self, dc: HDC, id: u32, y: i32, s: &str, on: bool) {
-        self.box_at(
+    fn btn(&mut self, dc: HDC, id: u32, b: [i32; 4], s: &str, on: bool) {
+        self.tile(dc, id, b, on, self.surface(id, on));
+        self.text(dc, b, s, 14, false, self.fg(), true);
+    }
+    fn label(&self, dc: HDC, y: i32, s: &str) {
+        self.text(dc, [212, y, 606, 24], s, 13, false, self.muted(), false)
+    }
+    fn control(&mut self, dc: HDC, id: u32, y: i32, title: &str, glyph: &str, on: bool) {
+        self.tile(
             dc,
-            205,
-            y,
-            609,
-            54,
-            11,
+            id,
+            [X, y, W, 46],
+            false,
             if self.hot == id {
-                mix(self.card(), self.fg(), 5)
+                mix(self.card(), self.fg(), 4)
             } else {
                 self.card()
             },
         );
-        self.spots.push(Spot {
-            x: 205,
-            y,
-            w: 609,
-            h: 54,
-            id,
-        });
-        if id == 20 {
+        if glyph == "win" {
             for i in 0..4 {
                 self.box_at(
                     dc,
-                    222 + (i % 2) * 10,
-                    y + 18 + (i / 2) * 10,
-                    8,
-                    8,
+                    227 + 9 * (i % 2),
+                    y + 15 + 9 * (i / 2),
+                    7,
+                    7,
                     0,
-                    self.accent,
+                    self.muted(),
                 )
             }
-        }
-        let offset = if id == 20 { 34 } else { 0 };
-        self.text(
-            dc,
-            [222 + offset, y, 495 - offset, 54],
-            s,
-            15,
-            false,
-            self.fg(),
-            false,
-        );
-        self.box_at(
-            dc,
-            750,
-            y + 15,
-            46,
-            24,
-            12,
-            if on { self.accent } else { self.muted() },
-        );
-        self.box_at(
-            dc,
-            if on { 775 } else { 753 },
-            y + 18,
-            18,
-            18,
-            9,
-            if self.light { 0xffffff } else { 0x15191f },
-        );
-    }
-    fn choices(&mut self, dc: HDC, id: u32, y: i32, labels: &[&str], selected: u32) {
-        let width = (609 - 6 * (labels.len() as i32 - 1)) / labels.len() as i32;
-        for (i, s) in labels.iter().enumerate() {
-            self.btn(
-                dc,
-                id + i as u32,
-                [205 + (width + 6) * i as i32, y, width, 37],
-                s,
-                i as u32 == selected,
-            )
-        }
-    }
-    fn hint(&self, dc: HDC, y: i32, s: &str) {
-        self.text(dc, [209, y, 601, 30], s, 14, false, self.muted(), false);
-    }
-    fn draw(&mut self, dc: HDC) {
-        self.spots.clear();
-        self.box_at(dc, 0, 0, WIDTH, HEIGHT, 0, self.bg());
-        self.box_at(dc, 0, 0, 182, HEIGHT, 0, mix(self.bg(), self.card(), 56));
-        self.box_at(dc, 17, 21, 33, 33, 10, mix(self.card(), self.accent, 40));
-        for j in 0..2 {
-            self.box_at(dc, 23 + j * 11, 31, 10, 9, 2, self.fg());
-            self.box_at(dc, 27 + j * 11, 34, 3, 3, 1, self.bg());
-        }
-        self.box_at(dc, 23, 42, 21, 2, 1, self.fg());
-        self.text(dc, [59, 18, 120, 40], "GameDock", 18, true, self.fg(), true);
-        let names = if self.en {
-            ["General", "Library", "Games", "Appearance", "About"]
         } else {
-            ["عام", "المكتبة", "الألعاب", "المظهر", "عن التطبيق"]
-        };
-        for (i, label) in names.iter().enumerate() {
-            let y = 82 + 50 * i as i32;
-            let id = 1 + i as u32;
-            self.spots.push(Spot {
-                x: 10,
-                y,
-                w: 162,
-                h: 43,
-                id,
-            });
-            let sel = self.page == i as u32;
-            if sel || self.hot == id || self.focus == id {
-                self.box_at(
-                    dc,
-                    10,
-                    y,
-                    162,
-                    43,
-                    10,
-                    mix(self.card(), self.accent, if sel { 22 } else { 11 }),
-                );
-            }
-            if sel {
-                self.box_at(dc, 10, y + 12, 4, 19, 2, self.accent);
-            }
-            self.text(
-                dc,
-                [17, y, 32, 43],
-                ["\u{e713}", "\u{e8f1}", "\u{e7fc}", "\u{e790}", "\u{e946}"][i],
-                17,
-                false,
-                if sel { self.accent } else { self.fg() },
-                true,
-            );
-            self.text(dc, [54, y, 106, 43], label, 15, sel, self.fg(), false);
+            self.text(dc, [224, y, 22, 46], glyph, 16, false, self.muted(), true)
         }
-        self.text(
+        let a = if glyph.is_empty() { 225 } else { 257 };
+        self.text(dc, [a, y, 754 - a, 46], title, 14, false, self.fg(), false);
+        self.box_at(
             dc,
-            [18, 535, 147, 34],
-            "v1.14.1   ·   bakR",
-            13,
-            false,
-            self.muted(),
-            false,
+            769,
+            y + 13,
+            36,
+            20,
+            10,
+            if on { self.accent } else { self.rail() },
         );
+        self.box_at(dc, if on { 788 } else { 772 }, y + 16, 14, 14, 7, self.bg());
+    }
+    fn section(&mut self, dc: HDC, y: i32, label: &str, id: u32, opts: &[(&str, i32)], ix: usize) {
+        self.box_at(dc, X, y, W, 86, 16, self.card());
         self.text(
             dc,
-            [205, 15, 390, 43],
-            names[self.page as usize],
-            25,
+            [225, y + 10, 570, 21],
+            label,
+            14,
             true,
             self.fg(),
             false,
         );
-        self.btn(
-            dc,
-            98,
-            [625, 19, 144, 34],
-            self.t("Exit GameDock", "خروج من التطبيق"),
-            false,
-        );
-        self.btn(dc, 99, [780, 19, 34, 34], "×", false);
-        match self.page {
-            0 => {
-                self.hint(dc, 66, self.t("Dock position", "موضع الشريط"));
-                self.choices(
-                    dc,
-                    10,
-                    99,
-                    &if self.en {
-                        ["Left", "Top", "Right", "Bottom"]
-                    } else {
-                        ["يسار", "أعلى", "يمين", "أسفل"]
-                    },
-                    setting("DockEdge", 3),
-                );
-                self.row(
-                    dc,
-                    20,
-                    151,
-                    self.t("Start with Windows", "التشغيل مع ويندوز"),
-                    reg_string(bridge::RUN, "GameDock").is_some(),
-                );
-                self.row(
-                    dc,
-                    21,
-                    212,
-                    self.t("Always on top", "دائمًا في المقدمة"),
-                    preference("AlwaysOnTop", false),
-                );
-                self.row(
-                    dc,
-                    22,
-                    273,
-                    self.t(
-                        "Use the system tray instead of the dots",
-                        "أيقونة بجانب الساعة بدل النقاط",
-                    ),
-                    preference("TrayAccess", false),
-                );
-                self.row(
-                    dc,
-                    23,
-                    334,
-                    self.t("Show in Alt + Tab", "إظهار في مبدّل النوافذ"),
-                    preference("ShowInSwitcher", false),
-                );
-                let label = match reg_string(bridge::PREFS, "Display").as_deref() {
-                    Some("all") => self.t("All displays", "كل الشاشات").to_owned(),
-                    Some(s) if s != "primary" => s.into(),
-                    _ => self.t("Primary display", "الشاشة الرئيسية").to_owned(),
+        let mut x = 224;
+        for (i, (s, w)) in opts.iter().enumerate() {
+            self.btn(dc, id + i as u32, [x, y + 39, *w, 34], s, i == ix);
+            x += w + 5;
+        }
+    }
+    fn display_list() -> Vec<Screen> {
+        let mut list = screens();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    }
+    fn display_names(&self) -> Vec<String> {
+        let mut names = vec![
+            self.t("Primary display", "الشاشة الرئيسية").to_string(),
+            self.t("All displays", "كل الشاشات").to_string(),
+        ];
+        for (i, m) in self.screen.iter().enumerate() {
+            let n = m
+                .name
+                .rsplit('Y')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(i + 1);
+            names.push(format!(
+                "{} {n} (\u{200e}{} × {})",
+                self.t("Display", "شاشة"),
+                m.bounds.right - m.bounds.left,
+                m.bounds.bottom - m.bounds.top
+            ));
+        }
+        names
+    }
+    fn options(&self, id: u32) -> (Vec<String>, usize) {
+        match id {
+            24 => {
+                let current = reg_string(bridge::PREFS, "Display").unwrap_or_default();
+                let mut names = self.display_names();
+                let ix = match current.as_str() {
+                    "" | "primary" => 0,
+                    "all" => 1,
+                    _ => self
+                        .screen
+                        .iter()
+                        .position(|s| s.name.eq_ignore_ascii_case(&current))
+                        .map_or_else(
+                            || {
+                                names.push(
+                                    self.t(
+                                        "Saved display disconnected",
+                                        "الشاشة المحفوظة غير متصلة",
+                                    )
+                                    .into(),
+                                );
+                                names.len() - 1
+                            },
+                            |i| i + 2,
+                        ),
                 };
-                self.btn(dc, 24, [205, 404, 301, 41], &format!("{label}   ▾"), false);
-                self.btn(
-                    dc,
-                    25,
-                    [514, 404, 300, 41],
-                    self.t("Language   ·   English", "اللغة   ·   العربية"),
-                    false,
-                );
-                self.hint(dc, 459, self.t("Visible games", "الألعاب الظاهرة"));
-                self.btn(dc, 26, [205, 495, 90, 39], "−", false);
-                self.text(
-                    dc,
-                    [300, 495, 420, 39],
-                    &setting("VisibleCount", 12).to_string(),
-                    18,
-                    true,
-                    self.fg(),
-                    true,
-                );
-                self.btn(dc, 27, [724, 495, 90, 39], "+", false);
+                (names, ix)
             }
-            1 => {
-                self.row(
-                    dc,
-                    30,
-                    81,
-                    self.t(
-                        "Discover installed games automatically",
-                        "اكتشاف الألعاب تلقائيًا",
-                    ),
-                    preference("AutomaticGames", true),
-                );
-                self.btn(
-                    dc,
-                    31,
-                    [205, 151, 298, 42],
-                    self.t("Add app or file", "إضافة تطبيق أو ملف"),
-                    false,
-                );
-                self.btn(
-                    dc,
-                    32,
-                    [512, 151, 302, 42],
-                    self.t("Choose folder", "اختيار مجلد"),
-                    false,
-                );
-                self.btn(
-                    dc,
-                    33,
-                    [205, 205, 298, 42],
-                    self.t("Restore hidden items", "إظهار العناصر المخفية"),
-                    false,
-                );
-                self.btn(
-                    dc,
-                    34,
-                    [512, 205, 302, 42],
-                    self.t("Scan now", "إعادة الفحص"),
-                    false,
-                );
-                self.hint(
-                    dc,
-                    268,
-                    self.t(
-                        "Drag icons to reorder them. Right-click an icon for more actions.",
-                        "اسحب الأيقونات لترتيبها أو اضغط بالزر الأيمن لخيارات إضافية.",
-                    ),
-                );
-                let folder =
-                    std::fs::read_to_string(bridge::root().join("folder.txt")).unwrap_or_default();
-                self.hint(dc, 304, folder.trim());
-                for (i, name) in INVENTORY.lock().unwrap().iter().take(6).enumerate() {
-                    self.text(
-                        dc,
-                        [214, 344 + i as i32 * 34, 586, 32],
-                        name,
-                        15,
-                        false,
-                        self.fg(),
-                        false,
-                    )
-                }
-            }
-            2 => {
-                self.row(
-                    dc,
-                    40,
-                    80,
-                    self.t(
-                        "Game mode   ·   Hide the dock while playing",
-                        "وضع اللعب   ·   إخفاء الشريط عند اللعب",
-                    ),
-                    preference("GameMode", true),
-                );
-                self.row(
-                    dc,
-                    41,
-                    144,
-                    self.t("FPS counter", "عدّاد الإطارات"),
-                    preference("FpsEnabled", false),
-                );
-                self.choices(
-                    dc,
-                    42,
-                    211,
-                    &[
-                        self.t("Top left", "أعلى اليسار"),
-                        self.t("Top right", "أعلى اليمين"),
-                    ],
-                    setting("FpsCorner", 0),
-                );
-                self.hint(dc,257,self.t("Always visible, including video. Shows desktop frames when app data is unavailable.","يبقى ظاهرًا أثناء الفيديو. يعرض إطارات سطح المكتب عند غياب قراءة التطبيق."));
-                self.btn(
-                    dc,
-                    44,
-                    [205, 303, 609, 42],
-                    self.t(
-                        "Enable detailed FPS capture for this session",
-                        "تفعيل القياس المفصل لهذه الجلسة",
-                    ),
-                    false,
-                );
-                self.hint(dc, 369, "Minecraft");
-                self.btn(
-                    dc,
-                    45,
-                    [205, 406, 300, 40],
-                    self.t("Choose launcher", "اختر مشغّل اللعبة"),
-                    false,
-                );
-                self.btn(
-                    dc,
-                    46,
-                    [514, 406, 300, 40],
-                    self.t("Automatic", "تلقائي"),
-                    false,
-                );
-                self.row(
-                    dc,
-                    47,
-                    460,
-                    self.t(
-                        "Prism Launcher   ·   Last profile",
-                        "آخر ملف في Prism Launcher",
-                    ),
-                    preference("LastMinecraftProfile", false),
-                );
-            }
-            3 => self.appearance(dc),
+            25 => (vec!["العربية".into(), "English".into()], self.en as usize),
+            22 => (
+                vec![
+                    self.t("⋯ On the dock", "⋯ على الشريط").into(),
+                    self.t("System tray icon", "أيقونة بجانب الساعة").into(),
+                ],
+                preference("TrayAccess", false) as usize,
+            ),
             _ => {
-                self.text(
-                    dc,
-                    [205, 91, 609, 54],
-                    "GameDock   1.14.1",
-                    28,
-                    true,
-                    self.fg(),
-                    false,
-                );
-                self.hint(
-                    dc,
-                    155,
-                    self.t(
-                        "A native Windows game dock by bakR",
-                        "شريط ألعاب لويندوز من تطوير bakR",
-                    ),
-                );
-                self.row(
-                    dc,
-                    90,
-                    214,
-                    self.t("Notify me about updates", "نبّهني عند توفر تحديث"),
-                    preference("CheckUpdatesAtStartup", true),
-                );
-                self.btn(
-                    dc,
-                    91,
-                    [205, 288, 298, 42],
-                    self.t("Check for updates", "فحص التحديثات"),
-                    true,
-                );
-                self.btn(
-                    dc,
-                    92,
-                    [512, 288, 302, 42],
-                    self.t("Releases", "الإصدارات"),
-                    false,
-                );
-                self.btn(
-                    dc,
-                    93,
-                    [205, 350, 609, 42],
-                    self.t(
-                        "Source code   ·   GPL-3.0",
-                        "الشيفرة المصدرية   ·   GPL-3.0",
-                    ),
-                    false,
-                );
+                let mut names = vec![self.t("Automatic", "تلقائي").into()];
+                names.extend(self.launchers.iter().map(|v| v.0.clone()));
+                let current = bridge::list(bridge::PREFS, "MinecraftLauncher");
+                let ix = self
+                    .launchers
+                    .iter()
+                    .position(|v| Some(&v.1) == current.get(1))
+                    .map_or(0, |i| i + 1);
+                (names, ix)
             }
         }
-        if !self.info.is_empty() {
-            self.hint(dc, 552, &self.info)
+    }
+    fn dropdown(&mut self, dc: HDC, id: u32, y: i32, title: &str, glyph: &str, width: i32) {
+        self.box_at(dc, X, y, W, 52, 16, self.card());
+        self.text(dc, [224, y, 22, 52], glyph, 16, false, self.muted(), true);
+        self.text(
+            dc,
+            [257, y, 530 - width, 52],
+            title,
+            14,
+            false,
+            self.fg(),
+            false,
+        );
+        let (names, i) = self.options(id);
+        let w = if id == 24 && i > 1 { 243 } else { width };
+        self.tile(
+            dc,
+            id,
+            [808 - w, y + 9, w, 34],
+            self.menu == id,
+            self.surface(id, false),
+        );
+        self.text(
+            dc,
+            [821 - w, y + 8, w - 45, 36],
+            &names[i],
+            14,
+            false,
+            self.fg(),
+            false,
+        );
+        self.text(dc, [779, y, 26, 52], "\u{e70d}", 11, false, self.fg(), true);
+    }
+    fn popup(&mut self, dc: HDC) {
+        let id = self.menu;
+        if id == 0 {
+            return;
+        }
+        let Some(item) = self.spots.iter().find(|s| s.id == id).copied() else {
+            self.menu = 0;
+            return;
+        };
+        let (items, ix) = self.options(id);
+        let height = items.len() as i32 * 34 + 12;
+        let w = if id == 24 { 252 } else { item.w.max(175) };
+        let x = self.x(item.x, item.w) + item.w - w;
+        let top = if item.y + item.h + height + 5 > BOTTOM {
+            (item.y - height - 5).max(6)
+        } else {
+            item.y + item.h + 5
+        };
+        self.box_at(dc, x - 1, top - 1, w + 2, height + 2, 14, self.rail());
+        self.box_at(dc, x, top, w, height, 13, self.card());
+        for (i, s) in items.iter().enumerate() {
+            let row = 1000 + i as u32;
+            let y = top + 6 + 34 * i as i32;
+            self.spot(row, [x + 5, y, w - 10, 33]);
+            if self.hot == row || self.focus == row || ix == i {
+                self.box_at(dc, x + 5, y, w - 10, 33, 9, self.surface(row, ix == i));
+            }
+            if ix == i {
+                self.text(
+                    dc,
+                    [x + 7, y, 26, 33],
+                    "\u{e73e}",
+                    12,
+                    false,
+                    self.accent,
+                    true,
+                )
+            }
+            self.text(dc, [x + 35, y, w - 42, 33], s, 14, false, self.fg(), false)
         }
     }
 
-    fn appearance(&mut self, dc: HDC) {
-        let id = self.scene;
-        let v = match id {
-            1 => setting("ReefHabitat", 0).min(1),
-            2 => setting("ForgeMetal", 0).min(2),
-            _ => 0,
-        };
-        let p = setting(
-            if id == 1 {
-                "ReefPalette"
-            } else {
-                "ForgePalette"
-            },
+    fn draw(&mut self, dc: HDC) {
+        self.spots.clear();
+        self.clip = false;
+        self.box_at(dc, 0, 0, WIDTH, HEIGHT, 0, self.bg());
+        self.box_at(
+            dc,
             0,
-        )
-        .min(2);
-        self.box_at(dc, 205, 73, 609, 177, 15, self.card());
-        self.box_at(dc, 217, 85, 585, 116, 11, mix(self.bg(), self.accent, 8));
-        if id == 0 {
-            let base = match setting("Theme", 3) {
-                0 => 0x26282b,
-                1 => 0xedeef1,
-                2 => self.accent,
-                _ => mix(self.card(), self.accent, 18),
-            };
-            self.box_at(dc, 250, 111, 518, 62, 18, base);
-            self.text(
-                dc,
-                [258, 114, 50, 56],
-                "···",
-                23,
-                true,
-                if base == 0xedeef1 {
-                    0x333333
-                } else {
-                    self.fg()
-                },
-                true,
+            0,
+            185,
+            HEIGHT,
+            0,
+            mix(if self.light { 0xedeef1 } else { 0x222327 }, self.tint, 4),
+        );
+        self.box_at(dc, 19, 23, 34, 34, 10, mix(0x30323a, self.tint, 52));
+        unsafe {
+            let size = self.dim(24);
+            let ico = LoadImageW(
+                GetModuleHandleW(null()),
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
             );
-            self.box_at(dc, 310, 127, 2, 30, 0, self.muted());
-            self.box_at(dc, 342, 139, 333, 5, 2, mix(base, self.muted(), 43));
-        } else {
-            let key = id * 100 + v * 10 + p;
-            if self.preview.as_ref().is_none_or(|x| x.0 != key) {
-                self.preview = themes::preview(id, v, p).map(|i| (key, i));
-            }
-            if let Some((_, im)) = &self.preview {
-                let mut pixels = vec![mix(self.bg(), self.accent, 8); 585 * 116];
-                if id == 1 {
-                    for j in 0..116 {
-                        for i in 0..585 {
-                            pixels[(j * 585 + i) as usize] = im.at(i * 468 / 585, j * 78 / 116);
-                        }
-                    }
-                    let count = setting("ReefDensity", 2).clamp(1, 3) as i32 * 2;
-                    for n in 0..count {
-                        let x = (self.tick * (1 + n % 2) + n * 585 / count + 80) % 630 - 45;
-                        let y = 11 + (n * 41 + (self.tick / 6) % 15) % 70;
-                        for j in 0..30 {
-                            for i in 0..45 {
-                                if !(0..585).contains(&(x + i)) {
-                                    continue;
-                                }
-                                let c = im.at(
-                                    (n * 4 + (self.tick / 2) % 4) % 12 * 39 + i * 39 / 45,
-                                    78 + j * 24 / 30,
-                                );
-                                if c >> 24 > 100 {
-                                    pixels[((j + y) * 585 + x + i) as usize] = c
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for n in 0..7 {
-                        for j in 0..74 {
-                            for i in 0..74 {
-                                let c =
-                                    im.at(i * 44 / 74 + if n == 3 { 44 } else { 0 }, j * 44 / 74);
-                                if c >> 24 > 100 {
-                                    pixels[((j + 21) * 585 + 22 + n * 78 + i) as usize] = c
-                                }
-                            }
-                        }
-                    }
-                }
-                bitmap(
+            if !ico.is_null() {
+                DrawIconEx(
                     dc,
-                    self.dim(217),
-                    self.dim(85),
-                    self.dim(585),
-                    self.dim(116),
-                    585,
-                    116,
-                    &pixels,
+                    self.dim(self.x(24, 24)),
+                    self.dim(28),
+                    ico,
+                    size,
+                    size,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
                 );
+                DestroyIcon(ico);
             }
         }
-        let title = if id == 0 {
-            self.t("Standard", "العادي").into()
-        } else {
-            format!(
-                "{}   ·   {}",
-                themes::TITLES[id as usize],
-                themes::PRICES[id as usize]
-            )
-        };
-        self.text(dc, [221, 205, 300, 38], &title, 17, true, self.fg(), false);
+        self.text(dc, [63, 1, 119, 78], "GameDock", 18, true, self.fg(), false);
+        let titles = [
+            self.t("General", "عام"),
+            self.t("Library", "المكتبة"),
+            self.t("Games", "الألعاب"),
+            self.t("Appearance", "المظهر"),
+            self.t("About", "عن التطبيق"),
+        ];
+        for (index, glyph) in ["\u{e713}", "\u{e8f1}", "\u{e7fc}", "\u{e790}", "\u{e946}"]
+            .iter()
+            .enumerate()
+        {
+            let id = index as u32 + 1;
+            let y = 82 + index as i32 * 50;
+            let on = self.page == id - 1;
+            self.spot(id, [12, y, 162, 44]);
+            if on || self.hot == id || self.focus == id {
+                self.box_at(dc, 12, y, 162, 44, 12, self.surface(id, on));
+            }
+            if on || self.focus == id {
+                self.box_at(dc, 12, y + 12, 3, 20, 2, self.accent)
+            }
+            self.text(dc, [24, y, 24, 44], glyph, 17, false, self.fg(), true);
+            self.text(
+                dc,
+                [57, y, 110, 44],
+                titles[index],
+                14,
+                on,
+                self.fg(),
+                false,
+            );
+        }
         self.text(
             dc,
-            [647, 205, 150, 38],
-            if setting("DockScene", 0) == id && self.owned[id as usize] {
-                self.t("In use", "قيد الاستخدام")
-            } else if self.owned[id as usize] {
-                self.t("Available", "متاح")
-            } else {
-                self.t("Preview", "معاينة")
-            },
-            14,
+            [23, 540, 150, 28],
+            "v1.14.1  ·  bakR",
+            12,
             false,
             self.muted(),
+            false,
+        );
+        self.text(
+            dc,
+            [210, 1, 390, 76],
+            if self.mc {
+                "Minecraft"
+            } else {
+                titles[self.page as usize]
+            },
+            24,
+            true,
+            self.fg(),
+            false,
+        );
+        let left = if self.en { 633 } else { 604 };
+        let fg = if self.light { 0x943745 } else { 0xf6b7be };
+        self.tile(
+            dc,
+            98,
+            [left, 22, 775 - left, 34],
+            false,
+            if self.hot == 98 {
+                mix(self.card(), fg, 14)
+            } else {
+                self.card()
+            },
+        );
+        self.text(dc, [left + 9, 22, 22, 34], "\u{e7e8}", 14, false, fg, true);
+        self.text(
+            dc,
+            [left + 36, 22, 733 - left, 34],
+            self.t("Exit GameDock", "خروج من GameDock"),
+            14,
+            false,
+            fg,
+            false,
+        );
+        self.spot(99, [785, 21, 36, 36]);
+        if self.hot == 99 || self.focus == 99 {
+            self.box_at(dc, 785, 21, 36, 36, 10, self.surface(99, false))
+        }
+        self.text(
+            dc,
+            [785, 21, 36, 36],
+            "\u{e8bb}",
+            14,
+            false,
+            self.fg(),
             true,
         );
-        self.choices(
-            dc,
-            50,
-            SWITCH_Y,
-            &[self.t("Standard", "العادي"), "AquaDrift", "Pixel Forge"],
-            id,
-        );
-        if id == 0 {
-            self.hint(dc, 316, self.t("Dock colour", "لون الشريط"));
-            self.choices(
+        self.start = if self.page == 3 {
+            self.gallery(dc);
+            310
+        } else {
+            74
+        };
+        self.clip = true;
+        let saved = unsafe {
+            let s = SaveDC(dc);
+            IntersectClipRect(
                 dc,
-                60,
-                351,
-                &[
-                    self.t("Dark", "داكن"),
-                    self.t("Light", "فاتح"),
-                    self.t("Accent", "تمييز"),
-                    "Windows",
-                ],
-                setting("Theme", 3),
+                0,
+                self.dim(self.start),
+                self.dim(WIDTH),
+                self.dim(BOTTOM),
+            );
+            s
+        };
+        let mut y = match self.page {
+            0 => self.general(dc),
+            1 => self.library(dc),
+            2 => self.games(dc),
+            3 => self.look(dc),
+            _ => self.about(dc),
+        };
+        if !self.info.is_empty() {
+            self.label(dc, y + 6, &self.info);
+            y += 32
+        }
+        unsafe {
+            RestoreDC(dc, saved);
+        }
+        self.clip = false;
+        self.limit = (y + self.offset - BOTTOM + 10).max(0);
+        if self.limit > 0 {
+            let view = BOTTOM - self.start;
+            let thumb = (view * view / (view + self.limit)).max(26);
+            let top = self.start + (view - thumb) * self.offset / self.limit;
+            self.box_at(dc, 828, top, 4, thumb, 2, self.rail());
+            self.spot(96, [822, top, 15, thumb]);
+        }
+        if self.offset > self.limit {
+            self.offset = self.limit;
+            self.draw(dc);
+            return;
+        }
+        self.popup(dc);
+        self.frame(dc)
+    }
+    fn frame(&self, dc: HDC) {
+        unsafe {
+            let (mut g, mut pen) = (null_mut(), null_mut());
+            if GdipCreateFromHDC(dc, &mut g) == 0 {
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                if GdipCreatePen1(
+                    0xff000000 | mix(self.bg(), self.fg(), 15),
+                    self.dim(1) as f32,
+                    UnitPixel,
+                    &mut pen,
+                ) == 0
+                {
+                    let (w, h, d) = (self.dim(WIDTH) - 1, self.dim(HEIGHT) - 1, self.dim(40));
+                    for (x, y, a) in [
+                        (0, 0, 180.),
+                        (w - d, 0, 270.),
+                        (w - d, h - d, 0.),
+                        (0, h - d, 90.),
+                    ] {
+                        GdipDrawArcI(g, pen, x, y, d, d, a, 90.);
+                    }
+                    for (x, y, a, b) in [
+                        (d / 2, 0, w - d / 2, 0),
+                        (d / 2, h, w - d / 2, h),
+                        (0, d / 2, 0, h - d / 2),
+                        (w, d / 2, w, h - d / 2),
+                    ] {
+                        GdipDrawLineI(g, pen, x, y, a, b);
+                    }
+                    GdipDeletePen(pen);
+                }
+                GdipDeleteGraphics(g);
+            }
+        }
+    }
+    fn general(&mut self, dc: HDC) -> i32 {
+        let y = 77 - self.offset;
+        self.box_at(dc, X, y, W, 126, 16, self.card());
+        self.text(
+            dc,
+            [225, y + 11, 565, 23],
+            self.t("Dock position", "مكان الشريط"),
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        let side = setting("DockEdge", 3).min(3);
+        let names = [
+            self.t("Left", "يسار"),
+            self.t("Top", "أعلى"),
+            self.t("Right", "يمين"),
+            self.t("Bottom", "أسفل"),
+        ];
+        for i in 0..4 {
+            let x = 224 + 146 * if self.en { i } else { 3 - i };
+            let top = y + 42;
+            let on = i as u32 == side;
+            let id = 10 + i as u32;
+            self.tile(dc, id, [x, top, 142, 69], on, self.surface(id, on));
+            self.box_at(dc, x + 45, top + 9, 52, 31, 7, self.rail());
+            self.box_at(dc, x + 46, top + 10, 50, 29, 6, self.bg());
+            let (a, b, w, h) = [
+                (49, 17, 4, 16),
+                (58, 13, 27, 4),
+                (89, 17, 4, 16),
+                (58, 32, 27, 4),
+            ][i as usize];
+            self.box_at(
+                dc,
+                x + if self.en { a } else { 142 - a - w },
+                top + b,
+                w,
+                h,
+                2,
+                if on { self.accent } else { self.muted() },
+            );
+            self.text(
+                dc,
+                [x, top + 40, 142, 26],
+                names[i as usize],
+                14,
+                false,
+                self.fg(),
+                true,
+            );
+        }
+        self.control(
+            dc,
+            20,
+            y + 134,
+            self.t("Start with Windows", "تشغيل مع ويندوز"),
+            "win",
+            reg_string(bridge::RUN, "GameDock").is_some(),
+        );
+        self.dropdown(
+            dc,
+            24,
+            y + 188,
+            self.t("Display", "الشاشة"),
+            "\u{e7f4}",
+            if self.en { 143 } else { 160 },
+        );
+        self.control(
+            dc,
+            21,
+            y + 248,
+            self.t("Always on top", "دائمًا في المقدّمة"),
+            "\u{e718}",
+            preference("AlwaysOnTop", false),
+        );
+        self.dropdown(dc, 25, y + 302, self.t("Language", "اللغة"), "\u{e774}", 93);
+        self.spot(28, [X, y + 362, W, 38]);
+        if self.hot == 28 || self.focus == 28 {
+            self.box_at(dc, X, y + 362, W, 38, 11, self.card())
+        }
+        self.text(
+            dc,
+            [219, y + 362, 22, 38],
+            if self.more { "\u{e70e}" } else { "\u{e70d}" },
+            15,
+            false,
+            self.accent,
+            true,
+        );
+        self.text(
+            dc,
+            [246, y + 362, 490, 38],
+            self.t("More options", "خيارات إضافية"),
+            14,
+            false,
+            self.accent,
+            false,
+        );
+        if !self.more {
+            return y + 400;
+        }
+        self.dropdown(
+            dc,
+            22,
+            y + 406,
+            self.t("Settings access", "فتح الإعدادات"),
+            "\u{e713}",
+            204,
+        );
+        self.control(
+            dc,
+            23,
+            y + 466,
+            self.t("Show dock in Alt+Tab", "إظهار الشريط في Alt+Tab"),
+            "\u{e7c4}",
+            preference("ShowInSwitcher", false),
+        );
+        y + 512
+    }
+    fn library(&mut self, dc: HDC) -> i32 {
+        let y = 77 - self.offset;
+        let auto = preference("AutomaticGames", true);
+        self.section(
+            dc,
+            y,
+            self.t("Game source", "مصدر الألعاب"),
+            30,
+            &[
+                (self.t("Automatic discovery", "اكتشاف تلقائي"), 151),
+                (self.t("Manual folder", "مجلد يدوي"), 112),
+            ],
+            (!auto) as usize,
+        );
+        self.control(
+            dc,
+            35,
+            y + 94,
+            self.t(
+                "Download game icons automatically",
+                "تنزيل أيقونات الألعاب تلقائيًا",
+            ),
+            "",
+            preference("AutoDownloadIcons", true),
+        );
+        if auto {
+            self.btn(
+                dc,
+                36,
+                [211, y + 150, if self.en { 128 } else { 152 }, 34],
+                self.t("Add app or file…", "إضافة تطبيق أو ملف…"),
+                false,
+            );
+            self.btn(
+                dc,
+                34,
+                [if self.en { 343 } else { 367 }, y + 150, 174, 34],
+                self.t("Refresh detected games", "تحديث قائمة الألعاب"),
+                false,
             );
         } else {
-            self.hint(
+            self.btn(
                 dc,
-                309,
-                if id == 1 {
-                    self.t("Habitat", "البيئة")
-                } else {
-                    self.t("Frame material", "خامة الإطار")
-                },
+                37,
+                [211, y + 150, 115, 34],
+                self.t("Open folder", "فتح المجلد"),
+                false,
             );
-            if id == 1 {
-                self.choices(
+            self.btn(
+                dc,
+                32,
+                [330, y + 150, 130, 34],
+                self.t("Change folder…", "تغيير المجلد…"),
+                false,
+            );
+            if let Some(p) = bridge::folder() {
+                self.label(dc, y + 192, &bridge::path(&p))
+            }
+        }
+        let mut end = y + if auto { 184 } else { 218 };
+        if !bridge::list(r"Software\GameDock\Hidden", &bridge::order_key()).is_empty() {
+            self.btn(
+                dc,
+                33,
+                [211, end + 8, 207, 34],
+                self.t("Restore hidden items", "إظهار العناصر المخفية"),
+                false,
+            );
+            end += 42
+        }
+        end
+    }
+    fn games(&mut self, dc: HDC) -> i32 {
+        let y = 77 - self.offset;
+        if self.mc {
+            return self.minecraft(dc, y);
+        }
+        self.control(
+            dc,
+            40,
+            y,
+            self.t("Game mode", "وضع اللعب"),
+            "",
+            preference("GameMode", true),
+        );
+        self.label(dc,y+55,self.t("Hide the dock on the game screen and pause animations and background downloads while playing.","يختفي الشريط عن شاشة اللعبة وتتوقف الحركة والتنزيلات في الخلفية أثناء اللعب."));
+        let fps = preference("FpsEnabled", false);
+        self.control(
+            dc,
+            41,
+            y + 87,
+            self.t("FPS counter", "عداد الإطارات"),
+            "\u{e9d9}",
+            fps,
+        );
+        self.label(
+            dc,
+            y + 142,
+            self.t(
+                "Shows game or desktop frames, including during video playback.",
+                "يعرض إطارات اللعبة أو سطح المكتب ويظل ظاهرًا أثناء تشغيل الفيديو.",
+            ),
+        );
+        let mut mc = y + 174;
+        if fps {
+            self.box_at(dc, X, mc, W, 138, 16, self.card());
+            self.text(
+                dc,
+                [225, mc + 9, 550, 27],
+                self.t("Position in game", "موضع العداد"),
+                14,
+                true,
+                self.fg(),
+                false,
+            );
+            for i in 0..2 {
+                let x = 224 + 293 * if self.en { i } else { 1 - i };
+                let id = 42 + i as u32;
+                let on = setting("FpsCorner", 0) == i as u32;
+                self.tile(dc, id, [x, mc + 43, 289, 80], on, self.surface(id, on));
+                self.box_at(dc, x + 98, mc + 50, 92, 43, 7, 0x24252a);
+                self.text(
                     dc,
-                    64,
-                    340,
-                    &[self.t("Ocean", "البحر"), self.t("River", "النهر")],
-                    v,
-                )
-            } else {
-                self.choices(
-                    dc,
-                    66,
-                    340,
-                    &[
-                        self.t("Iron", "حديد"),
-                        self.t("Bronze", "برونز"),
-                        self.t("Obsidian", "أوبسيديان"),
+                    [
+                        x + if (i == 0) == self.en { 102 } else { 157 },
+                        mc + 53,
+                        30,
+                        17,
                     ],
-                    v,
-                )
-            }
-            self.hint(dc, 380, self.t("Palette", "الألوان"));
-            let names = match (id, self.en) {
-                (1, true) => ["Lagoon", "Dusk", "Jade"],
-                (1, false) => ["فيروزي", "الغسق", "يشم"],
-                (_, true) => ["Silver", "Verdigris", "Amethyst"],
-                _ => ["فضي", "زنجار", "جمشت"],
-            };
-            self.choices(dc, 70, 411, &names, p);
-            if id == 1 {
-                self.btn(
-                    dc,
-                    74,
-                    [205, 460, 198, 35],
-                    self.t("Motion", "الحركة"),
-                    preference("ReefMotion", true),
+                    "120",
+                    11,
+                    true,
+                    0xffffff,
+                    true,
                 );
-                self.btn(
+                self.text(
                     dc,
-                    75,
-                    [410, 460, 198, 35],
-                    self.t("Bubbles", "الفقاعات"),
-                    preference("ReefBubbles", true),
-                );
-                self.btn(
-                    dc,
-                    76,
-                    [615, 460, 199, 35],
-                    &format!(
-                        "{}    {}",
-                        self.t("Density", "الكثافة"),
-                        setting("ReefDensity", 2)
-                    ),
+                    [x, mc + 93, 289, 26],
+                    if i == 0 {
+                        self.t("Top left", "أعلى اليسار")
+                    } else {
+                        self.t("Top right", "أعلى اليمين")
+                    },
+                    14,
                     false,
+                    self.fg(),
+                    true,
                 );
             }
+            self.label(
+                dc,
+                mc + 147,
+                self.t(
+                    "Windows may ask for administrator approval for this session.",
+                    "قد يطلب Windows إذن المسؤول لقياس الإطارات في هذه الجلسة.",
+                ),
+            );
+            self.btn(
+                dc,
+                44,
+                [211, mc + 181, 608, 34],
+                self.t("Set up counter", "إعداد العداد"),
+                false,
+            );
+            mc += 219;
+        }
+        let bg = self.surface(45, false);
+        self.tile(dc, 45, [211, mc, 608, 62], false, bg);
+        self.picture(dc, 400, mc + 13, 36, &artwork::mc(), bg);
+        self.text(
+            dc,
+            [450, mc + 8, 244, 23],
+            "Minecraft",
+            15,
+            true,
+            self.fg(),
+            false,
+        );
+        self.text(
+            dc,
+            [450, mc + 28, 245, 22],
+            self.t("Launcher and launch options", "اللانشر وخيارات التشغيل"),
+            14,
+            false,
+            self.fg(),
+            false,
+        );
+        mc + 62
+    }
+    fn picture(&self, dc: HDC, x: i32, y: i32, d: i32, bytes: &[u8], bg: u32) {
+        if bytes.len() != 4096 {
+            return;
+        }
+        let pix: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| {
+                bar::over(
+                    u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    0xff000000 | bg,
+                )
+            })
+            .collect();
+        bitmap(
+            dc,
+            self.dim(self.x(x, d)),
+            self.dim(y),
+            self.dim(d),
+            self.dim(d),
+            32,
+            32,
+            &pix,
+        )
+    }
+    fn minecraft(&mut self, dc: HDC, y: i32) -> i32 {
+        self.btn(
+            dc,
+            46,
+            [211, y, 155, 34],
+            self.t("Back to games", "العودة إلى الألعاب"),
+            false,
+        );
+        let (names, index) = self.options(48);
+        self.label(
+            dc,
+            y + 43,
+            &format!(
+                "{} · {}",
+                self.t("Current launcher", "اللانشر الحالي"),
+                names[index]
+            ),
+        );
+        let mut cells = vec![];
+        let mut x = 224;
+        let mut top = y + 114;
+        for (i, n) in names.iter().enumerate() {
+            let w = (30 + 8 * n.chars().count() as i32).clamp(90, 295);
+            if x + w > 810 {
+                x = 224;
+                top += 39
+            }
+            cells.push((i, [x, top, w, 34]));
+            x += w + 5;
+        }
+        self.box_at(dc, X, y + 75, W, top + 47 - y - 75, 16, self.card());
+        self.text(
+            dc,
+            [225, y + 84, 555, 21],
+            self.t("Launch Minecraft with", "تشغيل Minecraft بواسطة"),
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        for (i, b) in cells {
+            self.btn(dc, 200 + i as u32, b, &names[i], i == index)
+        }
+        let mut action = top + 57;
+        if self.launchers.is_empty() {
+            self.label(
+                dc,
+                action,
+                self.t(
+                    "Choose a launcher file or shortcut below.",
+                    "يمكنك اختيار ملف اللانشر أو اختصاره مباشرة.",
+                ),
+            );
+            action += 34
         }
         self.btn(
             dc,
-            88,
-            [205, 508, 296, 40],
-            self.t("Import theme", "استيراد مظهر"),
+            49,
+            [211, action, 150, 34],
+            self.t("Browse…", "اختيار من الجهاز…"),
             false,
         );
-        let action = if self.owned[id as usize] {
-            self.t("Apply theme", "تطبيق المظهر")
+        self.btn(
+            dc,
+            47,
+            [366, action, 120, 34],
+            self.t("Scan again", "إعادة البحث"),
+            false,
+        );
+        let prism = if index == 0 {
+            preference("AutomaticGames", true)
+                && self.launchers.iter().any(|p| p.0 == "Prism Launcher")
         } else {
-            self.t("View on itch.io", "عرض على itch.io")
+            self.launchers[index - 1].1.to_lowercase().contains("prism")
         };
-        self.btn(dc, 89, [511, 508, 303, 40], action, true);
+        if prism {
+            self.section(
+                dc,
+                action + 46,
+                self.t("When opening Prism", "عند فتح Prism"),
+                54,
+                &[
+                    (self.t("Choose a profile", "اختيار النسخة"), 152),
+                    (self.t("Last played profile", "آخر نسخة لعبتها"), 166),
+                ],
+                preference("LastMinecraftProfile", false) as usize,
+            );
+            return action + 132;
+        }
+        action + 34
     }
+    fn about(&mut self, dc: HDC) -> i32 {
+        let y = 77 - self.offset;
+        self.label(dc, y + 1, "GameDock  1.14.1");
+        self.label(dc, y + 18, "© 2026 bakR");
+        let state = update::status();
+        let check = if matches!(state, update::State::Checking) {
+            self.t("Checking…", "جارٍ التحقق…")
+        } else {
+            self.t("Check for new updates", "التحقق من وجود تحديثات")
+        };
+        self.btn(dc, 91, [211, y + 53, 608, 34], check, false);
+        let mut pos = y + 89;
+        match state {
+            update::State::Current => {
+                self.label(
+                    dc,
+                    pos + 2,
+                    self.t("You’re up to date.", "لديك أحدث إصدار."),
+                );
+                pos += 34
+            }
+            update::State::Available(tag) => {
+                self.label(
+                    dc,
+                    pos + 2,
+                    &format!(
+                        "{} · {tag}",
+                        self.t("New version available", "يتوفر إصدار جديد")
+                    ),
+                );
+                self.btn(
+                    dc,
+                    95,
+                    [211, pos + 34, 608, 34],
+                    self.t("Update and restart", "تحديث وإعادة تشغيل"),
+                    false,
+                );
+                pos += 72;
+                if update::notify() {
+                    self.btn(dc, 97, [211, pos, 608, 34], self.t("Later", "لاحقًا"), false);
+                    pos += 38
+                }
+            }
+            update::State::Applying(tag) => {
+                self.label(
+                    dc,
+                    pos + 2,
+                    &format!("{} {tag}…", self.t("Updating", "جارٍ التحديث")),
+                );
+                pos += 34
+            }
+            update::State::Failed => {
+                self.label(dc,pos+2,self.t("Could not verify or apply the update. Try again or open the releases page.","تعذّر التحقق من التحديث أو تثبيته. أعد المحاولة أو افتح صفحة الإصدارات."));
+                self.btn(
+                    dc,
+                    92,
+                    [211, pos + 34, 608, 34],
+                    self.t("Releases", "صفحة الإصدارات"),
+                    false,
+                );
+                pos += 72
+            }
+            _ => (),
+        }
+        self.control(
+            dc,
+            90,
+            pos,
+            self.t("Notify me about updates", "نبّهني عند توفر تحديث"),
+            "",
+            preference("CheckUpdatesAtStartup", true),
+        );
+        self.label(
+            dc,
+            pos + 56,
+            self.t(
+                "GameDock source code is available under GPLv3.",
+                "شيفرة GameDock مفتوحة المصدر بموجب GPLv3.",
+            ),
+        );
+        self.btn(dc, 93, [211, pos + 89, 70, 34], "GitHub", false);
+        self.btn(
+            dc,
+            94,
+            [285, pos + 89, if self.en { 102 } else { 113 }, 34],
+            self.t("View license", "عرض الترخيص"),
+            false,
+        );
+        pos + 123
+    }
+    fn look_values(&self) -> (u32, u32) {
+        let i = if self.scene == 1 { 0 } else { 2 };
+        if self.owned[self.scene as usize] {
+            if i == 0 {
+                (
+                    setting("ReefHabitat", 0).min(1),
+                    setting("ReefPalette", 0).min(2),
+                )
+            } else {
+                (
+                    setting("ForgeMetal", 0).min(2),
+                    setting("ForgePalette", 0).min(2),
+                )
+            }
+        } else {
+            (self.demo[i], self.demo[i + 1])
+        }
+    }
+    fn preview(&mut self, dc: HDC) {
+        let (v, p) = self.look_values();
+        let key = self.scene * 100 + v * 10 + p;
+        if self.preview.as_ref().is_none_or(|item| item.0 != key) {
+            self.preview = themes::preview(self.scene, v, p).map(|img| (key, img));
+        }
+        let (w, h) = (586, 116);
+        let bg = 0xff000000 | self.card();
+        let mut buf = vec![bg; (w * h) as usize];
+        let paint = bar::paint_for(self.light, self.tint);
+        let mut put = |x: i32, y: i32, pixel: u32| {
+            if (0..w).contains(&x) && (0..h).contains(&y) {
+                let dst = &mut buf[(y * w + x) as usize];
+                *dst = bar::over(pixel, *dst)
+            }
+        };
+        if let Some((_, img)) = &self.preview {
+            if self.scene == 1 {
+                for y in 0..h {
+                    for x in 0..w {
+                        put(x, y, img.at(x * 468 / w, y * 78 / h))
+                    }
+                }
+                let t = self.tick as f64 * 0.08;
+                for i in 0..3 {
+                    let z = (t / (13 + i * 4) as f64 + 0.16 + 0.34 * i as f64) % 2.;
+                    let flip = (i == 1) ^ (z > 1.);
+                    let u = if i == 1 {
+                        (z - 1.).abs()
+                    } else {
+                        1. - (z - 1.).abs()
+                    };
+                    let left = (u * (w - 42) as f64).round() as i32 + 2;
+                    let top = (h as f64 * [0.23, 0.68, 0.28][i] + 3. * (i as f64 + t * 1.8).sin())
+                        .round() as i32
+                        - 12;
+                    let sx = (i as i32 * 4 + (t * 6.) as i32 % 4) * 38;
+                    for y in 0..24 {
+                        for x in 0..38 {
+                            put(
+                                left + x,
+                                top + y,
+                                img.at(sx + if flip { 37 - x } else { x }, 78 + y),
+                            )
+                        }
+                    }
+                }
+            } else {
+                for i in 0..7 {
+                    for y in 0..72 {
+                        for x in 0..72 {
+                            put(
+                                (w - 7 * 72) / 2 + i * 72 + x,
+                                22 + y,
+                                img.at(if i == 3 { 44 } else { 0 } + x * 44 / 72, y * 44 / 72),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            for x in 0..w {
+                for y in 25..91 {
+                    put(x, y, paint.at(x, w - 1))
+                }
+            }
+        }
+        let pad = if self.scene == 0 { 25 } else { 0 };
+        for y in pad..h - pad {
+            for x in 0..w {
+                let dx = (13 - x.min(w - 1 - x)).max(0);
+                let dy = (13 + pad - y.min(h - 1 - y)).max(0);
+                let dist = dx * dx + dy * dy;
+                if dist > 13 * 13 {
+                    let ix = (y * w + x) as usize;
+                    let n = ((14. - (dist as f32).sqrt()).clamp(0., 1.) * 100.) as u32;
+                    buf[ix] = 0xff000000 | mix(bg, buf[ix], n)
+                }
+            }
+        }
+        bitmap(
+            dc,
+            self.dim(self.x(222, w)),
+            self.dim(90),
+            self.dim(w),
+            self.dim(h),
+            w,
+            h,
+            &buf,
+        )
+    }
+    fn gallery(&mut self, dc: HDC) {
+        self.box_at(dc, X, 77, W, 177, 16, self.card());
+        self.preview(dc);
+        let i = self.scene as usize;
+        let owned = self.owned[i];
+        let current = self.active() == self.scene;
+        let name = if i == 0 {
+            self.t("Standard dock", "الشريط العادي").to_owned()
+        } else if owned {
+            themes::TITLES[i].into()
+        } else {
+            format!("{}   ·   {}", themes::TITLES[i], themes::PRICES[i])
+        };
+        self.text(dc, [225, 214, 440, 27], &name, 17, true, self.fg(), false);
+        let state = if current {
+            self.t("Active", "مفعّل")
+        } else if owned {
+            self.t("Available", "متاح")
+        } else {
+            self.t("Preview", "معاينة")
+        };
+        self.text(dc, [742, 214, 74, 27], state, 13, true, self.accent, true);
+        for j in 0..3 {
+            self.btn(
+                dc,
+                50 + j as u32,
+                [211 + 204 * j as i32, SWITCH_Y, 200, 35],
+                if j == 0 {
+                    self.t("Standard", "العادي")
+                } else {
+                    themes::TITLES[j]
+                },
+                j == i,
+            )
+        }
+    }
+    fn active(&self) -> u32 {
+        let scene = setting("DockScene", 0).min(2);
+        if self.owned[scene as usize] { scene } else { 0 }
+    }
+    fn slide_info(&self, id: u32) -> (String, u32, u32, u32) {
+        if id == 26 {
+            return (
+                "VisibleCount".into(),
+                setting("VisibleCount", 12).clamp(1, 24),
+                1,
+                24,
+            );
+        }
+        let (name, v, max) = bar::component(self.colour, id - 81);
+        (name, v, 0, max)
+    }
+    fn slide(&mut self, dc: HDC, y: i32, id: u32, title: &str, unit: &str) {
+        let (_, n, min, max) = self.slide_info(id);
+        self.text(
+            dc,
+            [211, y, 586, 25],
+            &format!("{title} · {n}{unit}"),
+            14,
+            false,
+            self.fg(),
+            false,
+        );
+        self.spot(id, [211, y + 23, 608, 27]);
+        self.box_at(dc, 215, y + 36, 600, 3, 1, self.rail());
+        let left = 211 + 592 * (n - min) as i32 / (max - min) as i32;
+        self.box_at(dc, left, y + 29, 16, 16, 8, self.accent);
+        self.box_at(
+            dc,
+            left + 2,
+            y + 31,
+            12,
+            12,
+            6,
+            if self.hot == id || self.focus == id {
+                self.accent
+            } else {
+                0xffffff
+            },
+        )
+    }
+    fn slide_to(&self, id: u32, x: i32) {
+        let (key, v, min, max) = self.slide_info(id);
+        let dx = (self.x(x, 0) - 219).clamp(0, 592) as u32;
+        let n = min + ((max - min) * dx + 296) / 592;
+        if v != n {
+            bridge::set(&key, n);
+            post(APPLY)
+        }
+    }
+    fn look(&mut self, dc: HDC) -> i32 {
+        let mut y = 317 - self.offset;
+        let owned = self.owned[self.scene as usize];
+        if self.scene == 0 {
+            if self.active() != 0 {
+                self.btn(
+                    dc,
+                    89,
+                    [211, y, 608, 34],
+                    self.t("Apply standard dock", "تفعيل الشريط العادي"),
+                    false,
+                );
+                y += 42
+            }
+            let ix = (setting("Theme", 3).min(3) + 1) % 4;
+            self.section(
+                dc,
+                y,
+                self.t("Dock color", "لون الشريط"),
+                60,
+                &[
+                    (
+                        self.t("Windows", "حسب ويندوز"),
+                        if self.en { 83 } else { 105 },
+                    ),
+                    (self.t("Transparent", "شفاف"), 100),
+                    (self.t("Black", "أسود"), 60),
+                    (self.t("Custom", "مخصّص"), 76),
+                ],
+                ix as usize,
+            );
+            y += 94;
+            if ix == 3 {
+                let grad = preference("Gradient", true);
+                self.section(
+                    dc,
+                    y,
+                    self.t("Dock fill", "تعبئة الشريط"),
+                    79,
+                    &[
+                        (self.t("One color", "لون واحد"), 102),
+                        (self.t("Two-color gradient", "تدرّج بلونين"), 159),
+                    ],
+                    grad as usize,
+                );
+                y += 94;
+                if grad {
+                    self.section(
+                        dc,
+                        y,
+                        self.t("Edit color", "تعديل اللون"),
+                        84,
+                        &[
+                            (self.t("First color", "اللون الأول"), 108),
+                            (self.t("Second color", "اللون الثاني"), 114),
+                        ],
+                        self.colour as usize,
+                    );
+                    y += 94
+                }
+                let pal = bar::paint_for(self.light, self.tint);
+                let stripe: Vec<_> = (0..606)
+                    .map(|x| bar::over(pal.at(x, 605), 0xff000000 | self.bg()))
+                    .collect();
+                bitmap(
+                    dc,
+                    self.dim(self.x(212, 606)),
+                    self.dim(y + 4),
+                    self.dim(606),
+                    self.dim(15),
+                    606,
+                    1,
+                    &stripe,
+                );
+                y += 24;
+                for (id, title) in [
+                    (81, self.t("Hue", "درجة اللون")),
+                    (82, self.t("Saturation", "التشبّع")),
+                    (83, self.t("Brightness", "السطوع")),
+                ] {
+                    self.slide(dc, y, id, title, if id == 81 { "°" } else { "%" });
+                    y += 56
+                }
+            }
+            self.slide(
+                dc,
+                y + 1,
+                26,
+                self.t("Visible icons", "عدد الأيقونات الظاهرة"),
+                "",
+            );
+            y += 63;
+            self.btn(
+                dc,
+                88,
+                [211, y, 180, 34],
+                self.t("Import theme…", "استيراد مظهر…"),
+                false,
+            );
+            return y + 34;
+        }
+        if !owned {
+            let text = format!(
+                "{}   {}",
+                self.t("One-time purchase", "شراء لمرة واحدة"),
+                themes::PRICES[self.scene as usize]
+            );
+            self.btn(dc, 89, [211, y, 302, 34], &text, false);
+            self.btn(
+                dc,
+                88,
+                [517, y, 302, 34],
+                self.t("Import theme…", "استيراد مظهر…"),
+                false,
+            );
+        } else {
+            let text = if self.active() == self.scene {
+                self.t("Use standard dock", "إرجاع الشكل العادي")
+            } else {
+                self.t("Apply to dock", "طبّق على الشريط")
+            };
+            self.btn(dc, 89, [211, y, 608, 34], text, false);
+        }
+        y += 42;
+        let (v, p) = self.look_values();
+        if self.scene == 1 {
+            let opts = if owned {
+                [
+                    (self.t("Ocean · Saltwater", "البحر · مياه مالحة"), 152),
+                    (self.t("River · Freshwater", "النهر · مياه عذبة"), 153),
+                ]
+            } else {
+                [
+                    (self.t("Ocean", "البحر"), 77),
+                    (self.t("River", "النهر"), 70),
+                ]
+            };
+            self.section(dc, y, self.t("Habitat", "البيئة"), 64, &opts, v as usize);
+            y += 94;
+            self.section(
+                dc,
+                y,
+                self.t("Water palette", "لون الماء"),
+                70,
+                &[
+                    (
+                        if v == 0 {
+                            self.t("Lagoon", "بحيرة ساحلية")
+                        } else {
+                            self.t("Spring", "ينبوع")
+                        },
+                        108,
+                    ),
+                    (self.t("Dusk", "غسق"), 69),
+                    (self.t("Jade", "يشم"), 64),
+                ],
+                p as usize,
+            );
+            y += 94;
+            if owned {
+                self.section(
+                    dc,
+                    y,
+                    self.t("School size", "عدد الأسماك"),
+                    76,
+                    &[
+                        (self.t("Sparse", "قليل"), 82),
+                        (self.t("Medium", "متوسط"), 92),
+                        (self.t("Full", "كثيف"), 62),
+                    ],
+                    setting("ReefDensity", 2).clamp(1, 3) as usize - 1,
+                );
+                self.control(
+                    dc,
+                    74,
+                    y + 94,
+                    self.t("Aquarium motion", "حركة الحوض"),
+                    "",
+                    preference("ReefMotion", true),
+                );
+                self.control(
+                    dc,
+                    75,
+                    y + 148,
+                    self.t("Air bubbles", "فقاعات الهواء"),
+                    "",
+                    preference("ReefBubbles", true),
+                );
+                y += 194;
+            }
+        } else {
+            self.section(
+                dc,
+                y + if owned { 94 } else { 0 },
+                self.t("Slot finish", "معدن الخانات"),
+                66,
+                &[
+                    (self.t("Iron", "حديد"), 68),
+                    (self.t("Bronze", "برونز"), 81),
+                    (self.t("Obsidian", "سبج"), 94),
+                ],
+                v as usize,
+            );
+            self.section(
+                dc,
+                y + if owned { 0 } else { 94 },
+                self.t("Slot accent", "لون التحديد"),
+                70,
+                &[
+                    (self.t("Silver", "فضي"), 74),
+                    (self.t("Verdigris", "فيروز"), 97),
+                    (self.t("Amethyst", "جمشت"), 100),
+                ],
+                p as usize,
+            );
+            y += 188
+        }
+        y - 8
+    }
+
     fn act(&mut self, h: HWND, id: u32) {
         use bridge::{PREFS, set};
         let flip = |name: &str, default: bool| set(name, (!preference(name, default)) as u32);
         self.info.clear();
+        let menu = std::mem::take(&mut self.menu);
+        if menu != 0 {
+            if id < 1000 {
+                return;
+            }
+            let ix = (id - 1000) as usize;
+            match menu {
+                24 => {
+                    if ix < 2 {
+                        bridge::string("Display", if ix == 0 { "primary" } else { "all" })
+                    } else if let Some(s) = self.screen.get(ix - 2) {
+                        bridge::string("Display", &s.name)
+                    }
+                }
+                22 => set("TrayAccess", (ix == 1) as u32),
+                25 => {
+                    self.en = ix == 1;
+                    set("English", ix as u32);
+                    unsafe {
+                        SetWindowTextW(
+                            h,
+                            wide(self.t("GameDock settings", "إعدادات GameDock")).as_ptr(),
+                        );
+                    }
+                }
+                48 => {
+                    if ix == 0 {
+                        bridge::put(PREFS, "MinecraftLauncher", &[])
+                    } else if let Some((n, p)) = self.launchers.get(ix - 1) {
+                        bridge::put(PREFS, "MinecraftLauncher", &[n.clone(), p.clone()])
+                    }
+                    post(RELOAD);
+                    return;
+                }
+                _ => return,
+            }
+            self.focus = menu;
+            post(APPLY);
+            return;
+        }
         match id {
             1..=5 => {
                 self.page = id - 1;
+                self.mc = false;
+                self.offset = 0;
+                self.preview = None;
                 self.focus = 0;
                 self.hot = 0;
                 return;
@@ -936,43 +1885,68 @@ impl Ui {
             10..=13 => set("DockEdge", id - 10),
             20 => {
                 if bridge::startup(reg_string(bridge::RUN, "GameDock").is_none()).is_err() {
-                    self.info = "Unable to change startup preference".into()
+                    alert(
+                        h,
+                        self.t(
+                            "Unable to change startup preference.",
+                            "تعذّر تغيير إعداد بدء التشغيل.",
+                        ),
+                    )
                 }
                 return;
             }
-            21 => flip("AlwaysOnTop", false),
-            22 => flip("TrayAccess", false),
+            21 => {
+                flip("AlwaysOnTop", false);
+                unsafe {
+                    SetWindowPos(
+                        h,
+                        if preference("AlwaysOnTop", false) {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        },
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            22 | 24 | 25 | 48 => {
+                if id == 24 {
+                    self.screen = Self::display_list()
+                }
+                self.menu = id;
+                self.focus = 1000 + self.options(id).1 as u32;
+                return;
+            }
             23 => flip("ShowInSwitcher", false),
-            24 => {
-                self.screen = screens();
-                let mut values = vec!["primary".into(), "all".into()];
-                values.extend(self.screen.iter().map(|s| s.name.clone()));
-                let old = reg_string(PREFS, "Display").unwrap_or_else(|| "primary".into());
-                let next = (values.iter().position(|s| *s == old).unwrap_or(0) + 1) % values.len();
-                bridge::string("Display", &values[next]);
+            28 => {
+                self.more = !self.more;
+                return;
             }
-            25 => {
-                flip("English", false);
-                self.en = !self.en;
-            }
-            26 => set(
-                "VisibleCount",
-                setting("VisibleCount", 12).saturating_sub(1).max(1),
-            ),
-            27 => set(
-                "VisibleCount",
-                (setting("VisibleCount", 12).min(24) + 1).min(24),
-            ),
-            30 => {
-                flip("AutomaticGames", true);
+            30 | 31 => {
+                if id == 31 && bridge::folder().is_none() {
+                    self.act(h, 32);
+                    return;
+                }
+                set("AutomaticGames", (id == 30) as u32);
                 post(RELOAD);
+                return;
             }
-            31 => {
-                if let Some(p) = choose(h, false) {
-                    if bridge::pin(&p).is_err() {
-                        alert(h, "Could not create shortcut.")
-                    }
-                    post(RELOAD)
+            35 => {
+                flip("AutoDownloadIcons", true);
+                post(RELOAD);
+                return;
+            }
+            36 => {
+                pick_items(h);
+                return;
+            }
+            37 => {
+                if let Some(p) = bridge::folder() {
+                    url(&bridge::path(&p))
                 }
                 return;
             }
@@ -1006,7 +1980,7 @@ impl Ui {
             42..=43 => set("FpsCorner", id - 42),
             44 => {
                 set("FpsEnabled", 1);
-                if let Ok(path) = env::current_exe() {
+                if let std::result::Result::Ok(path) = env::current_exe() {
                     unsafe {
                         ShellExecuteW(
                             h,
@@ -1019,46 +1993,94 @@ impl Ui {
                     }
                 }
             }
+            200..=299 if self.mc => {
+                self.menu = 48;
+                self.act(h, 1000 + id - 200);
+                return;
+            }
             45 => {
-                if let Some(p) = choose(h, false)
-                    && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                {
+                self.mc = true;
+                self.offset = 0;
+                self.scan();
+                return;
+            }
+            46 => {
+                self.mc = false;
+                self.offset = 0;
+                return;
+            }
+            47 => {
+                self.scan();
+                return;
+            }
+            49 => {
+                if let Some(p) = choose(h, false) {
+                    if !matches!(bridge::ext(&p).as_str(), "exe" | "lnk" | "jar") {
+                        alert(
+                            h,
+                            self.t(
+                                "Choose an EXE, LNK or JAR file.",
+                                "اختر ملف EXE أو LNK أو JAR.",
+                            ),
+                        );
+                        return;
+                    }
                     bridge::put(
                         PREFS,
                         "MinecraftLauncher",
-                        &["Minecraft".into(), bridge::path(&p)],
+                        &[
+                            p.file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                            bridge::path(&p),
+                        ],
                     );
+                    self.scan();
                     post(RELOAD)
                 }
                 return;
             }
-            46 => {
-                bridge::put(PREFS, "MinecraftLauncher", &[]);
+            54 | 55 => {
+                set("LastMinecraftProfile", id - 54);
                 post(RELOAD);
                 return;
             }
-            47 => {
-                flip("LastMinecraftProfile", false);
-                post(RELOAD)
-            }
             50..=52 => {
                 self.scene = id - 50;
+                self.offset = 0;
+                self.tick = 0;
+                self.preview = None;
                 return;
             }
-            60..=63 => set("Theme", id - 60),
-            64..=65 => set("ReefHabitat", id - 64),
-            66..=68 => set("ForgeMetal", id - 66),
-            70..=72 => set(
-                if self.scene == 1 {
-                    "ReefPalette"
+            60..=63 => set("Theme", (id - 60 + 3) % 4),
+            64..=68 | 70..=72 => {
+                let (i, n) = match id {
+                    64 | 65 => (0, id - 64),
+                    66..=68 => (2, id - 66),
+                    _ => (if self.scene == 1 { 1 } else { 3 }, id - 70),
+                };
+                if self.owned[self.scene as usize] {
+                    set(
+                        ["ReefHabitat", "ReefPalette", "ForgeMetal", "ForgePalette"][i],
+                        n,
+                    )
                 } else {
-                    "ForgePalette"
-                },
-                id - 70,
-            ),
+                    self.demo[i] = n;
+                    return;
+                }
+            }
             74 => flip("ReefMotion", true),
             75 => flip("ReefBubbles", true),
-            76 => set("ReefDensity", setting("ReefDensity", 2) % 3 + 1),
+            76..=78 => set("ReefDensity", id - 75),
+            79 | 80 => {
+                self.colour = 0;
+                set("Gradient", id - 79)
+            }
+            84 | 85 => {
+                self.colour = id - 84;
+                return;
+            }
             88 => {
                 if let Some(p) = choose(h, true) {
                     if let Some(scene) = themes::import(&p) {
@@ -1079,15 +2101,35 @@ impl Ui {
             }
             89 => {
                 if self.owned[self.scene as usize] {
-                    set("DockScene", self.scene)
+                    set(
+                        "DockScene",
+                        if self.active() == self.scene {
+                            0
+                        } else {
+                            self.scene
+                        },
+                    )
                 } else {
                     url(themes::URL[self.scene as usize]);
                     return;
                 }
             }
-            90 => flip("CheckUpdatesAtStartup", true),
+            90 => {
+                flip("CheckUpdatesAtStartup", true);
+                post(NEW_VERSION);
+                update::auto();
+                return;
+            }
+            95 => {
+                update::install();
+                return;
+            }
+            97 => {
+                update::later();
+                return;
+            }
             91 => {
-                self.info = self.t("Checking GitHub…", "جاري التحقق…").into();
+                self.info.clear();
                 update::manual();
                 return;
             }
@@ -1097,6 +2139,10 @@ impl Ui {
             }
             93 => {
                 url("https://github.com/bakR012/GameDock");
+                return;
+            }
+            94 => {
+                url("https://github.com/bakR012/GameDock/blob/main/LICENSE");
                 return;
             }
             98 => {
@@ -1113,8 +2159,61 @@ impl Ui {
         }
         post(APPLY)
     }
+    fn scan(&mut self) {
+        self.launchers = bridge::launchers();
+        let prefs = bridge::list(bridge::PREFS, "MinecraftLauncher");
+        if let [label, p] = prefs.as_slice()
+            && !self.launchers.iter().any(|e| e.1 == *p)
+        {
+            self.launchers.insert(0, (label.clone(), p.clone()));
+        }
+    }
 }
-pub static INVENTORY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn pick_items(h: HWND) {
+    unsafe {
+        let mut buf = vec![0u16; 65535];
+        let filter = wide("All files\0*.*\0");
+        let mut o = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: h,
+            lpstrFilter: filter.as_ptr(),
+            lpstrFile: buf.as_mut_ptr(),
+            nMaxFile: buf.len() as u32,
+            Flags: OFN_EXPLORER
+                | OFN_ALLOWMULTISELECT
+                | OFN_NODEREFERENCELINKS
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_NOCHANGEDIR
+                | OFN_DONTADDTORECENT,
+            ..Default::default()
+        };
+        if GetOpenFileNameW(&mut o) == 0 {
+            return;
+        }
+        let mut items = buf
+            .split(|x| *x == 0)
+            .take_while(|v| !v.is_empty())
+            .map(|v| PathBuf::from(String::from_utf16_lossy(v)));
+        let Some(first) = items.next() else { return };
+        let mut paths: Vec<_> = items.map(|n| first.join(n)).collect();
+        if paths.is_empty() {
+            paths.push(first)
+        }
+        if paths.iter().filter(|p| bridge::pin(p).is_err()).count() != 0 {
+            alert(
+                h,
+                if preference("English", false) {
+                    "Could not create one or more shortcuts."
+                } else {
+                    "تعذر إنشاء بعض الاختصارات."
+                },
+            )
+        }
+        post(RELOAD)
+    }
+}
+
 pub fn changed() {
     let h = WINDOW.load(Ordering::Acquire);
     if !h.is_null() {
@@ -1123,6 +2222,7 @@ pub fn changed() {
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn bitmap(dc: HDC, x: i32, y: i32, w: i32, h: i32, sw: i32, sh: i32, p: &[u32]) {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -1163,7 +2263,12 @@ fn invalidate(h: HWND) {
 fn sync_timer(h: HWND, u: &Ui) {
     unsafe {
         KillTimer(h, 7);
-        if u.page == 3 && u.scene == 1 && preference("ReefMotion", true) && IsIconic(h) == 0 {
+        if u.page == 3
+            && u.scene == 1
+            && preference("ReefMotion", true)
+            && bar::animations()
+            && IsIconic(h) == 0
+        {
             SetTimer(h, 7, 80, None);
         }
     }
@@ -1191,8 +2296,29 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let old = SelectObject(dc, bmp);
                     UI.with_borrow_mut(|u| {
                         if let Some(u) = u {
-                            u.draw(dc);
-                            BitBlt(out, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
+                            let rect = ps.rcPaint;
+                            if u.page == 3
+                                && u.scene == 1
+                                && rect.left >= u.dim(u.x(222, 586))
+                                && rect.right <= u.dim(u.x(222, 586)) + u.dim(586)
+                                && rect.top >= u.dim(90)
+                                && rect.bottom <= u.dim(90) + u.dim(116)
+                            {
+                                u.preview(dc)
+                            } else {
+                                u.draw(dc)
+                            }
+                            BitBlt(
+                                out,
+                                rect.left,
+                                rect.top,
+                                rect.right - rect.left,
+                                rect.bottom - rect.top,
+                                dc,
+                                rect.left,
+                                rect.top,
+                                SRCCOPY,
+                            );
                         }
                     });
                     SelectObject(dc, old);
@@ -1202,8 +2328,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 EndPaint(h, &ps);
                 return 0;
             }
-            WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_KEYDOWN | WM_TIMER
-            | WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SIZE | SELECT => {}
+            WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDOWN
+            | WM_KEYDOWN | WM_TIMER | WM_THEMECHANGED | WM_SETTINGCHANGE | WM_DISPLAYCHANGE
+            | WM_SIZE | SELECT => {}
             x if x == WM_APP + 70 => {}
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -1215,11 +2342,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         let hit = ui
             .spots
             .iter()
-            .find(|b| b.contains(x, y))
+            .rev()
+            .find(|b| (ui.menu == 0 || b.id >= 1000) && b.contains(x, y))
             .map_or(0, |b| b.id);
         let mut redraw = true;
         match m {
-            WM_LBUTTONDOWN if y < 66 && hit == 0 => {
+            WM_LBUTTONDOWN if y < 76 && hit == 0 && ui.menu == 0 => {
                 UI.with_borrow_mut(|s| *s = Some(ui));
                 ReleaseCapture();
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -1227,34 +2355,104 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_LBUTTONDOWN => {
                 ui.focus = 0;
+                ui.down = hit;
+                if ui.menu != 0 && hit == 0 {
+                    ui.menu = 0
+                }
+                ui.drag_y = y;
+                ui.drag_offset = ui.offset;
+                if matches!(hit, 26 | 81..=83) {
+                    ui.slide_to(hit, x)
+                }
                 SetCapture(h);
             }
+            WM_CAPTURECHANGED => ui.down = 0,
             WM_LBUTTONUP => {
+                let old = std::mem::take(&mut ui.down);
                 ReleaseCapture();
-                ui.act(h, hit);
+                if hit == old && hit != 0 {
+                    ui.act(h, hit)
+                }
                 sync_timer(h, &ui);
+            }
+            WM_MOUSEWHEEL => {
+                ui.menu = 0;
+                let d = (w >> 16) as i16 as i32;
+                ui.offset = (ui.offset - d * 60 / 120).clamp(0, ui.limit);
             }
             WM_MOUSEMOVE => {
                 redraw = ui.hot != hit;
                 ui.hot = hit;
+                if matches!(ui.down, 26 | 81..=83) {
+                    ui.slide_to(ui.down, x);
+                    redraw = true
+                }
+                if ui.down == 96 {
+                    let range = BOTTOM - ui.start;
+                    let d = range - (range * range / (range + ui.limit)).max(26);
+                    ui.offset =
+                        (ui.drag_offset + (y - ui.drag_y) * ui.limit / d.max(1)).clamp(0, ui.limit);
+                    redraw = true
+                }
                 if hit != 0 {
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 }
             }
-            WM_TIMER => ui.tick = (ui.tick + 1) % 6300,
+            WM_TIMER => {
+                if ui.page == 3 && ui.scene == 1 {
+                    ui.tick = (ui.tick + 1) % 2_000_000;
+                    let left = ui.dim(ui.x(222, 586));
+                    let top = ui.dim(90);
+                    let r = RECT {
+                        left,
+                        top,
+                        right: left + ui.dim(586),
+                        bottom: top + ui.dim(116),
+                    };
+                    InvalidateRect(h, &r, 0);
+                    redraw = false;
+                }
+            }
             WM_KEYDOWN => match w as u16 {
+                VK_ESCAPE if ui.menu != 0 => ui.menu = 0,
+                VK_ESCAPE if ui.mc => {
+                    ui.mc = false;
+                    ui.offset = 0
+                }
+                VK_PRIOR | VK_NEXT => {
+                    ui.offset = (ui.offset + if w as u16 == VK_NEXT { 180 } else { -180 })
+                        .clamp(0, ui.limit)
+                }
+                VK_LEFT | VK_RIGHT if matches!(ui.focus, 26 | 81..=83) => {
+                    let (key, n, min, max) = ui.slide_info(ui.focus);
+                    bridge::set(
+                        &key,
+                        if (w as u16 == VK_RIGHT) == ui.en {
+                            (n + 1).min(max)
+                        } else {
+                            n.saturating_sub(1).max(min)
+                        },
+                    );
+                    post(APPLY)
+                }
                 VK_ESCAPE => {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 }
                 VK_TAB | VK_DOWN | VK_UP if !ui.spots.is_empty() => {
-                    let n = ui.spots.len();
-                    let back = w as u16 == VK_UP || GetKeyState(VK_SHIFT as i32) < 0;
-                    let idx = ui
+                    let spots = ui
                         .spots
                         .iter()
-                        .position(|s| s.id == ui.focus)
-                        .map_or(0, |i| if back { (i + n - 1) % n } else { (i + 1) % n });
-                    ui.focus = ui.spots[idx].id;
+                        .filter(|s| ui.menu == 0 || s.id >= 1000)
+                        .collect::<Vec<_>>();
+                    let n = spots.len();
+                    if n > 0 {
+                        let back = w as u16 == VK_UP || GetKeyState(VK_SHIFT as i32) < 0;
+                        let idx = spots
+                            .iter()
+                            .position(|s| s.id == ui.focus)
+                            .map_or(0, |i| if back { (i + n - 1) % n } else { (i + 1) % n });
+                        ui.focus = spots[idx].id;
+                    }
                 }
                 VK_RETURN | VK_SPACE => {
                     ui.act(h, ui.focus);
@@ -1263,10 +2461,38 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => (),
             },
             SELECT => {
-                ui.page = (w as u32).min(4);
+                ui.mc = w == 5;
+                if ui.mc {
+                    ui.scan()
+                }
+                ui.offset = 0;
+                ui.menu = 0;
+                ui.page = if ui.mc { 2 } else { (w as u32).min(4) };
                 sync_timer(h, &ui);
             }
-            WM_SETTINGCHANGE | WM_THEMECHANGED => ui.colours(),
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                ui.colours();
+                sync_timer(h, &ui);
+            }
+            WM_DISPLAYCHANGE => {
+                ui.screen = Ui::display_list();
+                ui.menu = 0;
+                let mut r = RECT::default();
+                GetWindowRect(h, &mut r);
+                if MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null() {
+                    let mut work = RECT::default();
+                    SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+                    SetWindowPos(
+                        h,
+                        null_mut(),
+                        (work.left + work.right - ui.dim(WIDTH)) / 2,
+                        (work.top + work.bottom - ui.dim(HEIGHT)) / 2,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
             WM_SIZE => sync_timer(h, &ui),
             _ => {
                 ui.info.clear();
@@ -1287,7 +2513,9 @@ pub fn open(page: u32) {
         let h = WINDOW.load(Ordering::Acquire);
         if !h.is_null() {
             unsafe {
-                PostMessageW(h, SELECT, page as usize, 0);
+                if page != 0 {
+                    PostMessageW(h, SELECT, page as usize, 0);
+                }
                 ShowWindow(h, SW_RESTORE);
                 SetForegroundWindow(h);
             }
@@ -1295,6 +2523,7 @@ pub fn open(page: u32) {
         return;
     }
     thread::spawn(move || unsafe {
+        let _graphics = GraphicsToken::new();
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let module = GetModuleHandleW(null());
         let class = wide("GameDock.Settings.141");
@@ -1308,9 +2537,23 @@ pub fn open(page: u32) {
         };
         RegisterClassW(&wc);
         let mut ui = Ui::new(page);
+        let title = wide(ui.t("GameDock settings", "إعدادات GameDock"));
         let mut r = RECT::default();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0);
-        ui.scale = (GetDpiForSystem() as i32)
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor);
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let m = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(m, &mut monitor) != 0 {
+            r = monitor.rcWork
+        } else {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0);
+        }
+        let (mut dx, mut dy) = (GetDpiForSystem(), GetDpiForSystem());
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        ui.scale = (dx as i32)
             .min((r.bottom - r.top - 18) * 96 / HEIGHT)
             .min((r.right - r.left - 18) * 96 / WIDTH)
             .max(48);
@@ -1318,9 +2561,14 @@ pub fn open(page: u32) {
         let dark = (!ui.light) as i32;
         UI.with_borrow_mut(|s| *s = Some(ui));
         let h = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW
+                | if preference("AlwaysOnTop", false) {
+                    WS_EX_TOPMOST
+                } else {
+                    0
+                },
             class.as_ptr(),
-            wide("GameDock").as_ptr(),
+            title.as_ptr(),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             (r.left + r.right - width) / 2,
             (r.top + r.bottom - height) / 2,
@@ -1333,6 +2581,11 @@ pub fn open(page: u32) {
         );
         if !h.is_null() {
             WINDOW.store(h, Ordering::Release);
+            let radius = (40 * width / WIDTH).max(10);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+            if SetWindowRgn(h, region, 1) == 0 {
+                DeleteObject(region);
+            }
             let corner = 2i32;
             windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
                 h,
@@ -1347,6 +2600,11 @@ pub fn open(page: u32) {
                 4,
             );
             ShowWindow(h, SW_NORMAL);
+            UI.with_borrow(|s| {
+                if let Some(u) = s {
+                    sync_timer(h, u)
+                }
+            });
             SetForegroundWindow(h);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1363,6 +2621,7 @@ pub fn open(page: u32) {
     });
 }
 pub fn check() {
+    let _graphics = GraphicsToken::new();
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
         let mut ptr = null_mut();
@@ -1381,12 +2640,23 @@ pub fn check() {
         assert!(!bmp.is_null());
         let prev = SelectObject(dc, bmp);
         let mut ui = Ui::new(0);
+        if env::current_exe().ok().and_then(|s| {
+            s.file_name()
+                .map(|n| n.eq_ignore_ascii_case("GameDock.exe"))
+        }) == Some(true)
+        {
+            assert!(
+                !LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1)).is_null(),
+                "Missing application icon"
+            );
+        }
         for en in [true, false] {
             ui.en = en;
             for i in 0..7 {
                 ui.page = [0, 1, 2, 3, 3, 3, 4][i];
                 ui.scene = i.saturating_sub(3).min(2) as u32;
                 ui.light = false;
+                ui.recolor();
                 ui.draw(dc);
                 GdiFlush();
                 if ui.page == 3 {
@@ -1401,7 +2671,7 @@ pub fn check() {
                 let mut buf =
                     std::slice::from_raw_parts(ptr.cast::<u8>(), (WIDTH * HEIGHT * 4) as usize)
                         .to_vec();
-                for p in buf.chunks_exact_mut(4) {
+                for p in buf.as_chunks_mut::<4>().0 {
                     p.swap(0, 2);
                     p[3] = 255;
                 }

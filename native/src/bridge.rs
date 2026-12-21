@@ -57,7 +57,7 @@ pub fn special(id: u32) -> PathBuf {
 pub fn root() -> PathBuf {
     special(CSIDL_LOCAL_APPDATA).join("GameDock")
 }
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     let f = fs::read_to_string(root().join("folder.txt")).ok()?;
     let p = PathBuf::from(f.trim_start_matches('\u{feff}').trim());
     (p.is_absolute() && p.is_dir()).then_some(p)
@@ -84,20 +84,298 @@ pub fn shortcut(target: &Path, dest: &Path) -> windows::core::Result<()> {
             .Save(PCWSTR(wide(&path(dest)).as_ptr()), true)
     }
 }
-fn resolve(f: &Path) -> Option<PathBuf> {
-    unsafe {
-        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        l.cast::<IPersistFile>()
-            .ok()?
-            .Load(PCWSTR(wide(&path(f)).as_ptr()), STGM_READ)
-            .ok()?;
-        let mut name = [0u16; 4096];
-        l.GetPath(&mut name, null_mut(), 0).ok()?;
-        let p = PathBuf::from(String::from_utf16_lossy(
-            &name[..name.iter().position(|x| *x == 0)?],
-        ));
-        (p.is_absolute() && p.exists()).then_some(p)
+
+use crate::artwork::key;
+pub fn local_path(p: &Path) -> bool {
+    p.is_absolute()&&p.components().next().is_some_and(|c|matches!(c,std::path::Component::Prefix(a) if matches!(a.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_))))
+}
+fn child(dir: &Path, sub: &str) -> Option<PathBuf> {
+    let sub = Path::new(sub);
+    if sub.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return None;
     }
+    let p = dir.join(sub);
+    (local_path(&p) && p.is_file()).then_some(p)
+}
+pub fn utility(p: &Path) -> bool {
+    let val = key(&title(p));
+    matches!(
+        val.as_str(),
+        "steam"
+            | "riotclientservices"
+            | "epicgameslauncher"
+            | "prismlauncher"
+            | "multimc"
+            | "minecraftlauncher"
+            | "galaxyclient"
+            | "battlenet"
+            | "ubisoftconnect"
+            | "upc"
+            | "eadesktop"
+            | "explorer"
+            | "ankerlauncher"
+            | "ankergameslauncher"
+            | "install"
+            | "installer"
+            | "updater"
+            | "dxsetup"
+            | "setup"
+            | "gamelaunchhelper"
+            | "gamedock"
+    ) || [
+        "unins",
+        "easyanticheat",
+        "unitycrash",
+        "crashreport",
+        "crashhandler",
+        "vcredist",
+    ]
+    .iter()
+    .any(|s| val.starts_with(s))
+}
+fn engine(p: &Path) -> bool {
+    if utility(p) || ext(p) != "exe" || !p.is_file() {
+        return false;
+    }
+    let Some(dir) = p.parent() else { return false };
+    let name = title(p);
+    dir.join("UnityPlayer.dll").is_file() && dir.join(format!("{name}_Data")).is_dir()
+        || p.with_extension("pck").is_file()
+        || (name.to_lowercase().ends_with("-shipping")
+            && path(p).to_lowercase().contains(r"\binaries\win"))
+        || dir.join("Engine").is_dir()
+            && files(dir).take(128).any(|d| {
+                d.join(r"Binaries\Win64").is_dir()
+                    && files(&d.join(r"Binaries\Win64"))
+                        .any(|f| path(&f).to_lowercase().ends_with("shipping.exe"))
+            })
+}
+fn trim16(buf: &[u16]) -> String {
+    String::from_utf16_lossy(&buf[..buf.iter().position(|x| *x == 0).unwrap_or(buf.len())])
+}
+#[derive(Default)]
+struct Link {
+    target: String,
+    args: String,
+    icon: String,
+    steam: String,
+}
+fn link_data(p: &Path) -> Link {
+    let mut item = Link::default();
+    if ext(p) == "url" {
+        if let Ok(b) = fs::read(p) {
+            let raw = if b.starts_with(&[0xff, 0xfe]) {
+                trim16(
+                    &b[2..]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                String::from_utf8_lossy(&b).into_owned()
+            };
+            for ln in raw.lines().take(80) {
+                if let Some((k, v)) = ln.split_once('=') {
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "url" => item.target = v.trim().into(),
+                        "iconfile" => item.icon = v.trim().into(),
+                        _ => (),
+                    }
+                }
+            }
+            let target = item.target.to_ascii_lowercase();
+            if let Some(n) = target
+                .strip_prefix("steam://rungameid/")
+                .or_else(|| target.strip_prefix("steam://run/"))
+                && let Ok(id) = n.trim_end_matches('/').parse::<u32>()
+            {
+                item.steam = id.to_string();
+            }
+        }
+    } else if ext(p) == "lnk" {
+        unsafe {
+            if let Ok(l) =
+                CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                && let Ok(file) = l.cast::<IPersistFile>()
+                && file
+                    .Load(PCWSTR(wide(&path(p)).as_ptr()), STGM_READ)
+                    .is_ok()
+            {
+                let mut buf = [0u16; 4096];
+                let mut ix = 0;
+                if l.GetPath(&mut buf, null_mut(), 0).is_ok() {
+                    item.target = trim16(&buf)
+                }
+                buf[0] = 0;
+                if l.GetArguments(&mut buf).is_ok() {
+                    item.args = trim16(&buf)
+                }
+                buf[0] = 0;
+                if l.GetIconLocation(&mut buf, &mut ix).is_ok() {
+                    item.icon = trim16(&buf)
+                }
+            }
+        }
+    } else {
+        item.target = path(p)
+    }
+    item
+}
+fn link_icon(dir: &Path, s: &str) -> Option<PathBuf> {
+    let mut buf = [0u16; 4096];
+    let n = unsafe {
+        windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW(
+            wide(s.trim().trim_matches('"')).as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    };
+    if n <= 1 || n > buf.len() as u32 {
+        return None;
+    }
+    let f = dir.join(trim16(&buf));
+    (local_path(&f)
+        && matches!(ext(&f).as_str(), "png" | "ico" | "exe")
+        && !utility(&f)
+        && f.is_file())
+    .then_some(f)
+}
+impl Entry {
+    pub fn steam(&self) -> Option<&str> {
+        if self.app_id.is_empty() {
+            self.id.strip_prefix("steam-")
+        } else {
+            Some(&self.app_id)
+        }
+    }
+    pub fn minecraft(&self) -> bool {
+        self.id == "minecraft:choice"
+            || self.id == "prism-minecraft"
+            || key(&self.name) == "minecraft"
+    }
+    pub fn can_search(&self) -> bool {
+        !self.minecraft()
+            && (self.steam().is_some()
+                || matches!(
+                    self.id.split('-').next(),
+                    Some("epic" | "riot" | "gog" | "xbox" | "uplay" | "anker")
+                )
+                || Path::new(&self.proof).is_file()
+                    && ext(Path::new(&self.proof)) == "exe"
+                    && !utility(Path::new(&self.proof)))
+    }
+}
+fn value(f: &Path, k: &str) -> Option<String> {
+    fs::read_to_string(f).ok()?.lines().find_map(|s| {
+        s.trim()
+            .split_once('=')
+            .filter(|(a, _)| a.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.trim().to_string())
+    })
+}
+pub fn launchers() -> Vec<(String, String)> {
+    let mut out = vec![];
+    let bases = [
+        special(CSIDL_LOCAL_APPDATA).join("Programs"),
+        special(CSIDL_PROGRAM_FILES),
+        special(CSIDL_PROGRAM_FILESX86),
+        special(CSIDL_APPDATA),
+    ];
+    for (name, sub) in [
+        (
+            "Minecraft Launcher",
+            r"Minecraft Launcher\MinecraftLauncher.exe",
+        ),
+        ("Prism Launcher", r"PrismLauncher\prismlauncher.exe"),
+        ("MultiMC", r"MultiMC\MultiMC.exe"),
+        ("Lunar Client", r"lunarclient\Lunar Client.exe"),
+        ("Modrinth App", r"Modrinth App\Modrinth App.exe"),
+        ("TLauncher", r".minecraft\TLauncher.exe"),
+        ("SKlauncher", r"SKlauncher\SKlauncher.exe"),
+        ("CurseForge", r"CurseForge Windows\CurseForge.exe"),
+    ] {
+        for base in &bases {
+            let p = base.join(sub);
+            if local_path(&p) && p.is_file() {
+                out.push((name.to_string(), path(&p)));
+                break;
+            }
+        }
+    }
+    for dir in [
+        special(CSIDL_PROGRAMS),
+        special(CSIDL_COMMON_PROGRAMS),
+        special(CSIDL_DESKTOPDIRECTORY),
+    ] {
+        for p in files(&dir).take(1024).filter(|p| ext(p) == "lnk") {
+            let name = title(&p);
+            if matches!(
+                key(&name).as_str(),
+                "minecraftlauncher"
+                    | "prismlauncher"
+                    | "lunarclient"
+                    | "badlionclient"
+                    | "tlauncher"
+                    | "modrinthapp"
+                    | "atlauncher"
+                    | "multimc"
+                    | "gdlauncher"
+                    | "sklauncher"
+                    | "curseforge"
+                    | "techniclauncher"
+                    | "featherlauncher"
+            ) && !out.iter().any(|(n, _)| key(n) == key(&name))
+            {
+                out.push((name, path(&p)))
+            }
+        }
+    }
+    out
+}
+fn prism_args(exe: &Path) -> String {
+    let local = exe.parent().unwrap_or(Path::new(""));
+    let home = if local.join("prismlauncher.cfg").exists() {
+        local.to_owned()
+    } else {
+        special(CSIDL_APPDATA).join("PrismLauncher")
+    };
+    let d = home.join(
+        value(&home.join("prismlauncher.cfg"), "InstanceDir").unwrap_or_else(|| "instances".into()),
+    );
+    let mut args = format!("--dir \"{}\"", home.display());
+    if preference("LastMinecraftProfile", false)
+        && local_path(&d)
+        && let Some((_, name)) = files(&d)
+            .filter_map(|p| {
+                let f = p.join("instance.cfg");
+                let pack = json(&p.join("mmc-pack.json"))?;
+                if !f.is_file()
+                    || !pack["components"]
+                        .as_array()?
+                        .iter()
+                        .any(|v| v["uid"] == "net.minecraft")
+                {
+                    return None;
+                }
+                Some((
+                    value(&f, "lastLaunchTime")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0),
+                    p.file_name()?.to_str()?.to_owned(),
+                ))
+            })
+            .max_by_key(|v| v.0)
+    {
+        args.push_str(&format!(" --launch \"{name}\""));
+    }
+    args
 }
 pub fn pin(p: &Path) -> io::Result<()> {
     if !p.is_absolute() || !p.exists() {
@@ -106,7 +384,12 @@ pub fn pin(p: &Path) -> io::Result<()> {
     let dest = if preference("AutomaticGames", true) {
         root().join("Pinned")
     } else {
-        folder().ok_or(io::ErrorKind::NotFound)?
+        let dir = folder().ok_or(io::ErrorKind::NotFound)?;
+        if dir == special(CSIDL_DESKTOPDIRECTORY) {
+            root().join("DesktopDock")
+        } else {
+            dir
+        }
     };
     fs::create_dir_all(&dest)?;
     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
@@ -116,9 +399,20 @@ pub fn pin(p: &Path) -> io::Result<()> {
         } else {
             format!(" ({i})")
         };
-        let f = dest.join(format!("{stem}{suffix}.lnk"));
+        let extension = ext(p);
+        let copy = matches!(extension.as_str(), "lnk" | "url");
+        let f = dest.join(format!(
+            "{stem}{suffix}.{}",
+            if copy { extension.as_str() } else { "lnk" }
+        ));
         if f.exists() {
             continue;
+        }
+        if copy {
+            let mut src = fs::File::open(p)?;
+            let mut out = OpenOptions::new().write(true).create_new(true).open(f)?;
+            io::copy(&mut src, &mut out)?;
+            return Ok(());
         }
         return shortcut(p, &f).map_err(io::Error::other);
     }
@@ -131,7 +425,11 @@ pub struct Entry {
     pub target: String,
     pub args: String,
     pub proof: String,
+    pub conflict: Option<String>,
     pub image: Vec<u8>,
+    pub app_id: String,
+    pub aliases: Vec<String>,
+    pub icons: Vec<PathBuf>,
 }
 #[derive(Default)]
 pub struct Library {
@@ -140,7 +438,7 @@ pub struct Library {
     pub watch: Vec<String>,
     pub update: bool,
 }
-fn icon_bytes(source: &str) -> Vec<u8> {
+pub fn icon_bytes(source: &str) -> Vec<u8> {
     let Some(i) = icon(source) else {
         return Vec::new();
     };
@@ -168,8 +466,8 @@ fn icon_bytes(source: &str) -> Vec<u8> {
             if DrawIconEx(dc, 0, 0, i.0, 32, 32, 0, null_mut(), DI_NORMAL) != 0 {
                 GdiFlush();
                 result = std::slice::from_raw_parts(bits.cast::<u8>(), 4096).to_vec();
-                if result.chunks_exact(4).all(|p| p[3] == 0) {
-                    for p in result.chunks_exact_mut(4) {
+                if result.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                    for p in result.as_chunks_mut::<4>().0 {
                         if p[..3] != [0; 3] {
                             p[3] = 255;
                         }
@@ -197,7 +495,7 @@ fn files(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .flatten()
         .map(|e| e.path())
 }
-fn ext(p: &Path) -> String {
+pub fn ext(p: &Path) -> String {
     p.extension()
         .unwrap_or_default()
         .to_string_lossy()
@@ -232,52 +530,296 @@ impl Library {
         self.games.push(e)
     }
     fn shortcuts(&mut self, d: &Path, prefix: &str, selective: bool) {
-        if !d.is_absolute() {
+        if !local_path(d) {
             return;
         }
         self.watch(d);
+        let pin = prefix == "pin:";
+        let manual = prefix.is_empty();
         for p in files(d).take(4096) {
             let ty = ext(&p);
-            if !matches!(ty.as_str(), "lnk" | "exe" | "url") || !p.is_file() {
+            let file_name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            if !manual && !matches!(ty.as_str(), "lnk" | "url" | "exe") {
                 continue;
             }
-            let proof = if ty == "lnk" {
-                resolve(&p).unwrap_or_default()
-            } else {
-                p.clone()
-            };
-            let lower = path(&proof).to_lowercase();
-            let name = title(&p);
-            if name.to_lowercase().starts_with("gamedock") {
+            if matches!(ty.as_str(), "lnk" | "url")
+                && p.metadata().ok().is_none_or(|m| m.len() > 1048576)
+            {
                 continue;
             }
-            if selective {
-                if !library::known_game(&proof, &[])
-                    && !lower.contains(r"\games\")
-                    && !lower.contains(r"\xboxgames\")
-                    && !lower.contains("minecraft")
+            let attr = unsafe { GetFileAttributesW(wide(&path(&p)).as_ptr()) };
+            if attr == u32::MAX || attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+                continue;
+            }
+            let mut name = title(&p);
+            let info = link_data(&p);
+            let resolved = Path::new(&info.target);
+            if !pin && info.args.is_empty() && utility(resolved) {
+                continue;
+            }
+            let exe = ext(resolved) == "exe" && local_path(resolved);
+            if exe
+                && matches!(key(&title(resolved)).as_str(), "multimc" | "prismlauncher")
+                && info.args.contains("launch")
+            {
+                name = "Minecraft".into()
+            }
+            let mut id = format!("{prefix}{file_name}");
+            let mut icon = link_icon(d, &info.icon);
+            let normalized = key(&name);
+            let mut conflict = None;
+            if key(&title(resolved)) == "ankerlauncher"
+                && let Some(id) = info.args.strip_prefix("--launch-game=")
+                && let Some(f) = icon.as_ref()
+            {
+                let alt = title(f);
+                if key(&alt) != normalized
+                    && files(d)
+                        .filter(|s| ext(s) == "lnk" && key(&title(s)) == key(&alt))
+                        .any(|q| {
+                            let link = link_data(&q);
+                            link.target.eq_ignore_ascii_case(&info.target) && link.args == info.args
+                        })
                 {
-                    continue;
-                }
-                if self.games.iter().any(|g| {
-                    g.name.eq_ignore_ascii_case(&name) || g.proof.eq_ignore_ascii_case(&lower)
-                }) {
+                    conflict = Some(alt);
+                    icon = None;
+                } else if !manual
+                    && !pin
+                    && let Some(e) = self
+                        .games
+                        .iter_mut()
+                        .find(|e| e.id == format!("anker-{id}") && key(&e.name) == normalized)
+                {
+                    e.icons.insert(0, f.clone());
+                    e.aliases.push(id.into());
                     continue;
                 }
             }
-            let id = format!(
-                "{}{}",
-                prefix,
-                p.file_name().unwrap_or_default().to_string_lossy()
-            );
-            self.add(Entry {
+
+            if !manual && !pin {
+                let steam_id = format!("steam-{}", info.steam);
+                let existing = self.games.iter_mut().find(|e| {
+                    e.id == steam_id
+                        || key(&e.name) == normalized
+                        || exe
+                            && !utility(resolved)
+                            && info.args.is_empty()
+                            && e.proof.eq_ignore_ascii_case(&info.target)
+                            && e.args.is_empty()
+                });
+                if let Some(e) = existing {
+                    if let Some(f) = icon {
+                        e.icons.insert(0, f);
+                    }
+                    e.aliases.push(id);
+                    if exe {
+                        e.aliases.push(format!("{} {}", info.target, info.args));
+                    }
+                    continue;
+                }
+                let game_link = ty == "lnk"
+                    && local_path(resolved)
+                    && resolved.is_file()
+                    && ((prefix == "folder:"
+                        && !selective
+                        && (!utility(resolved) || !info.args.is_empty()))
+                        || (key(&title(resolved)) == "riotclientservices"
+                            && info.args.contains("--launch-product=")));
+                if !game_link && (!exe || !engine(resolved) || selective && ty == "exe") {
+                    continue;
+                }
+                if conflict.is_none() {
+                    id = format!("{} {}", info.target, info.args);
+                }
+            }
+            let proof = if exe && !utility(resolved) && info.args.is_empty()
+                || manual && ty != "url" && ty != "lnk"
+            {
+                info.target.clone()
+            } else {
+                String::new()
+            };
+            let mut e = Entry {
                 id,
                 name,
                 target: path(&p),
-                proof: path(&proof),
+                proof,
+                conflict,
+                app_id: info.steam,
+                icons: icon.into_iter().collect(),
                 ..Default::default()
-            })
+            };
+            if pin && (!e.proof.is_empty() || e.steam().is_some()) {
+                e.aliases.push(format!("{} {}", info.target, info.args));
+            }
+            self.add(e);
         }
+    }
+    fn loose(&mut self, dir: &Path, depth: u32, budget: &mut usize) {
+        if !local_path(dir) || !dir.is_dir() || *budget == 0 {
+            return;
+        }
+        if depth == 2 {
+            self.watch(dir)
+        }
+        for sub in files(dir).take(2048) {
+            if *budget == 0 {
+                break;
+            }
+            if !sub.is_dir()
+                || sub
+                    .file_name()
+                    .is_none_or(|s| s.to_string_lossy().starts_with('.'))
+                || unsafe { GetFileAttributesW(wide(&path(&sub)).as_ptr()) }
+                    & FILE_ATTRIBUTE_REPARSE_POINT
+                    != 0
+            {
+                continue;
+            }
+            *budget -= 1;
+            if let Some(f) = files(&sub).take(500).find(|f| engine(f)) {
+                let exe = path(&f);
+                self.add(Entry {
+                    id: format!("loose:{exe}"),
+                    name: title(&f),
+                    target: exe.clone(),
+                    proof: exe,
+                    ..Default::default()
+                });
+            } else if depth > 1 {
+                self.loose(&sub, depth - 1, budget)
+            }
+        }
+    }
+    fn external(&mut self) {
+        let dir = special(CSIDL_APPDATA).join("net.ankergames.launcher");
+        self.watch(&dir);
+        if let Some(doc) = json(&dir.join("library.json"))
+            && let Some(games) = doc["games"].as_object()
+        {
+            for (id, v) in games {
+                let (Some(base), Some(name)) = (v["root"].as_str(), v["title"].as_str()) else {
+                    continue;
+                };
+                let base = Path::new(base.trim_start_matches(r"\\?\"));
+                if !local_path(base) || !base.join(".anker-installation.json").is_file() {
+                    continue;
+                }
+                let opts = std::iter::once(&v["executable"])
+                    .chain(v["launch_options"].as_array().into_iter().flatten())
+                    .filter_map(|n| n.as_str())
+                    .filter(|n| n.to_lowercase().ends_with(".exe"))
+                    .collect::<Vec<_>>();
+                if let Some(f) = std::iter::once(base.to_owned())
+                    .chain(files(base).take(64))
+                    .find_map(|d| opts.iter().find_map(|o| child(&d, o)))
+                {
+                    self.add(Entry {
+                        id: format!("anker-{id}"),
+                        name: name.into(),
+                        target: path(&f),
+                        proof: path(&f),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let mut budget = 400;
+        let profile = special(CSIDL_PROFILE);
+        for dir in [profile.join("Games"), profile.join("Downloads")] {
+            self.loose(&dir, 2, &mut budget)
+        }
+        for ch in b'C'..=b'Z' {
+            let root = format!("{}:\\", ch as char);
+            if unsafe { GetDriveTypeW(wide(&root).as_ptr()) } == 3 {
+                self.loose(&Path::new(&root).join("Games"), 2, &mut budget)
+            }
+        }
+    }
+    fn merge(&mut self, auto: bool, order: &[String], hidden: &[String]) {
+        let mut games: Vec<Entry> = vec![];
+        self.games.sort_by_key(|e| {
+            if e.id == "minecraft:choice" {
+                0
+            } else if e.id.starts_with("pin:") {
+                1
+            } else if e.id.starts_with("anker-") {
+                3
+            } else if e.id.starts_with("loose:") {
+                4
+            } else {
+                2
+            }
+        });
+        let mut titles = std::collections::HashMap::<String, usize>::new();
+        for mut e in self.games.drain(..) {
+            let k = key(&e.name);
+            if let Some(index) = titles
+                .get(&k)
+                .copied()
+                .filter(|_| !e.id.starts_with("pin:"))
+                .or_else(|| {
+                    games.iter().position(|a| {
+                        a.id == "minecraft:choice" && e.minecraft()
+                            || auto
+                                && !e.id.starts_with("pin:")
+                                && ((key(&a.name) == k && !k.is_empty())
+                                    || a.steam().is_some() && a.steam() == e.steam()
+                                    || (!e.proof.is_empty()
+                                        && e.proof.eq_ignore_ascii_case(&a.proof)
+                                        && e.args == a.args))
+                    })
+                })
+            {
+                if auto && !k.is_empty() {
+                    titles.insert(k, index);
+                }
+                let a = &mut games[index];
+                a.aliases.push(e.id);
+                a.aliases.append(&mut e.aliases);
+                a.icons.append(&mut e.icons);
+                if a.app_id.is_empty() {
+                    a.app_id = e.app_id
+                }
+                continue;
+            }
+            if auto && !k.is_empty() {
+                titles.entry(k).or_insert(games.len());
+            }
+            games.push(e)
+        }
+        games.retain(|g| {
+            !hidden.iter().any(|h| {
+                h.eq_ignore_ascii_case(&g.id)
+                    || !g.id.starts_with("pin:")
+                        && h.strip_prefix("title:").is_some_and(|s| s == key(&g.name))
+                    || (!g.id.starts_with("pin:")
+                        && !g.minecraft()
+                        && g.aliases.iter().any(|v| v.eq_ignore_ascii_case(h)))
+            })
+        });
+        games.sort_by_cached_key(|g| {
+            (
+                order
+                    .iter()
+                    .position(|id| {
+                        id.eq_ignore_ascii_case(&g.id)
+                            || g.aliases.iter().any(|n| n.eq_ignore_ascii_case(id))
+                    })
+                    .unwrap_or(usize::MAX),
+                if g.id == "minecraft:choice" {
+                    2
+                } else {
+                    g.id.starts_with("pin:") as u8
+                },
+                g.name.to_lowercase(),
+            )
+        });
+        self.games = games;
     }
     fn launchers(&mut self) {
         let common = special(CSIDL_COMMON_APPDATA);
@@ -285,31 +827,45 @@ impl Library {
             .map(PathBuf::from)
             .unwrap_or_else(|| special(CSIDL_PROGRAM_FILESX86).join("Steam"));
         self.watch(&steam.join("steamapps"));
-        for g in library::scan(Some(steam.clone()))
-            .into_iter()
-            .filter(|g| g.directory.is_some())
-        {
+        self.watch(&steam.join("appcache"));
+        let games = library::scan(Some(steam.clone()));
+        let records = steam::installed(&steam, &games);
+        for g in games.into_iter().filter(|g| g.directory.is_some()) {
             let id = g.target.rsplit('/').next().unwrap_or_default();
             let dir = g.directory.as_ref().unwrap();
             if let Some(p) = dir.parent().and_then(Path::parent) {
                 self.watch(p)
             }
-            let mut proof = library::steam_icon_source(&g);
-            if proof.is_none() {
-                proof = files(dir)
-                    .find(|p| ext(p) == "exe" && !title(p).to_lowercase().contains("unins"));
+            let data = records.get(id);
+            if data.is_some_and(|r| !r.kind.is_empty() && !r.kind.eq_ignore_ascii_case("game"))
+                || matches!(id, "431960" | "228980")
+            {
+                continue;
             }
-            let steam_icon = steam.join("appcache/librarycache").join(id);
-            let image = files(&steam_icon)
-                .find(|p| ext(p) == "ico")
-                .map(|p| icon_bytes(&path(&p)))
-                .unwrap_or_default();
+            let proof = data
+                .and_then(|rec| {
+                    rec.launches
+                        .iter()
+                        .filter_map(|p| child(dir, p))
+                        .find(|p| ext(p) == "exe" && !utility(p))
+                })
+                .or_else(|| library::steam_icon_source(&g))
+                .or_else(|| files(dir).find(|p| ext(p) == "exe" && !utility(p)));
+            let mut icons = vec![];
+            if let Some(rec) = data
+                && !rec.icon.is_empty()
+            {
+                icons.push(steam.join("steam/games").join(format!("{}.ico", rec.icon)))
+            }
+            icons.extend(
+                files(&steam.join("appcache/librarycache").join(id)).filter(|p| ext(p) == "ico"),
+            );
             self.add(Entry {
                 id: format!("steam-{id}"),
                 name: g.name.clone(),
                 target: g.target.clone(),
                 proof: proof.as_deref().map(path).unwrap_or_default(),
-                image,
+                icons,
                 ..Default::default()
             });
             self.matches.push(g);
@@ -319,7 +875,10 @@ impl Library {
         if let Some(config) = json(&riot.join("RiotClientInstalls.json"))
             && let Some(client) = config["rc_default"].as_str()
             && Path::new(client).is_file()
-            && client.to_lowercase().ends_with(r"\riotclientservices.exe")
+            && client
+                .replace('/', "\\")
+                .to_lowercase()
+                .ends_with(r"\riotclientservices.exe")
         {
             for (id, name, bin) in [
                 (
@@ -339,7 +898,7 @@ impl Library {
                 let f = riot.join(format!(
                     r"Metadata\{id}.live\{id}.live.product_settings.yaml"
                 ));
-                if let Ok(raw) = fs::read_to_string(f)
+                if let Ok(raw) = fs::read_to_string(&f)
                     && let Some(s) = raw
                         .lines()
                         .find_map(|l| l.strip_prefix("product_install_full_path:"))
@@ -352,6 +911,7 @@ impl Library {
                     if proof.is_file() {
                         self.add(Entry {
                             id: format!("riot-{id}"),
+                            icons: vec![f.with_file_name(format!("{id}.live.ico"))],
                             name: name.into(),
                             target: client.into(),
                             args: format!("--launch-product={id} --launch-patchline=live"),
@@ -455,43 +1015,23 @@ impl Library {
                 }
             }
         }
+        self.external()
+    }
+    fn minecraft_entry(&mut self, auto: bool) {
         let selected = list(PREFS, "MinecraftLauncher");
-        let mc = selected
-            .get(1)
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                [
-                    special(CSIDL_LOCAL_APPDATA).join("Programs"),
-                    special(CSIDL_PROGRAM_FILES),
-                    special(CSIDL_PROGRAM_FILESX86),
-                ]
+        let mc = selected.get(1).cloned().or_else(|| {
+            if !auto {
+                return None;
+            }
+            launchers()
                 .into_iter()
-                .flat_map(|dir| {
-                    [
-                        dir.join(r"PrismLauncher\prismlauncher.exe"),
-                        dir.join(r"Minecraft Launcher\MinecraftLauncher.exe"),
-                    ]
-                })
-                .find(|p| p.is_file())
-            });
-        if let Some(exe) = mc {
-            let args = if preference("LastMinecraftProfile", false)
-                && title(&exe).eq_ignore_ascii_case("prismlauncher")
-            {
-                files(&special(CSIDL_APPDATA).join(r"PrismLauncher\instances"))
-                    .filter(|p| p.join("mmc-pack.json").exists())
-                    .max_by_key(|p| {
-                        p.join("instance.cfg")
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .ok()
-                    })
-                    .and_then(|p| {
-                        p.file_name()
-                            .map(|s| format!("--launch \"{}\"", s.to_string_lossy()))
-                    })
-                    .unwrap_or_default()
+                .find(|(n, _)| n == "Prism Launcher")
+                .map(|(_, p)| p)
+        });
+        if let Some(target) = mc {
+            let exe = Path::new(&target);
+            let args = if key(&title(exe)) == "prismlauncher" && ext(exe) == "exe" {
+                prism_args(exe)
             } else {
                 String::new()
             };
@@ -503,60 +1043,49 @@ impl Library {
                 }
                 .into(),
                 name: "Minecraft".into(),
-                target: path(&exe),
-                proof: path(&exe),
+                proof: target.clone(),
+                target,
                 args,
                 ..Default::default()
             })
         }
     }
     pub fn load() -> io::Result<Self> {
+        Self::scan(preference("AutomaticGames", true))
+    }
+    fn scan(auto: bool) -> io::Result<Self> {
         let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0 };
         let mut s = Self::default();
         let name = order_key();
-        let auto = preference("AutomaticGames", true);
         if auto {
-            s.shortcuts(&root().join("Pinned"), "pin:", false);
             s.launchers();
             for p in [
                 special(CSIDL_DESKTOPDIRECTORY),
                 special(CSIDL_COMMON_DESKTOPDIRECTORY),
+                special(CSIDL_PROGRAMS).join("Riot Games"),
+                special(CSIDL_COMMON_PROGRAMS).join("Riot Games"),
             ] {
                 s.shortcuts(&p, "desktop:", true);
             }
             s.shortcuts(&root().join("DesktopDock"), "local:", false);
+            s.shortcuts(&root().join("Pinned"), "pin:", false);
         }
         if let Some(dir) = folder() {
+            if !auto && dir == special(CSIDL_DESKTOPDIRECTORY) {
+                s.shortcuts(&root().join("DesktopDock"), "", false)
+            }
             s.shortcuts(
                 &dir,
                 if auto { "folder:" } else { "" },
                 auto && dir == special(CSIDL_DESKTOPDIRECTORY),
             );
         }
+        s.minecraft_entry(auto);
         let hidden = list(r"Software\GameDock\Hidden", &name);
         let order = list(r"Software\GameDock\Order", &name);
-        s.games
-            .retain(|g| !hidden.iter().any(|h| h.eq_ignore_ascii_case(&g.id)));
-        s.games.sort_by_cached_key(|g| {
-            (
-                order
-                    .iter()
-                    .position(|id| id.eq_ignore_ascii_case(&g.id))
-                    .unwrap_or(usize::MAX),
-                g.name.to_lowercase(),
-            )
-        });
-        for g in s.games.iter_mut().take(512) {
-            if g.image.is_empty() {
-                let src = if Path::new(&g.proof).is_file() {
-                    &g.proof
-                } else {
-                    &g.target
-                };
-                if Path::new(src).is_file() {
-                    g.image = icon_bytes(src)
-                }
-            }
+        s.merge(auto, &order, &hidden);
+        for e in &mut s.games {
+            e.image = artwork::find(e);
         }
         if com {
             unsafe { CoUninitialize() }
@@ -569,20 +1098,160 @@ impl Library {
         }
         let g = self.games.remove(from);
         self.games.insert(to, g);
-        let order = self.games.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        let mut order = self.games.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        for previous in list(r"Software\GameDock\Order", &order_key()) {
+            if !order.iter().any(|id| previous.eq_ignore_ascii_case(id)) {
+                order.push(previous)
+            }
+        }
         put(r"Software\GameDock\Order", &order_key(), &order)
     }
     pub fn hide(&self, i: usize) {
         if let Some(e) = self.games.get(i) {
             let key = order_key();
             let mut names = list(r"Software\GameDock\Hidden", &key);
-            names.push(e.id.clone());
+            if !names.contains(&e.id) {
+                names.push(e.id.clone());
+            }
+            if preference("AutomaticGames", true) && !e.id.starts_with("pin:") && !e.minecraft() {
+                let title = format!("title:{}", artwork::key(&e.name));
+                if !names.contains(&title) {
+                    names.push(title)
+                }
+            }
             put(r"Software\GameDock\Hidden", &key, &names);
         }
     }
 }
+
+pub fn repair(p: &Path, replacement: &Path) -> io::Result<()> {
+    let ty = ext(p);
+    if !matches!(ty.as_str(), "lnk" | "url")
+        || !local_path(p)
+        || !p.is_file()
+        || !replacement.exists()
+        || !local_path(replacement)
+        || ty == "url" && ext(replacement) != "url"
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if p == replacement {
+        return Ok(());
+    }
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let tmp = p.with_file_name(format!(".GameDock-{nonce}.{ty}"));
+    let backup = root().join("ShortcutBackup");
+    fs::create_dir_all(&backup)?;
+    let saved = backup.join(format!("{nonce}.{ty}"));
+    fs::copy(p, saved)?;
+    let reset = || -> windows::core::Result<()> {
+        unsafe {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let file = l.cast::<IPersistFile>()?;
+            file.Load(PCWSTR(wide(&path(p)).as_ptr()), STGM_READ)?;
+            let old = link_data(p);
+            let mut dir = [0u16; 4096];
+            let _ = l.GetWorkingDirectory(&mut dir);
+            let current = trim16(&dir);
+            if (current.is_empty() || Path::new(&old.target).parent() == Some(Path::new(&current)))
+                && let Some(d) = replacement.parent()
+            {
+                l.SetWorkingDirectory(PCWSTR(wide(&path(d)).as_ptr()))?;
+            }
+            l.SetPath(PCWSTR(wide(&path(replacement)).as_ptr()))?;
+            file.Save(PCWSTR(wide(&path(&tmp)).as_ptr()), true)
+        }
+    };
+    let result = if ty == ext(replacement) {
+        fs::copy(replacement, &tmp).map(|_| ())
+    } else {
+        reset().map_err(io::Error::other)
+    }
+    .and_then(|_| fs::rename(&tmp, p));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+pub fn initial(name: &str) -> Vec<u8> {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return vec![];
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 32,
+                biHeight: -32,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut ptr = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
+        let mut bytes = vec![];
+        if !bitmap.is_null() {
+            let old = SelectObject(dc, bitmap);
+            let font = CreateFontW(
+                -19,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                wide("Segoe UI").as_ptr(),
+            );
+            let prev = SelectObject(dc, font);
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0, 4096);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, 0xffffff);
+            let s = name.chars().next().unwrap_or('?').to_string();
+            DrawTextW(
+                dc,
+                wide(&s).as_ptr(),
+                -1,
+                &mut RECT {
+                    left: 0,
+                    top: 0,
+                    right: 32,
+                    bottom: 32,
+                },
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+            GdiFlush();
+            bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), 4096).to_vec();
+            for b in bytes.as_chunks_mut::<4>().0 {
+                b[3] = b[1]
+            }
+            SelectObject(dc, prev);
+            SelectObject(dc, old);
+            DeleteObject(font);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        bytes
+    }
+}
+
 pub fn launch(hwnd: HWND, g: &Entry) -> bool {
-    if g.target.is_empty() {
+    if g.conflict.is_some() || g.target.is_empty() {
         return false;
     }
     let target = wide(&g.target);
@@ -601,5 +1270,78 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
             SW_SHOWNORMAL,
         ) as usize
             > 32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn merges_old_pins_order_and_hidden() {
+        let mut d = Library::default();
+        for (id, name, app) in [
+            ("steam-12", "One", ""),
+            ("local:1", "One", ""),
+            ("pin:a.lnk", "Other", "12"),
+            ("epic-two", "Two", ""),
+            ("riot-three", "Three", ""),
+        ] {
+            d.add(Entry {
+                id: id.into(),
+                name: name.into(),
+                target: name.into(),
+                app_id: app.into(),
+                ..Default::default()
+            })
+        }
+        d.merge(true, &["steam-12".into()], &["title:three".into()]);
+        assert_eq!(
+            d.games.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["pin:a.lnk", "epic-two"]
+        )
+    }
+    #[test]
+    fn retained_pins_and_shared_launchers() {
+        let mut d = Library::default();
+        for (id, name, args) in [
+            ("riot-a", "Game A", "--game=a"),
+            ("riot-b", "Game B", "--game=b"),
+            ("pin:file.lnk", "File", ""),
+            ("pin:file (2).lnk", "File (2)", ""),
+        ] {
+            d.add(Entry {
+                id: id.into(),
+                name: name.into(),
+                target: r"C:\Games\Client.exe".into(),
+                args: args.into(),
+                ..Default::default()
+            })
+        }
+        d.merge(
+            true,
+            &["riot-b".into(), "riot-a".into()],
+            &["pin:file.lnk".into()],
+        );
+        assert_eq!(
+            d.games.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["riot-b", "riot-a", "pin:file (2).lnk"]
+        )
+    }
+    #[test]
+    fn manual_files_keep_distinct_names_and_order() {
+        let mut d = Library::default();
+        for name in ["One.lnk", "One.url", "Two.lnk"] {
+            d.add(Entry {
+                id: name.into(),
+                name: title(Path::new(name)),
+                target: name.into(),
+                ..Default::default()
+            })
+        }
+        d.merge(false, &["One.url".into()], &["two.lnk".into()]);
+        assert_eq!(
+            d.games.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["One.url", "One.lnk"]
+        )
     }
 }

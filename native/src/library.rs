@@ -65,6 +65,11 @@ fn vdf<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 fn steam_game(text: &str, library: &Path) -> Option<Game> {
     let id = vdf(text, "appid")?.parse::<u32>().ok()?;
+    if let Some(state) = vdf(text, "StateFlags").and_then(|n| n.parse::<u32>().ok())
+        && (state & 4 == 0 || state & 2049 != 0)
+    {
+        return None;
+    }
     let name = vdf(text, "name")?.trim();
     let install = vdf(text, "installdir")?;
     if id == 0

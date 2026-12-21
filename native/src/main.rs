@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
+mod artwork;
 mod bar;
 mod bridge;
 mod counter;
 mod issuer;
 mod library;
 mod panel;
+mod steam;
 mod themes;
 mod trace;
 mod update;
@@ -132,8 +134,26 @@ fn icon(path: &str) -> Option<Icon> {
             0,
             &mut info,
             size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            SHGFI_SYSICONINDEX | SHGFI_LARGEICON,
         );
+        if n != 0 && matches!(bridge::ext(Path::new(path)).as_str(), "lnk" | "url") {
+            // The generic document image is not the tile artwork of a missing application.
+            let mut generic: SHFILEINFOW = zeroed();
+            if SHGetFileInfoW(
+                wide("GameDockIcon.gdunknown").as_ptr(),
+                FILE_ATTRIBUTE_NORMAL,
+                &mut generic,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            ) != 0
+                && info.iIcon == generic.iIcon
+            {
+                return None;
+            }
+        }
+        if n != 0 {
+            info.hIcon = windows_sys::Win32::UI::Controls::ImageList_GetIcon(n as _, info.iIcon, 0);
+        }
         if n == 0 || info.hIcon.is_null() {
             None
         } else {
@@ -163,7 +183,18 @@ fn tray(brand: HICON, action: u32) -> bool {
         data.uID = 1;
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = TRAY;
-        let tip = wide("GameDock");
+        let en = preference("English", false);
+        let tip = wide(if update::notify() {
+            if en {
+                "GameDock — Update available"
+            } else {
+                "GameDock — تحديث متاح"
+            }
+        } else if en {
+            "GameDock — Settings"
+        } else {
+            "GameDock — الإعدادات"
+        });
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(action, &data) != 0
     }
@@ -281,7 +312,13 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             h,
             EVENT,
             action,
-            if action == DROP { w as isize } else { l },
+            if action == DROP {
+                w as isize
+            } else if action == NEXT || action == PREV {
+                (w as i32 >> 16) as isize
+            } else {
+                l
+            },
         );
         0
     }
@@ -392,6 +429,7 @@ fn file_drop(handle: HDROP) {
 pub struct Screen {
     pub name: String,
     pub area: RECT,
+    pub bounds: RECT,
     pub primary: bool,
 }
 pub fn screens() -> Vec<Screen> {
@@ -406,6 +444,7 @@ pub fn screens() -> Vec<Screen> {
                 (*(ctx as *mut Vec<Screen>)).push(Screen {
                     name,
                     area: info.monitorInfo.rcWork,
+                    bounds: info.monitorInfo.rcMonitor,
                     primary: info.monitorInfo.dwFlags & 1 != 0,
                 });
             }
@@ -481,7 +520,24 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         }
     }
 }
+fn over_desktop() -> bool {
+    unsafe {
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt);
+        let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(root, buf.as_mut_ptr(), 64);
+        matches!(
+            String::from_utf16_lossy(&buf[..n as usize]).as_str(),
+            "Progman" | "WorkerW"
+        )
+    }
+}
 fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
+    let e = &data.games[index];
+    let automatic = preference("AutomaticGames", true);
+    let pin = e.id.starts_with("pin:");
+    let ext = bridge::ext(Path::new(&e.target));
     unsafe {
         let mut at = POINT::default();
         GetCursorPos(&mut at);
@@ -489,18 +545,31 @@ fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
         if m.is_null() {
             return;
         }
-        for (id, a, b) in [
-            (1, "Play", "تشغيل"),
-            (2, "Add shortcut", "إضافة اختصار"),
-            (3, "Hide from dock", "إخفاء من الشريط"),
-            (4, "Settings", "الإعدادات"),
-        ] {
+        let add = |id, a: &str, b: &str| {
             AppendMenuW(m, MF_STRING, id, wide(if en { a } else { b }).as_ptr());
+        };
+        if e.minecraft() {
+            add(1, "Minecraft settings", "إعدادات Minecraft")
+        } else {
+            if (pin || !automatic || e.conflict.is_some()) && matches!(ext.as_str(), "lnk" | "url")
+            {
+                add(2, "Repair shortcut…", "إصلاح الاختصار…")
+            }
+            if !pin && (automatic || matches!(ext.as_str(), "exe" | "lnk" | "url")) {
+                add(3, "Find game icon", "البحث عن أيقونة اللعبة");
+                if artwork::override_on(e) {
+                    add(4, "Use local icon", "استخدام الأيقونة المحلية")
+                }
+            }
+            if automatic {
+                add(5, "Add app or file…", "إضافة تطبيق أو ملف…")
+            }
         }
+        add(6, "Remove from dock", "إزالة من الشريط");
         SetForegroundWindow(window);
         let cmd = TrackPopupMenu(
             m,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | if en { 0 } else { TPM_LAYOUTRTL },
             at.x,
             at.y,
             0,
@@ -509,16 +578,51 @@ fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
         );
         DestroyMenu(m);
         match cmd {
-            1 => {
-                bridge::launch(window, &data.games[index]);
-            }
-            2 => panel::open(1),
+            1 => panel::open(5),
+            2 => repair(window, e, en),
             3 => {
+                let game = e.clone();
+                thread::spawn(move || {
+                    if artwork::refresh(&game, true) {
+                        post(RESCAN)
+                    } else {
+                        panel::alert(
+                            null_mut(),
+                            if en {
+                                "No matching game icon was available. Try again later."
+                            } else {
+                                "ما لقينا صورة مطابقة الآن. جرّب لاحقًا."
+                            },
+                        )
+                    }
+                });
+            }
+            4 => {
+                artwork::set_override(e, false);
+                post(RESCAN)
+            }
+            5 => panel::pick_items(window),
+            6 => {
                 data.hide(index);
                 post(RESCAN)
             }
-            4 => panel::open(0),
-            _ => (),
+            _ => {}
+        }
+    }
+}
+fn repair(h: HWND, e: &bridge::Entry, en: bool) {
+    if let Some(p) = panel::choose(h, false) {
+        if bridge::repair(Path::new(&e.target), &p).is_err() {
+            panel::alert(
+                h,
+                if en {
+                    "Could not repair the shortcut. For an Internet shortcut, select another .url file."
+                } else {
+                    "تعذّر إصلاح الاختصار. لاختصار إنترنت اختر ملف ‎.url آخر."
+                },
+            )
+        } else {
+            post(RELOAD)
         }
     }
 }
@@ -667,7 +771,8 @@ fn main() {
         let mut watching = vec![];
         let mut ready = false;
         let mut active_tray = false;
-        let mut pressed = None;
+        let mut pressed: Option<(i32, usize, POINT)> = None;
+        let mut dragging = false;
         let mut dirty = false;
         let mut pending = false;
         let mut restart = false;
@@ -735,9 +840,19 @@ fn main() {
                         3 => {
                             for b in &mut bars {
                                 if IsWindowVisible(b.hwnd) != 0 {
-                                    b.frame = b.frame.wrapping_add(1);
+                                    b.step_reef();
                                     b.paint(&data)
                                 }
+                            }
+                            continue;
+                        }
+                        8 => {
+                            let mut running = false;
+                            for bar in &mut bars {
+                                running |= bar.tick(&data)
+                            }
+                            if !running {
+                                KillTimer(h, 8);
                             }
                             continue;
                         }
@@ -797,8 +912,9 @@ fn main() {
                         if let Ok(Ok(mut new)) = rx.try_recv() {
                             new.update = data.update;
                             data = new;
-                            *panel::INVENTORY.lock().unwrap() =
-                                data.games.iter().map(|g| g.name.clone()).collect();
+                            if !probe && !game {
+                                artwork::fill_missing(&data.games);
+                            }
                             panel::changed();
                             ready = true;
                             counter.reset_display();
@@ -817,13 +933,19 @@ fn main() {
                         right = setting("FpsCorner", 0) == 1;
                         mode = !probe && preference("GameMode", true);
                         en = preference("English", false);
+                        if active_tray {
+                            tray(brand, NIM_MODIFY);
+                        }
                         counter.reset_display();
                         if ready {
                             place(&mut bars, &data, probe)
                         }
                     }
                     NEW_VERSION => {
-                        data.update = true;
+                        data.update = update::notify();
+                        if active_tray {
+                            tray(brand, NIM_MODIFY);
+                        }
                         for b in &bars {
                             b.paint(&data);
                         }
@@ -838,30 +960,118 @@ fn main() {
                             };
                             TrackMouseEvent(&mut tr);
                         }
+                        if let Some((s, idx, origin)) = pressed
+                            && s >= 0
+                            && idx < data.games.len()
+                            && action == HOVER
+                            && ((p.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG)
+                                || (p.y - origin.y).abs() >= GetSystemMetrics(SM_CYDRAG))
+                        {
+                            dragging = true;
+                            b.drag(Some(b.gap(p, data.games.len())));
+                            SetTimer(h, 8, 15, None);
+                        }
                         let hover = if action == HOVER { at } else { -2 };
                         if hover != b.hover && ready {
-                            b.hover = hover;
+                            b.hover_at(hover);
                             b.paint(&data);
+                            SetTimer(h, 8, 15, None);
                         }
                         continue;
                     }
                     NEXT | PREV => {
-                        b.scroll(&data, action == NEXT);
+                        b.scroll(&data, msg.lParam as i32);
+                        SetTimer(h, 8, 15, None);
                         continue;
                     }
                     DOWN => {
-                        pressed = Some((at, item));
+                        dragging = false;
+                        pressed = Some((at, item, p));
                         continue;
                     }
                     UP => {
-                        if let Some((start, from)) = pressed.take() {
-                            if start == at {
-                                if at < 0 || data.games.is_empty() {
+                        if let Some((start, from, _)) = pressed.take() {
+                            b.drag(None);
+                            SetTimer(h, 8, 15, None);
+                            if dragging && start >= 0 {
+                                dragging = false;
+                                if at != -2 {
+                                    let gap = b.gap(p, data.games.len());
+                                    let target = gap.saturating_sub((gap > from) as usize);
+                                    if target != from {
+                                        data.reorder(from, target);
+                                        place(&mut bars, &data, probe);
+                                    }
+                                } else if over_desktop() {
+                                    data.hide(from);
+                                    post(RELOAD)
+                                }
+                            } else if start == at && at >= -1 {
+                                if at >= 0 && data.games.is_empty() {
+                                    if preference("AutomaticGames", true) {
+                                        panel::pick_items(h)
+                                    } else if let Some(folder) = bridge::folder() {
+                                        panel::url(&bridge::path(&folder))
+                                    } else {
+                                        panel::open(1)
+                                    }
+                                } else if at == -1 {
                                     panel::open(0)
+                                } else if let Some(entry) = data.games.get(item)
+                                    && let Some(other) = entry.conflict.as_ref()
+                                {
+                                    let request = if en {
+                                        format!(
+                                            "{} points to the same launcher entry as {}. Choose a replacement shortcut?",
+                                            entry.name, other
+                                        )
+                                    } else {
+                                        format!(
+                                            "اختصار {} يشغّل {}. هل تريد تحديد الاختصار الصحيح؟",
+                                            entry.name, other
+                                        )
+                                    };
+                                    if MessageBoxW(
+                                        h,
+                                        wide(&request).as_ptr(),
+                                        wide("GameDock").as_ptr(),
+                                        MB_YESNO,
+                                    ) == IDYES
+                                    {
+                                        repair(h, entry, en)
+                                    }
                                 } else if let Some(entry) = data.games.get(item)
                                     && !bridge::launch(msg.hwnd, entry)
                                 {
-                                    panel::alert(h, "Unable to launch. Check the game location.")
+                                    if (!preference("AutomaticGames", true)
+                                        || entry.id.starts_with("pin:"))
+                                        && matches!(
+                                            bridge::ext(Path::new(&entry.target)).as_str(),
+                                            "lnk" | "url"
+                                        )
+                                        && MessageBoxW(
+                                            h,
+                                            wide(if en {
+                                                "Cannot launch this shortcut. Repair it?"
+                                            } else {
+                                                "تعذّر تشغيل الاختصار. هل تريد إصلاحه؟"
+                                            })
+                                            .as_ptr(),
+                                            wide("GameDock").as_ptr(),
+                                            MB_YESNO,
+                                        ) == IDYES
+                                    {
+                                        repair(h, entry, en)
+                                    } else {
+                                        panel::alert(
+                                            h,
+                                            if en {
+                                                "Unable to launch. Check the game location."
+                                            } else {
+                                                "تعذر التشغيل. تحقق من موقع اللعبة."
+                                            },
+                                        )
+                                    }
                                 }
                             } else if start >= 0 && at >= 0 {
                                 data.reorder(from, item);
@@ -888,7 +1098,12 @@ fn main() {
                     }
                     _ => continue,
                 }
+                let was_playing = game;
                 game = counter.tick(&data.matches, enabled, right);
+                artwork::PAUSED.store(game, Ordering::Relaxed);
+                if was_playing && !game && !probe && ready {
+                    artwork::fill_missing(&data.games)
+                }
                 if ready {
                     let mut visible = false;
                     for b in &bars {
@@ -912,11 +1127,12 @@ fn main() {
                     let animate = !game
                         && visible
                         && matches!(*bars[0].skin, themes::Skin::Aqua(_))
-                        && preference("ReefMotion", true);
+                        && preference("ReefMotion", true)
+                        && bar::animations();
                     if animate != animating {
                         animating = animate;
                         if animate {
-                            SetTimer(h, 3, 67, None);
+                            SetTimer(h, 3, 40, None);
                         } else {
                             KillTimer(h, 3);
                         }

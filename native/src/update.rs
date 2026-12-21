@@ -12,7 +12,7 @@ impl Drop for Internet {
         }
     }
 }
-fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let s = Internet(WinHttpOpen(
             wide("GameDock/1.14.1").as_ptr(),
@@ -200,62 +200,78 @@ fn apply(b: Build) -> Option<()> {
         Some(())
     }
 }
+
+#[derive(Clone, Default)]
+pub enum State {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Available(String),
+    Applying(String),
+    Failed,
+}
+static STATE: std::sync::Mutex<State> = std::sync::Mutex::new(State::Idle);
+pub fn status() -> State {
+    STATE.lock().unwrap().clone()
+}
+fn set_state(s: State) {
+    *STATE.lock().unwrap() = s;
+    panel::changed()
+}
+pub fn notify() -> bool {
+    if let State::Available(tag) = status() {
+        return preference("CheckUpdatesAtStartup", true)
+            && reg_string(bridge::PREFS, "DeferredUpdate").as_deref() != Some(tag.as_str());
+    }
+    false
+}
+pub fn later() {
+    if let State::Available(tag) = status() {
+        bridge::string("DeferredUpdate", &tag);
+        post(NEW_VERSION)
+    }
+}
 fn request(manual: bool) {
     if BUSY.swap(true, Ordering::AcqRel) {
-        panel::changed();
         return;
     }
+    if manual {
+        set_state(State::Checking)
+    }
     thread::spawn(move || {
-        let en = preference("English", false);
-        let error = || {
-            panel::alert(
-                null_mut(),
-                if en {
-                    "Could not verify or apply the update. Use Releases to download the installer."
-                } else {
-                    "تعذّر التحقق من التحديث أو تثبيته. افتح الإصدارات لتنزيل المثبّت."
-                },
-            )
-        };
         match latest() {
             Some(b) if version(&b.tag) > version(env!("CARGO_PKG_VERSION")) => {
-                post(NEW_VERSION);
-                if manual {
-                    let prompt = if en {
-                        format!(
-                            "Download and install GameDock {}? GameDock will restart.",
-                            b.tag
-                        )
-                    } else {
-                        format!("تنزيل وتثبيت GameDock {} وإعادة تشغيل التطبيق؟", b.tag)
-                    };
-                    if unsafe {
-                        MessageBoxW(
-                            null_mut(),
-                            wide(&prompt).as_ptr(),
-                            wide("GameDock").as_ptr(),
-                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                        )
-                    } == IDYES
-                        && apply(b).is_none()
-                    {
-                        error()
-                    }
-                }
+                set_state(State::Available(b.tag));
+                post(NEW_VERSION)
             }
-            Some(_) if manual => panel::alert(
-                null_mut(),
-                if en {
-                    "GameDock is up to date."
-                } else {
-                    "لديك أحدث إصدار."
-                },
-            ),
-            None if manual => error(),
-            _ => (),
+            Some(_) => {
+                set_state(if manual { State::Current } else { State::Idle });
+                post(NEW_VERSION)
+            }
+            None if manual => set_state(State::Failed),
+            None => (),
         }
         BUSY.store(false, Ordering::Release);
-        panel::changed()
+    });
+}
+pub fn install() {
+    let State::Available(tag) = status() else {
+        return;
+    };
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    set_state(State::Applying(tag.clone()));
+    thread::spawn(move || {
+        if latest()
+            .filter(|b| b.tag == tag && version(&b.tag) > version(env!("CARGO_PKG_VERSION")))
+            .and_then(apply)
+            .is_none()
+        {
+            set_state(State::Failed)
+        }
+        BUSY.store(false, Ordering::Release);
     });
 }
 pub fn auto() {

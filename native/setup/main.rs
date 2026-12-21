@@ -450,8 +450,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.14.1 for this user?",
-                        "تثبيت وتشغيل GameDock 1.14.1 لهذا المستخدم؟"
+                        "Install and start GameDock 1.14.1 (replacement) for this user?",
+                        "تثبيت وتشغيل GameDock 1.14.1 (البناء البديل) لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),

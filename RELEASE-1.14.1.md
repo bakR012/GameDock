@@ -1,12 +1,17 @@
-# GameDock 1.14.1
+# GameDock 1.14.1 · Replacement build
 
-Download **GameDock-Setup-1.14.1.exe** for Windows x64. For manual upgrades, exit the current dock before running Setup. Keep your existing library and preferences.
+**Already installed 1.14.1?** Exit GameDock from the dock or tray menu, download a fresh copy of **GameDock-Setup-1.14.1.exe** from this release and run it over your installation. No uninstall is needed. The version number is unchanged, so the in-app updater will not offer the replacement to users who already have 1.14.1. The confirmation prompt identifies this build as **1.14.1 (replacement)**.
 
-- The dock, settings, library discovery, frame capture, updater and installer now run in Rust.
-- The corner overlay stays on through application changes and videos. It measures supported application presents or Windows desktop composition, with no display refresh-rate substitution. Turn on detailed capture in Games if Windows needs permission. Exclusive fullscreen may obscure the overlay.
-- Move the dock without moving Settings. The three Appearance previews share a fixed layout.
-- Import signed theme files from Appearance. Standard remains included.
+- Restored the previous settings layout, app logo, bilingual navigation, monitor and language menus, and dock colour controls.
+- Restored the original dock spacing, hover lift, scrolling, drag feedback and Pixel Forge slots. Changing the dock edge leaves Settings in place.
+- Improved discovery for games sharing a launcher. GameDock reads existing pins, hidden entries, custom order and cached artwork. Right-click a shortcut to repair it or change its icon where supported.
+- Restored the aquarium animation and corrected the fish frame boundaries. All three Appearance tabs stay in place when switching previews.
+- The optional frame counter remains visible during video playback. Some exclusive fullscreen games may cover it. See the README for measurement limits.
 
-أغلق الشريط قبل تشغيل المثبّت يدويًا. انتقلت الإعدادات والمكتبة والعدّاد والمثبّت إلى Rust. تظل النافذة ثابتة عند نقل الشريط، وتبقى أزرار المظاهر في مكانها. يعرض العدّاد إطارات التطبيق عند توفرها أو إطارات سطح المكتب، ويظل مفعّلًا أثناء الفيديو. للقياس المباشر افتح الألعاب واختر تفعيل القياس المفصل للجلسة.
+## إعادة تثبيت 1.14.1
 
-The installer is unsigned. SHA256SUMS.txt contains the file digests.
+**إذا ثبّتّ 1.14.1 من قبل، أغلق GameDock من قائمة الشريط أو الأيقونة بجانب الساعة، ثم نزّل المثبّت من هذه الصفحة مجددًا وشغّله فوق النسخة الحالية.** لا تحتاج إلى إزالة البرنامج. بقي رقم الإصدار نفسه، لذلك لن يصلك هذا الاستبدال عبر التحديث التلقائي. تظهر عبارة «البناء البديل» في رسالة التثبيت.
+
+رجعت مقاسات الشريط وحركة الأيقونات والتمرير وترتيب الإعدادات والشعار. تحسّن اكتشاف الألعاب التي تستخدم مشغّلًا واحدًا وقراءة الأيقونات والترتيب المحفوظ. صُحّحت إطارات السمك وثُبّتت أزرار المظاهر. إذا كان اختصار لعبة يشير إلى مسار خاطئ، استخدم «إصلاح الاختصار» من قائمة الزر الأيمن.
+
+The installer is unsigned. Compare its SHA-256 with **SHA256SUMS.txt**.

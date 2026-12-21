@@ -117,9 +117,8 @@ impl Capture {
             let _active = Running;
             let mut retries = 0;
             while !stopped(&s) {
-                match trace::run(pid, &s, &v) {
-                    Err(ERROR_ACCESS_DENIED) => break,
-                    _ => (),
+                if let Err(ERROR_ACCESS_DENIED) = trace::run(pid, &s, &v) {
+                    break;
                 }
                 retries = (retries + 1).min(5);
                 for _ in 0..(1 << retries) {
