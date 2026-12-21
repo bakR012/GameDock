@@ -6,11 +6,11 @@ GameDock is a native Rust game launcher for Windows. It discovers games, watches
 
 شريط ألعاب عربي وإنجليزي لويندوز. اسحب الاختصارات إلى الشريط لإضافتها وحرّك الأيقونات لترتيبها. اضغط على زر الشريط أو أيقونته بجانب الساعة لفتح الإعدادات، وبالزر الأيمن لإعادة التشغيل أو الخروج. عند التحديث اليدوي، أغلق GameDock ثم شغّل المثبّت الجديد. تبقى إعداداتك ومكتبتك على الجهاز.
 
-**Reinstalling 1.14.1**
+## GameDock 1.14.2
 
-The original 1.14.1 installer was withdrawn. If you already installed it, exit GameDock, download the replacement installer from [the release page](https://github.com/bakR012/GameDock/releases/tag/v1.14.1) and run it without uninstalling. The in-app updater accepts only higher version numbers.
+Settings now renders rounded edges and text at your monitor's resolution. Use **About → Check for new updates** to update from either build of 1.14.1.
 
-إذا كنت تستخدم 1.14.1، أغلق GameDock وشغّل المثبّت البديل من [صفحة الإصدار](https://github.com/bakR012/GameDock/releases/tag/v1.14.1) فوق نسختك الحالية. لا تحتاج لإلغاء التثبيت.
+يُحسّن 1.14.2 وضوح النص واستدارة زوايا الإعدادات. يمكنك التحديث من الإصدار السابق عبر **عن التطبيق ← التحقق من وجود تحديثات**.
 
 ## Settings
 
@@ -30,6 +30,6 @@ When no supported stream is available, the number measures Windows desktop compo
 
 ## Build
 
-Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.1.
+Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.2.
 
 The application is GPL-3.0-only. Optional third-party theme data is distributed separately. The installer is unsigned. Compare its SHA-256 with the release manifest before opening it.

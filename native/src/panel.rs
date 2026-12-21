@@ -326,7 +326,11 @@ impl Ui {
                 1,
                 0,
                 0,
-                4,
+                if icon {
+                    ANTIALIASED_QUALITY
+                } else {
+                    CLEARTYPE_QUALITY
+                } as u32,
                 0,
                 wide(if icon {
                     "Segoe MDL2 Assets"
@@ -358,62 +362,8 @@ impl Ui {
                     0
                 }
                 | if rtl { DT_RTLREADING } else { 0 };
-            let mut drawn = false;
-            if !icon {
-                let (mut gfx, mut brush, mut face, mut fmt) =
-                    (null_mut(), null_mut(), null_mut(), null_mut());
-                if GdipCreateFromHDC(dc, &mut gfx) == 0 {
-                    GdipSetTextRenderingHint(gfx, TextRenderingHintAntiAliasGridFit);
-                    if GdipCreateFontFromDC(dc, &mut face) == 0
-                        && GdipStringFormatGetGenericTypographic(&mut fmt) == 0
-                        && GdipCreateSolidFill(0xff000000 | color, &mut brush) == 0
-                    {
-                        GdipSetStringFormatFlags(
-                            fmt,
-                            StringFormatFlagsNoWrap
-                                | if rtl {
-                                    StringFormatFlagsDirectionRightToLeft
-                                } else {
-                                    0
-                                },
-                        );
-                        GdipSetStringFormatAlign(
-                            fmt,
-                            if center {
-                                StringAlignmentCenter
-                            } else if !self.en && !rtl {
-                                StringAlignmentFar
-                            } else {
-                                StringAlignmentNear
-                            },
-                        );
-                        GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
-                        GdipSetStringFormatTrimming(fmt, StringTrimmingEllipsisCharacter);
-                        let b = RectF {
-                            X: rect.left as f32,
-                            Y: rect.top as f32,
-                            Width: (rect.right - rect.left) as f32,
-                            Height: (rect.bottom - rect.top) as f32,
-                        };
-                        drawn =
-                            GdipDrawString(gfx, wide(s).as_ptr(), -1, face, &b, fmt, brush.cast())
-                                == 0;
-                    }
-                    if !face.is_null() {
-                        GdipDeleteFont(face);
-                    }
-                    if !brush.is_null() {
-                        GdipDeleteBrush(brush.cast());
-                    }
-                    if !fmt.is_null() {
-                        GdipDeleteStringFormat(fmt);
-                    }
-                    GdipDeleteGraphics(gfx);
-                }
-            }
-            if !drawn {
-                DrawTextW(dc, wide(s).as_ptr(), -1, &mut rect, flags);
-            }
+            // Draw the glyphs on the final pixel grid using the Windows text rasterizer.
+            DrawTextW(dc, wide(s).as_ptr(), -1, &mut rect, flags);
             SelectObject(dc, old);
             DeleteObject(font);
         }
@@ -754,7 +704,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.1  ·  bakR",
+            "v1.14.2  ·  bakR",
             12,
             false,
             self.muted(),
@@ -856,42 +806,6 @@ impl Ui {
             return;
         }
         self.popup(dc);
-        self.frame(dc)
-    }
-    fn frame(&self, dc: HDC) {
-        unsafe {
-            let (mut g, mut pen) = (null_mut(), null_mut());
-            if GdipCreateFromHDC(dc, &mut g) == 0 {
-                GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-                if GdipCreatePen1(
-                    0xff000000 | mix(self.bg(), self.fg(), 15),
-                    self.dim(1) as f32,
-                    UnitPixel,
-                    &mut pen,
-                ) == 0
-                {
-                    let (w, h, d) = (self.dim(WIDTH) - 1, self.dim(HEIGHT) - 1, self.dim(40));
-                    for (x, y, a) in [
-                        (0, 0, 180.),
-                        (w - d, 0, 270.),
-                        (w - d, h - d, 0.),
-                        (0, h - d, 90.),
-                    ] {
-                        GdipDrawArcI(g, pen, x, y, d, d, a, 90.);
-                    }
-                    for (x, y, a, b) in [
-                        (d / 2, 0, w - d / 2, 0),
-                        (d / 2, h, w - d / 2, h),
-                        (0, d / 2, 0, h - d / 2),
-                        (w, d / 2, w, h - d / 2),
-                    ] {
-                        GdipDrawLineI(g, pen, x, y, a, b);
-                    }
-                    GdipDeletePen(pen);
-                }
-                GdipDeleteGraphics(g);
-            }
-        }
     }
     fn general(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1321,7 +1235,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.1");
+        self.label(dc, y + 1, "GameDock  1.14.2");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -2254,6 +2168,185 @@ fn bitmap(dc: HDC, x: i32, y: i32, w: i32, h: i32, sw: i32, sh: i32, p: &[u32]) 
     }
 }
 
+// The Settings window is a single per-pixel surface. Only the corners need
+// fractional coverage; text and controls remain on opaque native-resolution pixels.
+struct PanelSurface {
+    dc: HDC,
+    bmp: HBITMAP,
+    prev: HGDIOBJ,
+    pixels: *mut u32,
+    w: i32,
+    h: i32,
+}
+impl Drop for PanelSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.prev);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+impl PanelSurface {
+    fn new(w: i32, h: i32) -> Option<Self> {
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut ptr = null_mut();
+            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
+            if bmp.is_null() || ptr.is_null() {
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return None;
+            }
+            let prev = SelectObject(dc, bmp);
+            if prev.is_null() {
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bmp,
+                prev,
+                pixels: ptr.cast(),
+                w,
+                h,
+            })
+        }
+    }
+    fn paint(&mut self, u: &mut Ui, dirty: Option<RECT>) {
+        let (w, h) = (self.w, self.h);
+        if let Some(r) = dirty {
+            u.preview(self.dc);
+            unsafe {
+                GdiFlush();
+            }
+            for y in r.top.max(0)..r.bottom.min(h) {
+                let x = r.left.max(0);
+                let n = (r.right.min(w) - x).max(0);
+                if n > 0 {
+                    let row = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            self.pixels.add((w * y + x) as usize),
+                            n as usize,
+                        )
+                    };
+                    for p in row {
+                        *p |= 0xff000000;
+                    }
+                }
+            }
+        } else {
+            u.draw(self.dc);
+            unsafe {
+                GdiFlush();
+            }
+            let p = unsafe { std::slice::from_raw_parts_mut(self.pixels, (w * h) as usize) };
+            compose_frame(p, w as usize, h as usize, u.scale, mix(u.bg(), u.fg(), 15));
+        }
+    }
+    fn show(&self, hwnd: HWND, dirty: Option<RECT>) -> bool {
+        let size = SIZE {
+            cx: self.w,
+            cy: self.h,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let origin = POINT::default();
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcSrc: self.dc,
+            psize: &size,
+            pptSrc: &origin,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: dirty.as_ref().map_or(null(), std::ptr::from_ref),
+            ..Default::default()
+        };
+        unsafe {
+            UpdateLayeredWindowIndirect(hwnd, &info) != 0
+                || UpdateLayeredWindow(
+                    hwnd,
+                    null_mut(),
+                    null(),
+                    &size,
+                    self.dc,
+                    &origin,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                ) != 0
+        }
+    }
+}
+fn compose_frame(p: &mut [u32], w: usize, h: usize, dpi: i32, stroke: u32) {
+    let radius = ((20 * dpi + 48) / 96).max(1) as usize;
+    let r = radius.min(w / 2).min(h / 2);
+    let line = ((dpi + 48) / 96).max(1) as usize;
+    for c in p.iter_mut() {
+        *c |= 0xff000000;
+    }
+    for n in 0..line.min(r) {
+        let color = stroke | 0xff000000;
+        p[n * w + r..(n + 1) * w - r].fill(color);
+        p[(h - 1 - n) * w + r..(h - n) * w - r].fill(color);
+        for y in r..h - r {
+            p[y * w + n] = color;
+            p[(y + 1) * w - 1 - n] = color
+        }
+    }
+    for y in 0..r {
+        for x in 0..r {
+            let dx = (r - x) as f32 - 0.5;
+            let dy = (r - y) as f32 - 0.5;
+            let edge = r as f32 + 0.5 - (dx * dx + dy * dy).sqrt();
+            if edge >= line as f32 + 1.0 {
+                continue;
+            }
+            let alpha = (edge.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let tint = (((line as f32 + 1.0 - edge).clamp(0.0, 1.0)) * 100.0).round() as u32;
+            for i in [
+                y * w + x,
+                (y + 1) * w - x - 1,
+                (h - y - 1) * w + x,
+                (h - y) * w - x - 1,
+            ] {
+                let v = mix(p[i], stroke, tint);
+                let component = |n: u32| ((((v >> n) & 255) * alpha + 127) / 255) << n;
+                p[i] = (alpha << 24) | component(16) | component(8) | component(0);
+            }
+        }
+    }
+}
+thread_local! {static SURFACE:RefCell<Option<PanelSurface>>=const{RefCell::new(None)};}
+fn fit_scale(dpi: i32, work: RECT) -> i32 {
+    dpi.min((work.bottom - work.top - 18) * 96 / HEIGHT)
+        .min((work.right - work.left - 18) * 96 / WIDTH)
+        .max(48)
+}
+
 thread_local! {static UI:RefCell<Option<Ui>>=const{RefCell::new(None)};}
 fn invalidate(h: HWND) {
     unsafe {
@@ -2281,50 +2374,94 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return 0;
             }
             WM_DESTROY => {
+                SURFACE.with_borrow_mut(|s| *s = None);
                 PostQuitMessage(0);
                 return 0;
             }
             WM_ERASEBKGND => return 1,
+            WM_DPICHANGED => {
+                let mut pos = *(l as *const RECT);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let dpi = (w & 0xffff) as i32;
+                let scale =
+                    if GetMonitorInfoW(MonitorFromRect(&pos, MONITOR_DEFAULTTONEAREST), &mut mi)
+                        != 0
+                    {
+                        fit_scale(dpi, mi.rcWork)
+                    } else {
+                        dpi.max(48)
+                    };
+                let dims = UI.with_borrow_mut(|u| {
+                    u.as_mut().map(|ui| {
+                        ui.scale = scale;
+                        (ui.dim(WIDTH), ui.dim(HEIGHT))
+                    })
+                });
+                if let Some((width, height)) = dims {
+                    if mi.rcWork.right > mi.rcWork.left {
+                        pos.left = pos.left.clamp(
+                            mi.rcWork.left,
+                            (mi.rcWork.right - width).max(mi.rcWork.left),
+                        );
+                        pos.top = pos.top.clamp(
+                            mi.rcWork.top,
+                            (mi.rcWork.bottom - height).max(mi.rcWork.top),
+                        );
+                    }
+                    SetWindowPos(
+                        h,
+                        null_mut(),
+                        pos.left,
+                        pos.top,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                    invalidate(h);
+                }
+                return 0;
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
-                let out = BeginPaint(h, &mut ps);
-                let mut r = RECT::default();
-                GetClientRect(h, &mut r);
-                let dc = CreateCompatibleDC(out);
-                let bmp = CreateCompatibleBitmap(out, r.right, r.bottom);
-                if !dc.is_null() && !bmp.is_null() {
-                    let old = SelectObject(dc, bmp);
-                    UI.with_borrow_mut(|u| {
-                        if let Some(u) = u {
-                            let rect = ps.rcPaint;
-                            if u.page == 3
-                                && u.scene == 1
-                                && rect.left >= u.dim(u.x(222, 586))
-                                && rect.right <= u.dim(u.x(222, 586)) + u.dim(586)
-                                && rect.top >= u.dim(90)
-                                && rect.bottom <= u.dim(90) + u.dim(116)
-                            {
-                                u.preview(dc)
-                            } else {
-                                u.draw(dc)
-                            }
-                            BitBlt(
-                                out,
-                                rect.left,
-                                rect.top,
-                                rect.right - rect.left,
-                                rect.bottom - rect.top,
-                                dc,
-                                rect.left,
-                                rect.top,
-                                SRCCOPY,
-                            );
+                BeginPaint(h, &mut ps);
+                if IsIconic(h) == 0 {
+                    UI.with_borrow_mut(|ui| {
+                        if let Some(u) = ui {
+                            let (width, height) = (u.dim(WIDTH), u.dim(HEIGHT));
+                            SURFACE.with_borrow_mut(|slot| {
+                                let fresh =
+                                    slot.as_ref().is_none_or(|s| s.w != width || s.h != height);
+                                if fresh {
+                                    *slot = PanelSurface::new(width, height)
+                                }
+                                if let Some(s) = slot {
+                                    let rect = ps.rcPaint;
+                                    let x = u.dim(u.x(222, 586));
+                                    let top = u.dim(90);
+                                    let small = !fresh
+                                        && u.page == 3
+                                        && u.scene == 1
+                                        && u.menu == 0
+                                        && rect.left >= x
+                                        && rect.top >= top
+                                        && rect.right <= x + u.dim(586)
+                                        && rect.bottom <= top + u.dim(116);
+                                    let dirty = small.then_some(RECT {
+                                        left: x,
+                                        top,
+                                        right: x + u.dim(586),
+                                        bottom: top + u.dim(116),
+                                    });
+                                    s.paint(u, dirty);
+                                    s.show(h, dirty);
+                                }
+                            });
                         }
                     });
-                    SelectObject(dc, old);
                 }
-                DeleteObject(bmp);
-                DeleteDC(dc);
                 EndPaint(h, &ps);
                 return 0;
             }
@@ -2526,7 +2663,7 @@ pub fn open(page: u32) {
         let _graphics = GraphicsToken::new();
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let module = GetModuleHandleW(null());
-        let class = wide("GameDock.Settings.141");
+        let class = wide("GameDock.Settings.142");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: module,
@@ -2553,15 +2690,13 @@ pub fn open(page: u32) {
         }
         let (mut dx, mut dy) = (GetDpiForSystem(), GetDpiForSystem());
         GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        ui.scale = (dx as i32)
-            .min((r.bottom - r.top - 18) * 96 / HEIGHT)
-            .min((r.right - r.left - 18) * 96 / WIDTH)
-            .max(48);
+        ui.scale = fit_scale(dx as i32, r);
         let (width, height) = (ui.dim(WIDTH), ui.dim(HEIGHT));
         let dark = (!ui.light) as i32;
         UI.with_borrow_mut(|s| *s = Some(ui));
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW
+                | WS_EX_LAYERED
                 | if preference("AlwaysOnTop", false) {
                     WS_EX_TOPMOST
                 } else {
@@ -2581,12 +2716,8 @@ pub fn open(page: u32) {
         );
         if !h.is_null() {
             WINDOW.store(h, Ordering::Release);
-            let radius = (40 * width / WIDTH).max(10);
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
-            if SetWindowRgn(h, region, 1) == 0 {
-                DeleteObject(region);
-            }
-            let corner = 2i32;
+            // The surface supplies its own anti-aliased edges. Disable a second DWM rim.
+            let corner = 1i32;
             windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
                 h,
                 33,
@@ -2600,6 +2731,8 @@ pub fn open(page: u32) {
                 4,
             );
             ShowWindow(h, SW_NORMAL);
+            invalidate(h);
+            UpdateWindow(h);
             UI.with_borrow(|s| {
                 if let Some(u) = s {
                     sync_timer(h, u)
@@ -2623,22 +2756,7 @@ pub fn open(page: u32) {
 pub fn check() {
     let _graphics = GraphicsToken::new();
     unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        let mut ptr = null_mut();
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: WIDTH,
-                biHeight: -HEIGHT,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
-        assert!(!bmp.is_null());
-        let prev = SelectObject(dc, bmp);
+        let mut surface = PanelSurface::new(WIDTH, HEIGHT).expect("settings pixels");
         let mut ui = Ui::new(0);
         if env::current_exe().ok().and_then(|s| {
             s.file_name()
@@ -2657,8 +2775,7 @@ pub fn check() {
                 ui.scene = i.saturating_sub(3).min(2) as u32;
                 ui.light = false;
                 ui.recolor();
-                ui.draw(dc);
-                GdiFlush();
+                surface.paint(&mut ui, None);
                 if ui.page == 3 {
                     assert_eq!(
                         ui.spots
@@ -2668,12 +2785,19 @@ pub fn check() {
                         3
                     );
                 }
-                let mut buf =
-                    std::slice::from_raw_parts(ptr.cast::<u8>(), (WIDTH * HEIGHT * 4) as usize)
-                        .to_vec();
+                let mut buf = std::slice::from_raw_parts(
+                    surface.pixels.cast::<u8>(),
+                    (WIDTH * HEIGHT * 4) as usize,
+                )
+                .to_vec();
                 for p in buf.as_chunks_mut::<4>().0 {
                     p.swap(0, 2);
-                    p[3] = 255;
+                    let alpha = p[3] as u32;
+                    if alpha > 0 && alpha < 255 {
+                        for c in &mut p[..3] {
+                            *c = ((*c as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+                        }
+                    }
                 }
                 let mut enc = png::Encoder::new(
                     OpenOptions::new()
@@ -2689,8 +2813,94 @@ pub fn check() {
                 enc.write_header().unwrap().write_image_data(&buf).unwrap();
             }
         }
-        SelectObject(dc, prev);
-        DeleteObject(bmp);
-        DeleteDC(dc);
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    #[test]
+    fn corners_follow_dpi_and_preserve_opaque_text() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let w = (WIDTH * dpi / 96) as usize;
+            let h = (HEIGHT * dpi / 96) as usize;
+            let mut p = vec![0x00385060; w * h];
+            compose_frame(&mut p, w, h, dpi, 0x677688);
+            assert_eq!(p[w * (h / 2) + w / 2], 0xff385060);
+            let r = ((20 * dpi + 48) / 96) as usize;
+            let mut partial = 0;
+            for y in 0..=r {
+                for x in 0..=r {
+                    let a = p[w * y + x] >> 24;
+                    for i in [
+                        w * y + x,
+                        w * (y + 1) - 1 - x,
+                        w * (h - 1 - y) + x,
+                        w * (h - y) - 1 - x,
+                    ] {
+                        assert_eq!(p[i] >> 24, a);
+                        assert!(
+                            [0, 8, 16]
+                                .into_iter()
+                                .all(|shift| ((p[i] >> shift) & 255) <= a)
+                        );
+                    }
+                    if a > 0 && a < 255 {
+                        partial += 1
+                    }
+                }
+            }
+            assert_eq!(p[0], 0);
+            assert_eq!(p[r] >> 24, 255);
+            assert!(partial > r / 2);
+        }
+    }
+    #[test]
+    fn layered_settings_present_full_and_partial() {
+        let _token = GraphicsToken::new();
+        unsafe {
+            let h = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                -12000,
+                -12000,
+                WIDTH,
+                HEIGHT,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!h.is_null());
+            let mut ui = Ui::new(3);
+            ui.scene = 1;
+            for dpi in [96, 120, 144, 192] {
+                ui.scale = dpi;
+                let mut s = PanelSurface::new(ui.dim(WIDTH), ui.dim(HEIGHT)).unwrap();
+                for en in [true, false] {
+                    ui.en = en;
+                    ui.light = !en;
+                    ui.recolor();
+                    s.paint(&mut ui, None);
+                    assert!(s.show(h, None), "layered settings {}", GetLastError());
+                    let left = ui.dim(ui.x(222, 586));
+                    let top = ui.dim(90);
+                    let clip = Some(RECT {
+                        left,
+                        top,
+                        right: left + ui.dim(586),
+                        bottom: top + ui.dim(116),
+                    });
+                    ui.tick += 1;
+                    s.paint(&mut ui, clip);
+                    assert!(s.show(h, clip));
+                    assert_eq!(*s.pixels, 0);
+                    assert_eq!(*s.pixels.add((s.w * top + left) as usize) >> 24, 255);
+                }
+            }
+            DestroyWindow(h);
+        }
     }
 }

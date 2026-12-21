@@ -1,8 +1,8 @@
 # Run on a Windows x64 host with Rust MSVC, Windows SDK and PowerShell 7.
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.14.1'
-$target=[IO.Directory]::CreateDirectory("$root\.local\target141").FullName
+$version='1.14.2'
+$target=[IO.Directory]::CreateDirectory("$root\.local\target142").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
 $out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
@@ -18,7 +18,7 @@ foreach($path in $paths){
  [IO.Directory]::CreateDirectory((Split-Path "$stage\$path" -Parent))|Out-Null
  [IO.File]::Copy($p.FullName,"$stage\$path")
 }
-[IO.File]::WriteAllText("$root\.local\stage141.txt",$stage)
+[IO.File]::WriteAllText("$root\.local\stage142.txt",$stage)
 $rc=Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\*\x64\rc.exe')|Sort-Object FullName -Descending|Select-Object -First 1
 if(!$rc){throw 'Windows SDK resource compiler required'}
 Push-Location -LiteralPath "$stage\GameDock"
