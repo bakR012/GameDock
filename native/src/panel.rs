@@ -704,7 +704,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.2  ·  bakR",
+            "v1.14.3  ·  bakR",
             12,
             false,
             self.muted(),
@@ -1235,7 +1235,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.2");
+        self.label(dc, y + 1, "GameDock  1.14.3");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -1621,6 +1621,13 @@ impl Ui {
                 self.t("Import theme…", "استيراد مظهر…"),
                 false,
             );
+            self.btn(
+                dc,
+                87,
+                [396, y, 180, 34],
+                self.t("Activate Key", "تفعيل مفتاح"),
+                false,
+            );
             return y + 34;
         }
         if !owned {
@@ -1629,11 +1636,11 @@ impl Ui {
                 self.t("One-time purchase", "شراء لمرة واحدة"),
                 themes::PRICES[self.scene as usize]
             );
-            self.btn(dc, 89, [211, y, 302, 34], &text, false);
+            self.btn(dc, 89, [211, y, 246, 34], &text, false);
             self.btn(
                 dc,
                 88,
-                [517, y, 302, 34],
+                [461, y, 177, 34],
                 self.t("Import theme…", "استيراد مظهر…"),
                 false,
             );
@@ -1643,8 +1650,15 @@ impl Ui {
             } else {
                 self.t("Apply to dock", "طبّق على الشريط")
             };
-            self.btn(dc, 89, [211, y, 608, 34], text, false);
+            self.btn(dc, 89, [211, y, 427, 34], text, false);
         }
+        self.btn(
+            dc,
+            87,
+            [642, y, 177, 34],
+            self.t("Activate Key", "تفعيل مفتاح"),
+            false,
+        );
         y += 42;
         let (v, p) = self.look_values();
         if self.scene == 1 {
@@ -1994,6 +2008,26 @@ impl Ui {
             84 | 85 => {
                 self.colour = id - 84;
                 return;
+            }
+            87 => {
+                let Some(scene) = license::show(h, self.en) else {
+                    return;
+                };
+                self.scene = scene;
+                self.offset = 0;
+                self.tick = 0;
+                self.preview = None;
+                self.owned = [true, themes::load(1).is_some(), themes::load(2).is_some()];
+                if self.owned[scene as usize] {
+                    set("DockScene", scene);
+                    self.info = self.t("Theme activated", "تم تفعيل المظهر").into();
+                } else {
+                    alert(
+                        h,
+                        self.t("Unable to open this licence.", "تعذّر فتح الرخصة."),
+                    );
+                    return;
+                }
             }
             88 => {
                 if let Some(p) = choose(h, true) {

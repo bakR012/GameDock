@@ -1,7 +1,7 @@
 1 ICON "GameDock-White.ico"
 1 VERSIONINFO
- FILEVERSION 1,14,2,0
- PRODUCTVERSION 1,14,2,0
+ FILEVERSION 1,14,3,0
+ PRODUCTVERSION 1,14,3,0
  FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -11,8 +11,8 @@ BEGIN
    VALUE "CompanyName", "bakR\0"
    VALUE "FileDescription", "GameDock\0"
    VALUE "ProductName", "GameDock\0"
-   VALUE "FileVersion", "1.14.2.0\0"
-   VALUE "ProductVersion", "1.14.2.0\0"
+   VALUE "FileVersion", "1.14.3.0\0"
+   VALUE "ProductVersion", "1.14.3.0\0"
    VALUE "OriginalFilename", "GameDock.exe\0"
   END
  END
@@ -20,4 +20,16 @@ BEGIN
  BEGIN
   VALUE "Translation", 0x0409, 1200
  END
+END
+
+201 DIALOGEX 0, 0, 300, 129
+STYLE 0x80c808c0
+CAPTION "GameDock"
+FONT 10, "Segoe UI"
+BEGIN
+ CTEXT "", 201, 12, 11, 276, 13
+ EDITTEXT 202, 13, 29, 274, 19, 0x500100A1
+ CTEXT "", 203, 14, 56, 272, 34
+ DEFPUSHBUTTON "Activate", 1, 89, 95, 97, 22
+ PUSHBUTTON "Cancel", 2, 191, 95, 96, 22
 END

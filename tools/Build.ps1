@@ -1,8 +1,8 @@
 # Run on a Windows x64 host with Rust MSVC, Windows SDK and PowerShell 7.
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.14.2'
-$target=[IO.Directory]::CreateDirectory("$root\.local\target142").FullName
+$version='1.14.3'
+$target=[IO.Directory]::CreateDirectory("$root\.local\target143").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
 $out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
@@ -10,7 +10,7 @@ $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml","RELEASE-$version.md",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1',
  'native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
-foreach($module in 'main','bar','bridge','artwork','steam','counter','library','panel','trace','themes','issuer','update'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','bar','bridge','artwork','steam','counter','library','panel','trace','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"
@@ -18,7 +18,7 @@ foreach($path in $paths){
  [IO.Directory]::CreateDirectory((Split-Path "$stage\$path" -Parent))|Out-Null
  [IO.File]::Copy($p.FullName,"$stage\$path")
 }
-[IO.File]::WriteAllText("$root\.local\stage142.txt",$stage)
+[IO.File]::WriteAllText("$root\.local\stage143.txt",$stage)
 $rc=Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\*\x64\rc.exe')|Sort-Object FullName -Descending|Select-Object -First 1
 if(!$rc){throw 'Windows SDK resource compiler required'}
 Push-Location -LiteralPath "$stage\GameDock"
@@ -45,7 +45,7 @@ try{
  $env:GAMEDOCK_PAYLOAD="$target\release\gamedock-native.exe"
  $hostFile="$work\GameDock.exe"
  Copy-Item -LiteralPath $env:GAMEDOCK_PAYLOAD -Destination $hostFile
- foreach($arg in '--check','--check-host','--test-panel'){Invoke-GameDockTest $hostFile $arg}
+ foreach($arg in '--check','--check-host','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
  cargo rustc --release --locked --features installer --bin GameDockSetup -- -C "link-arg=$target\Setup.res"
  if($LASTEXITCODE){throw 'Setup build failed'}
  $setup="$out\GameDock-Setup-$version.exe"

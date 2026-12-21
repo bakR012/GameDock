@@ -3,8 +3,11 @@ mod artwork;
 mod bar;
 mod bridge;
 mod counter;
+mod grant_public;
 mod issuer;
 mod library;
+mod license;
+mod license_net;
 mod panel;
 mod steam;
 mod themes;
@@ -46,6 +49,7 @@ const RESCAN: usize = 105;
 const REFIT: usize = 107;
 const PREV: usize = 108;
 const NEXT: usize = 109;
+static EXPIRY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DOCK: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 
 fn wide(s: &str) -> Vec<u16> {
@@ -472,7 +476,18 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         }
         list.truncate(1);
     }
-    let skin = std::rc::Rc::new(themes::load(setting("DockScene", 0)).unwrap_or_default());
+    let (skin, ends) = themes::owned(setting("DockScene", 0)).unwrap_or_default();
+    let skin = std::rc::Rc::new(skin);
+    EXPIRY.store(ends, Ordering::Relaxed);
+    unsafe {
+        if !dock().is_null() {
+            if ends == 0 {
+                KillTimer(dock(), 52);
+            } else {
+                SetTimer(dock(), 52, 15000, None);
+            }
+        }
+    }
     unsafe {
         while bars.len() > list.len().max(1) {
             if let Some(b) = bars.pop() {
@@ -671,6 +686,9 @@ fn main() {
         });
         std::process::exit(if ok { 0 } else { 14 })
     }
+    if arg == "--test-activation" {
+        std::process::exit(if license::check() { 0 } else { 24 })
+    }
     if arg == "--test-panel" {
         panel::check();
         return;
@@ -833,6 +851,15 @@ fn main() {
                     WM_QUIT => break 'events,
                     WM_TIMER if msg.hwnd == h => match msg.wParam {
                         1 => TIMER,
+                        52 => {
+                            let end = EXPIRY.load(Ordering::Relaxed);
+                            if end == 0 || license_net::now() < end {
+                                continue;
+                            }
+                            KillTimer(h, 52);
+                            panel::changed();
+                            APPLY
+                        }
                         2 => {
                             KillTimer(h, 2);
                             RESCAN

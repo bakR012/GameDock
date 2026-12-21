@@ -3,7 +3,7 @@
 !/.gitignore
 !/README.md
 !/LICENSE
-!/RELEASE-1.14.2.md
+!/RELEASE-1.14.3.md
 !/.github/
 !/.github/workflows/
 !/.github/workflows/release.yml
@@ -14,6 +14,9 @@
 !/native/setup/
 !/native/setup/main.rs
 !/native/src/*.rs
+!/native/src/license/
+!/native/src/license/keys.rs
+!/native/src/license/prompt.rs
 !/native/Cargo.toml
 !/native/Cargo.lock
 !/GameDock/

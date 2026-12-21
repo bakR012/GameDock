@@ -1,8 +1,8 @@
 //! Signed, data-only theme packs. Sales, authoring and signing stay outside this repository.
 use super::*;
+use crate::license_net::secure;
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::{fs, io::Cursor};
-use windows_sys::Win32::Security::Cryptography::*;
 pub const TITLES: [&str; 3] = ["Standard", "AquaDrift", "Pixel Forge"];
 pub const URL: [&str; 3] = [
     "",
@@ -60,7 +60,7 @@ pub enum Skin {
     Aqua(Image),
     Forge([u32; 15]),
 }
-fn read_pack(bytes: &[u8]) -> Option<(u32, Skin)> {
+pub(crate) fn read_pack(bytes: &[u8]) -> Option<(u32, Skin)> {
     if bytes.len() <= 72 || bytes.len() > 2_000_000 || &bytes[..7] != b"GDTHM01" {
         return None;
     }
@@ -91,42 +91,6 @@ fn read_pack(bytes: &[u8]) -> Option<(u32, Skin)> {
         _ => None,
     }
 }
-fn secure(bytes: &[u8], save: bool) -> Option<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        let ok = if save {
-            CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null_mut(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null_mut(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        };
-        if ok == 0 {
-            return None;
-        }
-        let data = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        LocalFree(out.pbData.cast());
-        Some(data)
-    }
-}
 fn local(id: u32) -> PathBuf {
     bridge::root().join("Themes").join(format!("{id}.dat"))
 }
@@ -137,6 +101,14 @@ fn bounded(file: &Path) -> Option<Vec<u8>> {
     fs::read(file).ok()
 }
 pub fn load(id: u32) -> Option<Skin> {
+    owned(id).map(|x| x.0)
+}
+pub fn owned(id: u32) -> Option<(Skin, u64)> {
+    imported(id)
+        .map(|s| (s, 0))
+        .or_else(|| crate::license::load(id))
+}
+fn imported(id: u32) -> Option<Skin> {
     if id == 0 {
         return Some(Skin::Standard);
     }
