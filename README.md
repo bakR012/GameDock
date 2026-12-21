@@ -6,6 +6,12 @@ GameDock is a native Rust game launcher for Windows. It discovers games, watches
 
 شريط ألعاب عربي وإنجليزي لويندوز. اسحب الاختصارات إلى الشريط لإضافتها وحرّك الأيقونات لترتيبها. اضغط على زر الشريط أو أيقونته بجانب الساعة لفتح الإعدادات، وبالزر الأيمن لإعادة التشغيل أو الخروج. عند التحديث اليدوي، أغلق GameDock ثم شغّل المثبّت الجديد. تبقى إعداداتك ومكتبتك على الجهاز.
 
+## GameDock 1.14.4
+
+The dock stays out of the Windows taskbar and Alt+Tab on every display, even if you enabled the old Alt+Tab option. That switch has been removed. Open Settings from the dock menu or the optional system tray icon.
+
+يبقى الدوك مخفياً من شريط مهام ويندوز وAlt+Tab على كل الشاشات، حتى لو فعّلت خيار الظهور سابقاً. أزلنا هذا الخيار. يظل بإمكانك فتح الإعدادات من قائمة الدوك أو الأيقونة الاختيارية بجانب الساعة.
+
 ## GameDock 1.14.3
 
 Open **Appearance → Activate Key** to redeem a theme on this Windows profile. You only need an internet connection to activate. GameDock sends the key, a public device key and a mask of permanently owned themes to the activation service. A time-limited key starts on first redemption. Preserve your Windows profile. A new PC or a profile reset may require another activation. Existing theme imports stay available.
@@ -36,6 +42,6 @@ When no supported stream is available, the number measures Windows desktop compo
 
 ## Build
 
-Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.3.
+Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.4.
 
 The application is GPL-3.0-only. Optional third-party theme data is distributed separately. The installer is unsigned. Compare its SHA-256 with the release manifest before opening it.

@@ -1,6 +1,6 @@
 [package]
 name = "gamedock-native"
-version = "1.14.3"
+version = "1.14.4"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"

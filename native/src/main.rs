@@ -39,6 +39,9 @@ use windows_sys::Win32::{
 };
 
 const TRAY: u32 = WM_APP + 1;
+// Every display hosts a non-activating tool window for the lifetime of the dock.
+// Never promote a dock to an app window when restoring older settings.
+const DOCK_EX_STYLE: u32 = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 const FOCUS: u32 = WM_APP + 2;
 const EVENT: u32 = WM_APP + 3;
 const OPEN: usize = 100;
@@ -476,6 +479,10 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         }
         list.truncate(1);
     }
+    if probe && let Some(first) = list.first().cloned() {
+        // Exercise a secondary dock offscreen even on a single-monitor test host.
+        list.push(first);
+    }
     let (skin, ends) = themes::owned(setting("DockScene", 0)).unwrap_or_default();
     let skin = std::rc::Rc::new(skin);
     EXPIRY.store(ends, Ordering::Relaxed);
@@ -497,7 +504,7 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         for (i, m) in list.iter().enumerate() {
             if i >= bars.len() {
                 let hwnd = CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    DOCK_EX_STYLE,
                     wide("GameDock.Host.14").as_ptr(),
                     wide("GameDock").as_ptr(),
                     WS_POPUP,
@@ -523,15 +530,6 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         for b in bars {
             b.skin = skin.clone();
             b.fit(data, probe);
-            let ex = GetWindowLongW(b.hwnd, GWL_EXSTYLE) as u32;
-            let style = if preference("ShowInSwitcher", false) {
-                (ex & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
-            } else {
-                (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
-            };
-            if ex != style {
-                SetWindowLongW(b.hwnd, GWL_EXSTYLE, style as i32);
-            }
         }
     }
 }
@@ -735,7 +733,7 @@ fn main() {
             std::process::exit(3)
         }
         let h = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            DOCK_EX_STYLE,
             class.as_ptr(),
             wide("GameDock").as_ptr(),
             WS_POPUP,
@@ -890,6 +888,21 @@ fn main() {
                         5 if probe => {
                             if !ready || IsWindowVisible(h) == 0 || !counter.test_hud(h) {
                                 std::process::exit(10)
+                            }
+                            place(&mut bars, &data, true);
+                            if bars.len() != 2 || bars[0].hwnd == bars[1].hwnd {
+                                std::process::exit(25)
+                            }
+                            for bar in &bars {
+                                ShowWindow(bar.hwnd, SW_HIDE);
+                                ShowWindow(bar.hwnd, SW_SHOWNOACTIVATE);
+                                let ex = GetWindowLongW(bar.hwnd, GWL_EXSTYLE) as u32;
+                                if IsWindowVisible(bar.hwnd) == 0
+                                    || ex & WS_EX_APPWINDOW != 0
+                                    || ex & DOCK_EX_STYLE != DOCK_EX_STYLE
+                                {
+                                    std::process::exit(26)
+                                }
                             }
                             break 'events;
                         }

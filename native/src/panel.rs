@@ -704,7 +704,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.3  ·  bakR",
+            "v1.14.4  ·  bakR",
             12,
             false,
             self.muted(),
@@ -917,15 +917,7 @@ impl Ui {
             "\u{e713}",
             204,
         );
-        self.control(
-            dc,
-            23,
-            y + 466,
-            self.t("Show dock in Alt+Tab", "إظهار الشريط في Alt+Tab"),
-            "\u{e7c4}",
-            preference("ShowInSwitcher", false),
-        );
-        y + 512
+        y + 458
     }
     fn library(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1235,7 +1227,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.3");
+        self.label(dc, y + 1, "GameDock  1.14.4");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -1849,7 +1841,6 @@ impl Ui {
                 self.focus = 1000 + self.options(id).1 as u32;
                 return;
             }
-            23 => flip("ShowInSwitcher", false),
             28 => {
                 self.more = !self.more;
                 return;
