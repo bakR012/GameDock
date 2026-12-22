@@ -2,23 +2,23 @@ name: Build reviewed Windows release
 on:
   push:
     branches: [main]
-    paths: ['RELEASE-1.14.5.md']
+    paths: ['RELEASE-1.14.6.md']
   workflow_dispatch:
     inputs:
       confirm:
-        description: Type v1.14.5 to publish GameDock
+        description: Type v1.14.6 to publish GameDock
         required: true
         type: string
 permissions:
   contents: read
 concurrency:
-  group: gamedock-release-1-14-5
+  group: gamedock-release-1-14-6
 jobs:
   build:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'Release GameDock 1.14.5') ||
-       (github.event_name == 'workflow_dispatch' && inputs.confirm == 'v1.14.5'))
+      ((github.event_name == 'push' && github.event.head_commit.message == 'Release GameDock 1.14.6') ||
+       (github.event_name == 'workflow_dispatch' && inputs.confirm == 'v1.14.6'))
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -36,6 +36,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $names = gh release list --limit 1000 --json tagName --jq '.[].tagName'
-          if ($LASTEXITCODE -or $names -contains 'v1.14.5') { throw 'Cannot create a new release for this version' }
-          gh release create v1.14.5 --latest --target $env:GITHUB_SHA --title 'GameDock 1.14.5' --notes-file RELEASE-1.14.5.md dist/1.14.5/GameDock-Setup-1.14.5.exe dist/1.14.5/GameDock-1.14.5-source.zip dist/1.14.5/SHA256SUMS.txt
+          if ($LASTEXITCODE -or $names -contains 'v1.14.6') { throw 'Cannot create a new release for this version' }
+          gh release create v1.14.6 --latest --target $env:GITHUB_SHA --title 'GameDock 1.14.6' --notes-file RELEASE-1.14.6.md dist/1.14.6/GameDock-Setup-1.14.6.exe dist/1.14.6/GameDock-1.14.6-source.zip dist/1.14.6/SHA256SUMS.txt
           if ($LASTEXITCODE) { throw 'Release failed' }

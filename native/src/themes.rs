@@ -39,8 +39,18 @@ pub const CATALOG: &[Listing] = &[
         url: "https://bakr012.itch.io/gamedock-pixel-forge",
     },
 ];
-pub fn ownership() -> [bool; CATALOG.len()] {
-    std::array::from_fn(|i| i == 0 || load(i as u32).is_some())
+pub fn ownership() -> ([bool; CATALOG.len()], Option<u64>) {
+    let mut next_expiry = None;
+    let flags = std::array::from_fn(|i| {
+        let Some((_, end)) = owned(i as u32) else {
+            return false;
+        };
+        if end != 0 {
+            next_expiry = Some(end.min(next_expiry.unwrap_or(end)));
+        }
+        true
+    });
+    (flags, next_expiry)
 }
 #[derive(Default)]
 pub struct Image {

@@ -9,6 +9,8 @@ const PREVIEW_Y: i32 = 213;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const SELECT: u32 = WM_APP + 62;
+const REFRESH_THEMES: u32 = WM_APP + 71;
+const EXPIRY_TIMER: usize = 8;
 pub fn alert(owner: HWND, text: &str) {
     unsafe {
         MessageBoxW(
@@ -205,6 +207,7 @@ struct Ui {
     spots: Vec<Spot>,
     preview: Option<(u32, themes::Image)>,
     owned: [bool; themes::CATALOG.len()],
+    next_expiry: Option<u64>,
     store: bool,
     preview_row: Option<u32>,
     owned_only: bool,
@@ -237,12 +240,12 @@ impl Ui {
             scale: 96,
             scene: setting("DockScene", 0).min((themes::CATALOG.len() - 1) as u32),
             screen: Self::display_list(),
-            owned: themes::ownership(),
             ..Default::default()
         };
         if u.mc {
             u.scan()
         }
+        u.refresh_ownership();
         u.scene = u.active();
         u.colours();
         u
@@ -758,7 +761,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.5  ·  bakR",
+            "v1.14.6  ·  bakR",
             12,
             false,
             self.muted(),
@@ -1269,7 +1272,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.5");
+        self.label(dc, y + 1, "GameDock  1.14.6");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -1751,6 +1754,29 @@ impl Ui {
             .filter(|&id| !self.owned_only || self.owned[id])
             .collect()
     }
+    fn can_add_theme(&self) -> bool {
+        self.page == 3 && !self.store && self.scene != 0 && !self.owned[self.scene as usize]
+    }
+    fn refresh_ownership(&mut self) {
+        if self.page == 3 {
+            let (owned, expiry) = themes::ownership();
+            self.next_expiry = expiry;
+            self.set_owned(owned);
+        }
+    }
+    fn set_owned(&mut self, owned: [bool; themes::CATALOG.len()]) {
+        if self.owned != owned {
+            self.owned = owned;
+            self.preview = None;
+            self.samples.clear();
+            self.reef_demo = None;
+            // Discard a pending click or key press when its target changes.
+            self.spots.clear();
+            self.focus = 0;
+            self.down = 0;
+            self.hot = 0;
+        }
+    }
     fn pick_theme(&mut self, scene: u32) {
         self.store = false;
         self.preview_row = None;
@@ -1803,7 +1829,6 @@ impl Ui {
     }
     fn market(&mut self, dc: HDC) {
         self.theme_nav(dc);
-        self.theme_actions(dc, 75, self.accent);
         let ids = self.store_ids();
         let pages = ids.len().div_ceil(STORE_ROWS).max(1);
         self.store_page = self.store_page.min(pages - 1);
@@ -2027,7 +2052,7 @@ impl Ui {
                 );
             }
         }
-        if !current {
+        if self.can_add_theme() {
             self.theme_actions(dc, y, tone);
         }
     }
@@ -2489,6 +2514,7 @@ impl Ui {
         match id {
             1..=5 => {
                 self.page = id - 1;
+                self.refresh_ownership();
                 self.pick_theme(self.active());
                 self.look_more = false;
                 self.mc = false;
@@ -2767,13 +2793,13 @@ impl Ui {
                 self.colour = id - 84;
                 return;
             }
-            87 => {
+            87 if self.can_add_theme() => {
                 let Some(scene) = license::show(h, self.en) else {
                     return;
                 };
                 self.pick_theme(scene);
                 self.reef_demo = None;
-                self.owned = themes::ownership();
+                self.refresh_ownership();
                 if self.owned[scene as usize] {
                     set("DockScene", scene);
                     self.info = self.t("Theme activated", "تم تفعيل المظهر").into();
@@ -2785,12 +2811,12 @@ impl Ui {
                     return;
                 }
             }
-            88 => {
+            88 if self.can_add_theme() => {
                 if let Some(p) = choose(h, true) {
                     if let Some(scene) = themes::import(&p) {
                         self.pick_theme(scene);
                         self.reef_demo = None;
-                        self.owned[scene as usize] = true;
+                        self.refresh_ownership();
                         set("DockScene", scene);
                         self.info = self.t("Theme installed", "تم تثبيت المظهر").into();
                     } else {
@@ -3145,6 +3171,14 @@ fn invalidate(h: HWND) {
 }
 fn sync_timer(h: HWND, u: &Ui) {
     unsafe {
+        // A non-active theme can expire while its preview or the Owned list is open.
+        KillTimer(h, EXPIRY_TIMER);
+        if u.page == 3
+            && let Some(end) = u.next_expiry
+        {
+            let ms = end.saturating_sub(license_net::now()).saturating_mul(1000);
+            SetTimer(h, EXPIRY_TIMER, ms.clamp(1, i32::MAX as u64) as u32, None);
+        }
         KillTimer(h, 7);
         if u.page == 3
             && !u.store
@@ -3170,6 +3204,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return 0;
             }
             WM_ERASEBKGND => return 1,
+            WM_SETFOCUS => {
+                PostMessageW(h, REFRESH_THEMES, 0, 0);
+                return DefWindowProcW(h, m, w, l);
+            }
             WM_DPICHANGED => {
                 let mut pos = *(l as *const RECT);
                 let mut mi = MONITORINFO {
@@ -3259,7 +3297,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDOWN
             | WM_KEYDOWN | WM_TIMER | WM_THEMECHANGED | WM_SETTINGCHANGE | WM_DISPLAYCHANGE
-            | WM_SIZE | SELECT => {}
+            | WM_SIZE | SELECT | REFRESH_THEMES => {}
             x if x == WM_APP + 70 => {}
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -3326,6 +3364,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if hit != 0 {
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 }
+            }
+            WM_TIMER if w == EXPIRY_TIMER => {
+                KillTimer(h, EXPIRY_TIMER);
+                ui.refresh_ownership();
+                sync_timer(h, &ui);
             }
             WM_TIMER => {
                 if ui.page == 3 && !ui.store && ui.scene == 1 {
@@ -3417,6 +3460,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ui.offset = 0;
                 ui.menu = 0;
                 ui.page = if ui.mc { 2 } else { (w as u32).min(4) };
+                ui.refresh_ownership();
                 ui.pick_theme(ui.active());
                 sync_timer(h, &ui);
             }
@@ -3446,10 +3490,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_SIZE => sync_timer(h, &ui),
             _ => {
-                ui.info.clear();
+                if m != REFRESH_THEMES {
+                    ui.info.clear();
+                }
                 if ui.page == 3 {
-                    ui.owned = themes::ownership();
-                    ui.samples.clear();
+                    ui.refresh_ownership();
+                    sync_timer(h, &ui);
                 }
             }
         }
@@ -3678,10 +3724,10 @@ pub fn check() {
                 if ui.store {
                     assert_eq!(ui.limit, 0);
                     assert_eq!(ui.samples.len(), ui.store_ids().len().min(STORE_ROWS));
-                    for id in [56, 87, 88, 120, 121] {
+                    for id in [56, 120, 121] {
                         assert!(ui.spots.iter().any(|s| s.id == id));
                     }
-                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 89)));
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 87..=89)));
                 } else if ui.page == 3 {
                     if ui.look_more {
                         assert_eq!(ui.limit, 0);
@@ -3699,9 +3745,13 @@ pub fn check() {
                     for id in [26, 27, 53] {
                         assert!(ui.spots.iter().any(|s| s.id == id));
                     }
-                    for id in [87, 88, 89] {
-                        assert_eq!(ui.spots.iter().any(|s| s.id == id), ui.scene != ui.active());
+                    for id in [87, 88] {
+                        assert_eq!(
+                            ui.spots.iter().any(|s| s.id == id),
+                            !ui.owned[ui.scene as usize]
+                        );
                     }
+                    assert_eq!(ui.spots.iter().any(|s| s.id == 89), ui.scene != ui.active());
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 50..=52)));
                 }
                 let mut buf = std::slice::from_raw_parts(
@@ -3738,6 +3788,52 @@ pub fn check() {
 #[cfg(test)]
 mod surface_tests {
     use super::*;
+    #[test]
+    fn activation_and_import_require_an_unowned_preview() {
+        let _token = GraphicsToken::new();
+        let mut surface = PanelSurface::new(WIDTH, HEIGHT).unwrap();
+        let all = [true; themes::CATALOG.len()];
+        for en in [true, false] {
+            let mut ui = Ui {
+                en,
+                page: 3,
+                scale: 96,
+                owned: all,
+                ..Default::default()
+            };
+            ui.recolor();
+            let has = |u: &Ui, id| u.spots.iter().any(|s| s.id == id);
+            for id in 1..themes::CATALOG.len() {
+                ui.pick_theme(id as u32);
+                let mut missing = all;
+                missing[id] = false;
+                // Ownership can change before Apply, including when a temporary grant expires.
+                for owned in [all, missing, all, missing, all] {
+                    ui.set_owned(owned);
+                    assert_eq!((ui.focus, ui.down, ui.hot), (0, 0, 0));
+                    surface.paint(&mut ui, None);
+                    assert_eq!(has(&ui, 87), !owned[id]);
+                    assert_eq!(has(&ui, 88), !owned[id]);
+                    assert_eq!(has(&ui, 89), ui.scene != ui.active());
+                    if !owned[id] {
+                        ui.focus = 87;
+                        ui.down = 88;
+                        ui.hot = 88;
+                    }
+                }
+                ui.browse();
+                for owned in [missing, all] {
+                    ui.set_owned(owned);
+                    for only in [false, true] {
+                        ui.owned_only = only;
+                        surface.paint(&mut ui, None);
+                        assert!(!has(&ui, 87) && !has(&ui, 88));
+                        assert_eq!(ui.store_ids().contains(&id), !only || owned[id]);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn store_links_stay_under_the_pointer_and_corners_match_the_card() {
         let _token = GraphicsToken::new();
