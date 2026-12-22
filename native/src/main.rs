@@ -3,6 +3,7 @@ mod artwork;
 mod bar;
 mod bridge;
 mod counter;
+mod dialog_style;
 mod grant_public;
 mod issuer;
 mod library;

@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 580;
-const SWITCH_Y: i32 = 268;
+const STORE_ROWS: usize = 3;
+const PREVIEW_Y: i32 = 213;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const SELECT: u32 = WM_APP + 62;
@@ -143,6 +144,52 @@ pub fn accent() -> u32 {
 const W: i32 = 612;
 const X: i32 = 209;
 const BOTTOM: i32 = 570;
+// Cache the raw curved edge once. The card behind it changes on hover and press.
+struct StoreSample {
+    id: usize,
+    pixels: Vec<u32>,
+    edge: Vec<(usize, u32, u32)>,
+    background: Option<u32>,
+}
+fn preview_corners(w: i32, h: i32, mut visit: impl FnMut(usize, u32)) {
+    const R: i32 = 13;
+    for dy in 1..=R {
+        for dx in 1..=R {
+            let dist = dx * dx + dy * dy;
+            if dist <= R * R {
+                continue;
+            }
+            let coverage =
+                (((R + 1) as f32 - (dist as f32).sqrt()).clamp(0., 1.) * 100.).round() as u32;
+            for x in [R - dx, w - 1 - R + dx] {
+                for y in [R - dy, h - 1 - R + dy] {
+                    visit((y * w + x) as usize, coverage);
+                }
+            }
+        }
+    }
+}
+impl StoreSample {
+    fn new(id: usize, pixels: Vec<u32>, w: i32, h: i32) -> Self {
+        let mut edge = Vec::new();
+        preview_corners(w, h, |i, coverage| edge.push((i, pixels[i], coverage)));
+        Self {
+            id,
+            pixels,
+            edge,
+            background: None,
+        }
+    }
+    fn on(&mut self, background: u32) -> &[u32] {
+        if self.background != Some(background) {
+            for &(i, original, coverage) in &self.edge {
+                self.pixels[i] = 0xff000000 | mix(background, original, coverage);
+            }
+            self.background = Some(background);
+        }
+        &self.pixels
+    }
+}
 #[derive(Default)]
 struct Ui {
     page: u32,
@@ -157,11 +204,18 @@ struct Ui {
     focus: u32,
     spots: Vec<Spot>,
     preview: Option<(u32, themes::Image)>,
-    owned: [bool; 3],
+    owned: [bool; themes::CATALOG.len()],
+    store: bool,
+    preview_row: Option<u32>,
+    owned_only: bool,
+    store_page: usize,
+    samples: Vec<StoreSample>,
     tick: i32,
     screen: Vec<Screen>,
     info: String,
     more: bool,
+    look_more: bool,
+    reef_demo: Option<(u32, bool, bool)>,
     mc: bool,
     launchers: Vec<(String, String)>,
     menu: u32,
@@ -181,23 +235,20 @@ impl Ui {
             mc: page == 5,
             en: preference("English", false),
             scale: 96,
-            scene: setting("DockScene", 0).min(2),
+            scene: setting("DockScene", 0).min((themes::CATALOG.len() - 1) as u32),
             screen: Self::display_list(),
-            owned: [true, themes::load(1).is_some(), themes::load(2).is_some()],
+            owned: themes::ownership(),
             ..Default::default()
         };
         if u.mc {
             u.scan()
         }
+        u.scene = u.active();
         u.colours();
         u
     }
     fn colours(&mut self) {
-        self.light = system_value(
-            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            "AppsUseLightTheme",
-            1,
-        ) != 0;
+        self.light = false;
         self.tint = accent();
         self.recolor();
     }
@@ -229,10 +280,10 @@ impl Ui {
         if self.light { 0x888c94 } else { 0x82848b }
     }
     fn bg(&self) -> u32 {
-        mix(if self.light { 0xf7f7f9 } else { 0x1c1d20 }, self.tint, 3)
+        mix(if self.light { 0xf7f7f9 } else { 0x0f1012 }, self.tint, 3)
     }
     fn card(&self) -> u32 {
-        mix(if self.light { 0xffffff } else { 0x292a2e }, self.tint, 2)
+        mix(if self.light { 0xffffff } else { 0x1c1e22 }, self.tint, 2)
     }
     fn surface(&self, id: u32, on: bool) -> u32 {
         if on {
@@ -250,7 +301,7 @@ impl Ui {
         } else if id != 0 && self.hot == id {
             mix(if self.light { 0xe9eaec } else { 0x414247 }, self.accent, 6)
         } else {
-            mix(if self.light { 0xf1f2f4 } else { 0x35363b }, self.tint, 3)
+            mix(if self.light { 0xf1f2f4 } else { 0x2a2c31 }, self.tint, 3)
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -382,6 +433,13 @@ impl Ui {
             });
         }
     }
+    fn tile_fill(&self, id: u32, c: u32) -> u32 {
+        if self.down == id {
+            mix(c, self.bg(), 24)
+        } else {
+            c
+        }
+    }
     fn tile(&mut self, dc: HDC, id: u32, b: [i32; 4], on: bool, c: u32) {
         let [x, y, w, h] = b;
         self.spot(id, b);
@@ -409,11 +467,7 @@ impl Ui {
             w - inset * 2,
             h - inset * 2,
             11 - inset,
-            if self.down == id {
-                mix(c, self.bg(), 24)
-            } else {
-                c
-            },
+            self.tile_fill(id, c),
         );
     }
     fn btn(&mut self, dc: HDC, id: u32, b: [i32; 4], s: &str, on: bool) {
@@ -640,7 +694,7 @@ impl Ui {
             185,
             HEIGHT,
             0,
-            mix(if self.light { 0xedeef1 } else { 0x222327 }, self.tint, 4),
+            mix(if self.light { 0xedeef1 } else { 0x17181b }, self.tint, 4),
         );
         self.box_at(dc, 19, 23, 34, 34, 10, mix(0x30323a, self.tint, 52));
         unsafe {
@@ -704,7 +758,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.4  ·  bakR",
+            "v1.14.5  ·  bakR",
             12,
             false,
             self.muted(),
@@ -713,7 +767,9 @@ impl Ui {
         self.text(
             dc,
             [210, 1, 390, 76],
-            if self.mc {
+            if self.store && self.page == 3 {
+                self.t("Theme store", "متجر المظاهر")
+            } else if self.mc {
                 "Minecraft"
             } else {
                 titles[self.page as usize]
@@ -759,9 +815,16 @@ impl Ui {
             self.fg(),
             true,
         );
+        if self.page == 3 && self.store {
+            self.start = 74;
+            self.limit = 0;
+            self.offset = 0;
+            self.market(dc);
+            return;
+        }
         self.start = if self.page == 3 {
             self.gallery(dc);
-            310
+            383
         } else {
             74
         };
@@ -784,7 +847,7 @@ impl Ui {
             3 => self.look(dc),
             _ => self.about(dc),
         };
-        if !self.info.is_empty() {
+        if self.page != 3 && !self.info.is_empty() {
             self.label(dc, y + 6, &self.info);
             y += 32
         }
@@ -884,28 +947,7 @@ impl Ui {
             preference("AlwaysOnTop", false),
         );
         self.dropdown(dc, 25, y + 302, self.t("Language", "اللغة"), "\u{e774}", 93);
-        self.spot(28, [X, y + 362, W, 38]);
-        if self.hot == 28 || self.focus == 28 {
-            self.box_at(dc, X, y + 362, W, 38, 11, self.card())
-        }
-        self.text(
-            dc,
-            [219, y + 362, 22, 38],
-            if self.more { "\u{e70e}" } else { "\u{e70d}" },
-            15,
-            false,
-            self.accent,
-            true,
-        );
-        self.text(
-            dc,
-            [246, y + 362, 490, 38],
-            self.t("More options", "خيارات إضافية"),
-            14,
-            false,
-            self.accent,
-            false,
-        );
+        self.more_link(dc, 28, y + 362, self.more);
         if !self.more {
             return y + 400;
         }
@@ -1227,7 +1269,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.4");
+        self.label(dc, y + 1, "GameDock  1.14.5");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -1334,42 +1376,108 @@ impl Ui {
         }
     }
     fn preview(&mut self, dc: HDC) {
+        let (w, h) = (586, 116);
+        let buf = self.preview_pixels(w, h);
+        bitmap(
+            dc,
+            self.dim(self.x(222, w)),
+            self.dim(PREVIEW_Y),
+            self.dim(w),
+            self.dim(h),
+            w,
+            h,
+            &buf,
+        );
+    }
+    fn preview_pixels(&mut self, w: i32, h: i32) -> Vec<u32> {
         let (v, p) = self.look_values();
         let key = self.scene * 100 + v * 10 + p;
         if self.preview.as_ref().is_none_or(|item| item.0 != key) {
             self.preview = themes::preview(self.scene, v, p).map(|img| (key, img));
         }
-        let (w, h) = (586, 116);
+        let sample = w < 586;
         let bg = 0xff000000 | self.card();
         let mut buf = vec![bg; (w * h) as usize];
-        let paint = bar::paint_for(self.light, self.tint);
+
         let mut put = |x: i32, y: i32, pixel: u32| {
             if (0..w).contains(&x) && (0..h).contains(&y) {
                 let dst = &mut buf[(y * w + x) as usize];
                 *dst = bar::over(pixel, *dst)
             }
         };
-        if let Some((_, img)) = &self.preview {
+
+        if self.scene == 0 {
+            let paint = bar::paint_for(bar::windows_light(), self.tint);
+            let (width, height) = if sample {
+                (w - 42, 47)
+            } else {
+                let pct = bar::size_percent(setting("DockSize", 2));
+                let width = ((setting("VisibleCount", 12).clamp(1, 24) as i32 * 35 + 72) * pct
+                    / 100)
+                    .min(w - 22);
+                (width, 60 * pct / 100)
+            };
+            let (l, t) = ((w - width) / 2, (h - height) / 2);
+            for y in 0..h {
+                for x in 0..w {
+                    let horizon = (y as f32 / h as f32 * 100.) as u32;
+                    let mut c = mix(0x19223a, 0x56728a, horizon);
+                    let rise = (x as f32 * 0.009).sin() * 14.;
+                    if y as f32 > 61. + rise {
+                        c = mix(c, 0x141929, 45)
+                    }
+                    if y as f32 > 76. + (x as f32 * 0.011 + 2.6).sin() * 9. {
+                        c = mix(c, 0x141927, 55)
+                    }
+                    let (px, py) = (x - l, y - t);
+                    let dx = (16 - px.min(width - 1 - px)).max(0);
+                    let dy = (16 - py.min(height - 1 - py)).max(0);
+                    let dist = dx * dx + dy * dy;
+                    if dist <= 256 {
+                        let mut base = bar::over(paint.at(px, width - 1), 0xff000000 | c);
+                        if dist > 225 {
+                            base = bar::over(0x36363636, base)
+                        }
+                        put(x, y, base)
+                    } else {
+                        put(x, y, 0xff000000 | c)
+                    }
+                }
+            }
+        } else if let Some((_, img)) = &self.preview {
             if self.scene == 1 {
                 for y in 0..h {
                     for x in 0..w {
                         put(x, y, img.at(x * 468 / w, y * 78 / h))
                     }
                 }
-                let t = self.tick as f64 * 0.08;
-                for i in 0..3 {
-                    let z = (t / (13 + i * 4) as f64 + 0.16 + 0.34 * i as f64) % 2.;
-                    let flip = (i == 1) ^ (z > 1.);
-                    let u = if i == 1 {
+                let (density, moving, bubbles) = self.reef_controls();
+                let t = if moving { self.tick as f64 * 0.08 } else { 0. };
+                if bubbles {
+                    for i in 0..10 {
+                        let left = w * (i * 2 + 1) / 20 + (4. * (t + i as f64).sin()) as i32;
+                        let top =
+                            h - 10 - ((i * 47 + (t * (8. + (i % 4) as f64)) as i32) % (h - 13));
+                        for (dx, dy) in [(0, 0), (1, -1), (2, 0), (2, 1), (1, 2), (0, 1)] {
+                            put(left + dx, top + dy, 0x70506970)
+                        }
+                    }
+                }
+                let n = [1, 3, 5][density.saturating_sub(1).min(2) as usize];
+                for i in 0..n {
+                    let z = (t / (13 + i * 4) as f64 + [0.16, 0.5, 0.84, 0.64, 0.28][i]) % 2.;
+                    let flip = (i % 2 == 1) ^ (z > 1.);
+                    let u = if i % 2 == 1 {
                         (z - 1.).abs()
                     } else {
                         1. - (z - 1.).abs()
                     };
                     let left = (u * (w - 42) as f64).round() as i32 + 2;
-                    let top = (h as f64 * [0.23, 0.68, 0.28][i] + 3. * (i as f64 + t * 1.8).sin())
-                        .round() as i32
+                    let top = (h as f64 * [0.23, 0.68, 0.28, 0.55, 0.73][i]
+                        + 3. * (i as f64 + t * 1.8).sin())
+                    .round() as i32
                         - 12;
-                    let sx = (i as i32 * 4 + (t * 6.) as i32 % 4) * 38;
+                    let sx = ((i % 3) as i32 * 4 + (t * 6.) as i32 % 4) * 38;
                     for y in 0..24 {
                         for x in 0..38 {
                             put(
@@ -1381,90 +1489,588 @@ impl Ui {
                     }
                 }
             } else {
-                for i in 0..7 {
-                    for y in 0..72 {
-                        for x in 0..72 {
+                // A centred sample keeps each bevel readable even on long docks.
+                let count = if sample {
+                    5
+                } else {
+                    setting("VisibleCount", 12).clamp(1, 7) as i32
+                };
+                let tile = if sample {
+                    (w - 12) / count
+                } else {
+                    (78 * bar::size_percent(setting("DockSize", 2)) / 100).min((w - 12) / count)
+                };
+                let cast = img.at(44 + 21, 40);
+                for y in 0..h {
+                    for x in 0..w {
+                        let edge = (2 * x - w).abs() * 100 / w;
+                        let light =
+                            (100 - edge).max(0) * (100 - (2 * y - h).abs() * 100 / h).max(0) / 540;
+                        let ground = mix(0x0e1118, cast, light as u32);
+                        put(x, y, 0xff000000 | ground);
+                    }
+                }
+                for i in 0..count {
+                    for y in 0..tile {
+                        for x in 0..tile {
                             put(
-                                (w - 7 * 72) / 2 + i * 72 + x,
-                                22 + y,
-                                img.at(if i == 3 { 44 } else { 0 } + x * 44 / 72, y * 44 / 72),
+                                (w - count * tile) / 2 + i * tile + x,
+                                (h - tile) / 2 + y,
+                                img.at(
+                                    if i == count / 2 { 44 } else { 0 } + x * 44 / tile,
+                                    y * 44 / tile,
+                                ),
                             )
                         }
                     }
                 }
             }
-        } else {
-            for x in 0..w {
-                for y in 25..91 {
-                    put(x, y, paint.at(x, w - 1))
+        }
+        if !sample {
+            preview_corners(w, h, |i, coverage| {
+                buf[i] = 0xff000000 | mix(bg, buf[i], coverage)
+            });
+        }
+        buf
+    }
+
+    fn appearance_accent(&self, scene: u32) -> u32 {
+        match scene {
+            1 => {
+                if self.light {
+                    0x006e8a
+                } else {
+                    0x67d9f5
+                }
+            }
+            2 => {
+                if self.light {
+                    0x7c4531
+                } else {
+                    0xffbf85
+                }
+            }
+            _ => {
+                if self.light {
+                    0x285983
+                } else {
+                    mix(0x98caff, self.accent, 32)
                 }
             }
         }
-        let pad = if self.scene == 0 { 25 } else { 0 };
-        for y in pad..h - pad {
-            for x in 0..w {
-                let dx = (13 - x.min(w - 1 - x)).max(0);
-                let dy = (13 + pad - y.min(h - 1 - y)).max(0);
-                let dist = dx * dx + dy * dy;
-                if dist > 13 * 13 {
-                    let ix = (y * w + x) as usize;
-                    let n = ((14. - (dist as f32).sqrt()).clamp(0., 1.) * 100.) as u32;
-                    buf[ix] = 0xff000000 | mix(bg, buf[ix], n)
-                }
-            }
+    }
+    // One track for each global control. Painting and pointer hit tests share the same stops.
+    fn track(id: u32) -> (i32, i32) {
+        match id {
+            27 => (252, 216),
+            26 => (562, 216),
+            _ => (219, 592),
         }
-        bitmap(
+    }
+    fn dock_slider(&mut self, dc: HDC, id: u32) {
+        let y = 123;
+        let size = id == 27;
+        let x = if size { X } else { X + 310 };
+        let (origin, span) = Self::track(id);
+        let (_, n, min, max) = self.slide_info(id);
+        let accent = self.accent;
+        self.box_at(dc, x, y, 302, 70, 14, self.card());
+        self.text(
             dc,
-            self.dim(self.x(222, w)),
-            self.dim(90),
-            self.dim(w),
-            self.dim(h),
-            w,
-            h,
-            &buf,
-        )
+            [x + 15, y + 7, 19, 21],
+            if size { "\u{e740}" } else { "\u{e80a}" },
+            14,
+            false,
+            self.muted(),
+            true,
+        );
+        self.text(
+            dc,
+            [x + 41, y + 6, 155, 23],
+            if size {
+                self.t("Dock size", "حجم الشريط")
+            } else {
+                self.t("Visible icons", "الأيقونات الظاهرة")
+            },
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        let nudge = if size { 110 } else { 112 };
+        if size {
+            let name = [
+                self.t("Mini", "مصغّر"),
+                self.t("Compact", "صغير"),
+                self.t("Classic", "عادي"),
+                self.t("Large", "كبير"),
+                self.t("Wide", "واسع"),
+            ][n as usize];
+            self.text(dc, [x + 200, y + 6, 90, 23], name, 12, true, accent, true);
+        } else {
+            for i in 0..6 {
+                let enabled = n as i32 > i * 4;
+                self.box_at(
+                    dc,
+                    x + 222 + i * 11,
+                    y + 14,
+                    8,
+                    8,
+                    2,
+                    if enabled {
+                        accent
+                    } else {
+                        self.surface(0, false)
+                    },
+                );
+            }
+        }
+        for (cmd, left, sign) in [(nudge, x + 8, "\u{e738}"), (nudge + 1, x + 267, "\u{e710}")] {
+            self.spot(cmd, [left, y + 31, 27, 29]);
+            if self.hot == cmd || self.focus == cmd {
+                self.box_at(dc, left, y + 32, 27, 26, 8, self.surface(cmd, false))
+            }
+            self.text(dc, [left, y + 31, 27, 29], sign, 12, false, self.fg(), true);
+        }
+        let active = self.hot == id || self.focus == id || self.down == id;
+        self.spot(id, [origin - 8, y + 31, span + 16, 30]);
+        let idx = (n - min) as i32;
+        let end = (max - min) as i32;
+        for i in 0..=end {
+            let line = origin + (span * i + end / 2) / end;
+            let color = if i <= idx {
+                accent
+            } else {
+                mix(self.card(), self.muted(), 40)
+            };
+            if size {
+                if i < end {
+                    self.box_at(
+                        dc,
+                        line,
+                        y + 44,
+                        span / end + 1,
+                        3,
+                        1,
+                        if i < idx {
+                            accent
+                        } else {
+                            mix(self.card(), self.muted(), 34)
+                        },
+                    )
+                }
+                self.box_at(dc, line - 3, y + 42, 7, 7, 3, color);
+            } else {
+                self.box_at(dc, line - 2, y + 40, 5, 11, 2, color);
+            }
+        }
+        let thumb = origin + (span * idx + end / 2) / end;
+        self.box_at(
+            dc,
+            thumb - 8,
+            y + 37,
+            17,
+            17,
+            8,
+            if active { 0xffffff } else { accent },
+        );
+        self.box_at(
+            dc,
+            thumb - 4,
+            y + 41,
+            9,
+            9,
+            4,
+            if active { accent } else { self.card() },
+        );
+    }
+    fn theme_name(&self, index: usize) -> &'static str {
+        if index == 0 {
+            self.t("Standard", "العادي")
+        } else {
+            themes::CATALOG[index].title
+        }
+    }
+    // The shop and both back actions share one target, including in RTL layouts.
+    fn theme_nav(&mut self, dc: HDC) {
+        let id = if self.store { 56 } else { 53 };
+        let back = self.store || self.preview_row.is_some();
+        let title = if self.store {
+            self.t("Appearance", "المظهر")
+        } else if back {
+            self.t("Back to store", "العودة للمتجر")
+        } else {
+            self.t("Theme store", "متجر المظاهر")
+        };
+        let fill = if self.hot == id || self.focus == id {
+            self.surface(id, true)
+        } else {
+            self.card()
+        };
+        self.tile(dc, id, [X, 73, 174, 36], false, fill);
+        let glyph = if !back {
+            "\u{e719}"
+        } else if self.en {
+            "\u{e72b}"
+        } else {
+            "\u{e72a}"
+        };
+        self.text(
+            dc,
+            [X + 10, 73, 24, 36],
+            glyph,
+            16,
+            false,
+            self.accent,
+            true,
+        );
+        self.text(
+            dc,
+            [X + 43, 73, if back { 126 } else { 108 }, 36],
+            title,
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        if !back {
+            self.text(
+                dc,
+                [X + 143, 73, 22, 36],
+                if self.en { "\u{e76c}" } else { "\u{e76b}" },
+                11,
+                false,
+                self.muted(),
+                true,
+            );
+        }
+    }
+    fn store_ids(&self) -> Vec<usize> {
+        (1..themes::CATALOG.len())
+            .chain([0])
+            .filter(|&id| !self.owned_only || self.owned[id])
+            .collect()
+    }
+    fn pick_theme(&mut self, scene: u32) {
+        self.store = false;
+        self.preview_row = None;
+        self.samples.clear();
+        self.scene = scene;
+        self.look_more = false;
+        self.offset = 0;
+        self.tick = 0;
+        self.preview = None;
+        self.hot = 0;
+        self.focus = 0;
+    }
+    fn browse(&mut self) {
+        self.store = true;
+        let row = self.preview_row.take();
+        self.look_more = false;
+        self.offset = 0;
+        self.preview = None;
+        self.samples.clear();
+        self.hot = 0;
+        self.focus = if self.focus != 0 {
+            row.unwrap_or(56)
+        } else {
+            0
+        };
+    }
+    fn sample(&mut self, dc: HDC, id: usize, y: i32, background: u32) {
+        const SW: i32 = 266;
+        const SH: i32 = 92;
+        if !self.samples.iter().any(|s| s.id == id) {
+            let mut demo = Ui {
+                scene: id as u32,
+                tint: self.tint,
+                accent: self.accent,
+                light: self.light,
+                owned: self.owned,
+                reef_demo: Some((2, false, true)),
+                demo: [0, 0, 1, 1],
+                ..Default::default()
+            };
+            let buf = demo.preview_pixels(SW, SH);
+            self.samples.push(StoreSample::new(id, buf, SW, SH));
+        }
+        let x = self.dim(self.x(221, SW));
+        let y = self.dim(y);
+        let (w, h) = (self.dim(SW), self.dim(SH));
+        if let Some(image) = self.samples.iter_mut().find(|s| s.id == id) {
+            bitmap(dc, x, y, w, h, SW, SH, image.on(background));
+        }
+    }
+    fn market(&mut self, dc: HDC) {
+        self.theme_nav(dc);
+        self.theme_actions(dc, 75, self.accent);
+        let ids = self.store_ids();
+        let pages = ids.len().div_ceil(STORE_ROWS).max(1);
+        self.store_page = self.store_page.min(pages - 1);
+        for (n, x, w, label) in [
+            (120, 209, 112, self.t("All themes", "كل المظاهر")),
+            (121, 326, 107, self.t("Owned", "مظاهري")),
+        ] {
+            let on = self.owned_only == (n == 121);
+            self.tile(
+                dc,
+                n,
+                [x, 120, w, 33],
+                false,
+                if on || self.hot == n {
+                    self.surface(n, on)
+                } else {
+                    self.bg()
+                },
+            );
+            self.text(
+                dc,
+                [x, 120, w, 33],
+                label,
+                14,
+                on,
+                if on { self.fg() } else { self.muted() },
+                true,
+            );
+            if on {
+                self.box_at(dc, x + (w - 36) / 2, 151, 36, 3, 1, self.accent);
+            }
+        }
+        if pages > 1 {
+            self.text(
+                dc,
+                [690, 120, 77, 33],
+                &format!("{} / {}", self.store_page + 1, pages),
+                13,
+                false,
+                self.muted(),
+                true,
+            );
+            if self.store_page > 0 {
+                self.btn(
+                    dc,
+                    58,
+                    [651, 120, 35, 33],
+                    if self.en { "‹" } else { "›" },
+                    false,
+                );
+            }
+            if self.store_page + 1 < pages {
+                self.btn(
+                    dc,
+                    59,
+                    [777, 120, 35, 33],
+                    if self.en { "›" } else { "‹" },
+                    false,
+                );
+            }
+        }
+        let active = self.active() as usize;
+        for (pos, &id) in ids
+            .iter()
+            .skip(self.store_page * STORE_ROWS)
+            .take(STORE_ROWS)
+            .enumerate()
+        {
+            let y = 166 + pos as i32 * 131;
+            let cmd = 50 + pos as u32;
+            let item = &themes::CATALOG[id];
+            let c = if self.hot == cmd {
+                self.surface(cmd, false)
+            } else {
+                self.card()
+            };
+            self.tile(dc, cmd, [X, y, W, 120], false, c);
+            self.sample(dc, id, y + 14, self.tile_fill(cmd, c));
+            self.text(
+                dc,
+                [505, y + 12, 270, 29],
+                self.theme_name(id),
+                18,
+                true,
+                self.fg(),
+                false,
+            );
+            self.text(
+                dc,
+                [505, y + 43, 283, 22],
+                item.description[usize::from(!self.en)],
+                13,
+                false,
+                self.muted(),
+                false,
+            );
+            let (badge, tint) = if id == active {
+                (self.t("Active", "مفعّل"), 0x80e5bd)
+            } else if self.owned[id] {
+                (self.t("Owned", "مملوك"), self.accent)
+            } else {
+                (item.price, self.appearance_accent(id as u32))
+            };
+            self.box_at(dc, 505, y + 76, 83, 29, 12, mix(c, tint, 14));
+            self.text(
+                dc,
+                [505, y + 76, 83, 29],
+                badge,
+                if self.owned[id] { 13 } else { 16 },
+                true,
+                tint,
+                true,
+            );
+            self.text(
+                dc,
+                [687, y + 74, 89, 33],
+                self.t("Preview", "معاينة"),
+                13,
+                false,
+                self.fg(),
+                true,
+            );
+            self.text(
+                dc,
+                [776, y + 74, 22, 33],
+                if self.en { "\u{e76c}" } else { "\u{e76b}" },
+                12,
+                false,
+                self.muted(),
+                true,
+            );
+        }
     }
     fn gallery(&mut self, dc: HDC) {
-        self.box_at(dc, X, 77, W, 177, 16, self.card());
+        self.theme_nav(dc);
+        self.dock_slider(dc, 27);
+        self.dock_slider(dc, 26);
+        self.box_at(dc, X, 205, W, 172, 16, self.card());
         self.preview(dc);
         let i = self.scene as usize;
         let owned = self.owned[i];
         let current = self.active() == self.scene;
-        let name = if i == 0 {
-            self.t("Standard dock", "الشريط العادي").to_owned()
-        } else if owned {
-            themes::TITLES[i].into()
-        } else {
-            format!("{}   ·   {}", themes::TITLES[i], themes::PRICES[i])
-        };
-        self.text(dc, [225, 214, 440, 27], &name, 17, true, self.fg(), false);
-        let state = if current {
-            self.t("Active", "مفعّل")
-        } else if owned {
-            self.t("Available", "متاح")
-        } else {
-            self.t("Preview", "معاينة")
-        };
-        self.text(dc, [742, 214, 74, 27], state, 13, true, self.accent, true);
-        for j in 0..3 {
-            self.btn(
+        let name = self.theme_name(i);
+        let tone = self.appearance_accent(self.scene);
+        let y = 335;
+        self.text(dc, [224, y, 119, 32], name, 18, true, self.fg(), false);
+        let bx = 333;
+        if current {
+            let c = if self.light { 0x06744c } else { 0x80e5bd };
+            self.box_at(dc, bx, y + 3, 88, 26, 13, mix(self.card(), c, 12));
+            self.text(dc, [bx + 8, y + 3, 16, 26], "\u{e73e}", 12, true, c, true);
+            self.text(
                 dc,
-                50 + j as u32,
-                [211 + 204 * j as i32, SWITCH_Y, 200, 35],
-                if j == 0 {
-                    self.t("Standard", "العادي")
+                [bx + 24, y + 3, 58, 26],
+                self.t("Active", "مفعّل"),
+                13,
+                true,
+                c,
+                true,
+            );
+        } else {
+            let w = if owned { 96 } else { 123 };
+            self.tile(
+                dc,
+                89,
+                [bx, y, w, 32],
+                false,
+                if self.hot == 89 {
+                    mix(tone, 0xffffff, 18)
                 } else {
-                    themes::TITLES[j]
+                    tone
                 },
-                j == i,
-            )
+            );
+            let ink = if self.light { 0xffffff } else { 0x10131a };
+            self.text(
+                dc,
+                [bx + 9, y, 20, 32],
+                if owned { "\u{e73e}" } else { "\u{e7bf}" },
+                15,
+                true,
+                ink,
+                true,
+            );
+            if owned {
+                self.text(
+                    dc,
+                    [bx + 29, y, 60, 32],
+                    self.t("Apply", "تطبيق"),
+                    14,
+                    true,
+                    ink,
+                    true,
+                );
+            } else {
+                self.text(
+                    dc,
+                    [bx + 29, y, 34, 32],
+                    self.t("Buy", "شراء"),
+                    13,
+                    true,
+                    ink,
+                    true,
+                );
+                self.text(
+                    dc,
+                    [bx + 62, y, 56, 32],
+                    themes::CATALOG[i].price,
+                    17,
+                    true,
+                    ink,
+                    true,
+                );
+                self.text(
+                    dc,
+                    [bx + 127, y, 93, 32],
+                    self.t("One-time", "دفعة واحدة"),
+                    12,
+                    false,
+                    self.muted(),
+                    true,
+                );
+            }
+        }
+        if !current {
+            self.theme_actions(dc, y, tone);
+        }
+    }
+    fn theme_actions(&mut self, dc: HDC, y: i32, tone: u32) {
+        for (id, x, w, glyph, title) in [
+            (
+                87,
+                565,
+                131,
+                "\u{e8d7}",
+                self.t("Activate key", "تفعيل مفتاح"),
+            ),
+            (88, 703, 104, "\u{e8b5}", self.t("Import", "استيراد")),
+        ] {
+            self.tile(dc, id, [x, y, w, 32], false, self.surface(id, false));
+            self.text(
+                dc,
+                [x + 8, y, 23, 32],
+                glyph,
+                14,
+                false,
+                if id == 87 { tone } else { self.muted() },
+                true,
+            );
+            self.text(
+                dc,
+                [x + 29, y, w - 35, 32],
+                title,
+                13,
+                true,
+                self.fg(),
+                true,
+            );
         }
     }
     fn active(&self) -> u32 {
-        let scene = setting("DockScene", 0).min(2);
+        let scene = setting("DockScene", 0).min((themes::CATALOG.len() - 1) as u32);
         if self.owned[scene as usize] { scene } else { 0 }
     }
     fn slide_info(&self, id: u32) -> (String, u32, u32, u32) {
+        if id == 27 {
+            return ("DockSize".into(), setting("DockSize", 2).min(4), 0, 4);
+        }
         if id == 26 {
             return (
                 "VisibleCount".into(),
@@ -1507,247 +2113,335 @@ impl Ui {
     }
     fn slide_to(&self, id: u32, x: i32) {
         let (key, v, min, max) = self.slide_info(id);
-        let dx = (self.x(x, 0) - 219).clamp(0, 592) as u32;
-        let n = min + ((max - min) * dx + 296) / 592;
+        let (start, span) = Self::track(id);
+        let dx = (self.x(x, 0) - start).clamp(0, span) as u32;
+        let n = min + (dx * (max - min) + span as u32 / 2) / span as u32;
         if v != n {
             bridge::set(&key, n);
             post(APPLY)
         }
     }
-    fn look(&mut self, dc: HDC) -> i32 {
-        let mut y = 317 - self.offset;
-        let owned = self.owned[self.scene as usize];
-        if self.scene == 0 {
-            if self.active() != 0 {
-                self.btn(
-                    dc,
-                    89,
-                    [211, y, 608, 34],
-                    self.t("Apply standard dock", "تفعيل الشريط العادي"),
-                    false,
-                );
-                y += 42
-            }
-            let ix = (setting("Theme", 3).min(3) + 1) % 4;
-            self.section(
-                dc,
-                y,
-                self.t("Dock color", "لون الشريط"),
-                60,
-                &[
-                    (
-                        self.t("Windows", "حسب ويندوز"),
-                        if self.en { 83 } else { 105 },
-                    ),
-                    (self.t("Transparent", "شفاف"), 100),
-                    (self.t("Black", "أسود"), 60),
-                    (self.t("Custom", "مخصّص"), 76),
-                ],
-                ix as usize,
-            );
-            y += 94;
-            if ix == 3 {
-                let grad = preference("Gradient", true);
-                self.section(
-                    dc,
-                    y,
-                    self.t("Dock fill", "تعبئة الشريط"),
-                    79,
-                    &[
-                        (self.t("One color", "لون واحد"), 102),
-                        (self.t("Two-color gradient", "تدرّج بلونين"), 159),
-                    ],
-                    grad as usize,
-                );
-                y += 94;
-                if grad {
-                    self.section(
-                        dc,
-                        y,
-                        self.t("Edit color", "تعديل اللون"),
-                        84,
-                        &[
-                            (self.t("First color", "اللون الأول"), 108),
-                            (self.t("Second color", "اللون الثاني"), 114),
-                        ],
-                        self.colour as usize,
-                    );
-                    y += 94
-                }
-                let pal = bar::paint_for(self.light, self.tint);
-                let stripe: Vec<_> = (0..606)
-                    .map(|x| bar::over(pal.at(x, 605), 0xff000000 | self.bg()))
-                    .collect();
-                bitmap(
-                    dc,
-                    self.dim(self.x(212, 606)),
-                    self.dim(y + 4),
-                    self.dim(606),
-                    self.dim(15),
-                    606,
-                    1,
-                    &stripe,
-                );
-                y += 24;
-                for (id, title) in [
-                    (81, self.t("Hue", "درجة اللون")),
-                    (82, self.t("Saturation", "التشبّع")),
-                    (83, self.t("Brightness", "السطوع")),
-                ] {
-                    self.slide(dc, y, id, title, if id == 81 { "°" } else { "%" });
-                    y += 56
-                }
-            }
-            self.slide(
-                dc,
-                y + 1,
-                26,
-                self.t("Visible icons", "عدد الأيقونات الظاهرة"),
-                "",
-            );
-            y += 63;
-            self.btn(
-                dc,
-                88,
-                [211, y, 180, 34],
-                self.t("Import theme…", "استيراد مظهر…"),
-                false,
-            );
-            self.btn(
-                dc,
-                87,
-                [396, y, 180, 34],
-                self.t("Activate Key", "تفعيل مفتاح"),
-                false,
-            );
-            return y + 34;
-        }
-        if !owned {
-            let text = format!(
-                "{}   {}",
-                self.t("One-time purchase", "شراء لمرة واحدة"),
-                themes::PRICES[self.scene as usize]
-            );
-            self.btn(dc, 89, [211, y, 246, 34], &text, false);
-            self.btn(
-                dc,
-                88,
-                [461, y, 177, 34],
-                self.t("Import theme…", "استيراد مظهر…"),
-                false,
-            );
-        } else {
-            let text = if self.active() == self.scene {
-                self.t("Use standard dock", "إرجاع الشكل العادي")
-            } else {
-                self.t("Apply to dock", "طبّق على الشريط")
-            };
-            self.btn(dc, 89, [211, y, 427, 34], text, false);
-        }
-        self.btn(
+
+    fn reef_controls(&self) -> (u32, bool, bool) {
+        self.reef_demo.unwrap_or_else(|| {
+            (
+                setting("ReefDensity", 2).clamp(1, 3),
+                preference("ReefMotion", true),
+                preference("ReefBubbles", true),
+            )
+        })
+    }
+    fn choices(&mut self, dc: HDC, y: i32, title: &str, id: u32, opts: &[(&str, u32)], ix: usize) {
+        self.box_at(dc, X, y, W, 56, 13, self.card());
+        let start = if opts.len() == 4 { 333 } else { 366 };
+        self.text(
             dc,
-            87,
-            [642, y, 177, 34],
-            self.t("Activate Key", "تفعيل مفتاح"),
+            [224, y, start - 230, 56],
+            title,
+            14,
+            true,
+            self.fg(),
             false,
         );
-        y += 42;
-        let (v, p) = self.look_values();
-        if self.scene == 1 {
-            let opts = if owned {
-                [
-                    (self.t("Ocean · Saltwater", "البحر · مياه مالحة"), 152),
-                    (self.t("River · Freshwater", "النهر · مياه عذبة"), 153),
-                ]
+        let step = (816 - start) / opts.len() as i32;
+        for (j, &(label, color)) in opts.iter().enumerate() {
+            let x = start + j as i32 * step;
+            let w = step - 6;
+            let n = id + j as u32;
+            let on = j == ix;
+            let hot = self.hot == n || self.focus == n;
+            let habitat = id == 64;
+            let fill = if habitat {
+                mix(self.card(), color, if on { 46 } else { 18 })
             } else {
-                [
-                    (self.t("Ocean", "البحر"), 77),
-                    (self.t("River", "النهر"), 70),
-                ]
+                mix(self.card(), color, if on { 21 } else { 7 })
             };
-            self.section(dc, y, self.t("Habitat", "البيئة"), 64, &opts, v as usize);
-            y += 94;
-            self.section(
-                dc,
-                y,
-                self.t("Water palette", "لون الماء"),
-                70,
-                &[
-                    (
-                        if v == 0 {
-                            self.t("Lagoon", "بحيرة ساحلية")
+            let inner = if hot { mix(fill, self.fg(), 9) } else { fill };
+            self.spot(n, [x, y + 9, w, 38]);
+            if on || hot {
+                self.box_at(
+                    dc,
+                    x,
+                    y + 9,
+                    w,
+                    38,
+                    10,
+                    if hot {
+                        self.fg()
+                    } else {
+                        mix(inner, color, 78)
+                    },
+                )
+            }
+            self.box_at(dc, x + 1, y + 10, w - 2, 36, 9, inner);
+            if habitat {
+                let icon_x = x + 13;
+                for k in 0..10 {
+                    let rise = [0, 1, 2, 1, 0, -1, -2, -1, 0, 1][k];
+                    self.box_at(dc, icon_x + 2 * k as i32, y + 24 + rise, 3, 3, 1, color);
+                    self.box_at(
+                        dc,
+                        icon_x + 2 * k as i32,
+                        y + 29 + rise,
+                        3,
+                        3,
+                        1,
+                        mix(inner, color, 72),
+                    );
+                }
+            } else {
+                self.box_at(dc, x + 10, y + 21, 14, 14, 7, mix(color, self.fg(), 20));
+                self.box_at(dc, x + 11, y + 22, 12, 12, 6, color);
+                if on {
+                    self.box_at(
+                        dc,
+                        x + 15,
+                        y + 26,
+                        4,
+                        4,
+                        2,
+                        if color == 0x151518 {
+                            0xffffff
                         } else {
-                            self.t("Spring", "ينبوع")
+                            0x101726
                         },
-                        108,
-                    ),
-                    (self.t("Dusk", "غسق"), 69),
-                    (self.t("Jade", "يشم"), 64),
-                ],
-                p as usize,
+                    )
+                }
+            }
+            let pad = if habitat { 33 } else { 24 };
+            self.text(
+                dc,
+                [x + pad, y + 8, w - pad - 5, 40],
+                label,
+                if opts.len() == 4 { 13 } else { 14 },
+                on,
+                self.fg(),
+                true,
             );
-            y += 94;
-            if owned {
-                self.section(
+        }
+    }
+    fn more_link(&mut self, dc: HDC, id: u32, y: i32, expanded: bool) {
+        self.spot(id, [X, y, W, 38]);
+        if self.hot == id || self.focus == id {
+            self.box_at(dc, X, y, W, 38, 11, self.card())
+        }
+        self.text(
+            dc,
+            [219, y, 22, 38],
+            if expanded { "\u{e70e}" } else { "\u{e70d}" },
+            15,
+            false,
+            self.accent,
+            true,
+        );
+        self.text(
+            dc,
+            [246, y, 490, 38],
+            self.t("More options", "خيارات إضافية"),
+            14,
+            false,
+            self.accent,
+            false,
+        );
+    }
+    fn look(&mut self, dc: HDC) -> i32 {
+        let y = 387 - self.offset;
+        let (v, p) = self.look_values();
+        let mut end = match self.scene {
+            0 => {
+                let ix = (setting("Theme", 3).min(3) + 1) % 4;
+                self.choices(
                     dc,
                     y,
-                    self.t("School size", "عدد الأسماك"),
-                    76,
+                    self.t("Dock color", "لون الشريط"),
+                    60,
                     &[
-                        (self.t("Sparse", "قليل"), 82),
-                        (self.t("Medium", "متوسط"), 92),
-                        (self.t("Full", "كثيف"), 62),
+                        (self.t("Windows", "ويندوز"), self.appearance_accent(0)),
+                        (self.t("Clear", "شفاف"), 0xa7b4bf),
+                        (self.t("Black", "أسود"), 0x151518),
+                        (self.t("Custom", "مخصّص"), 0xbf9cf2),
                     ],
-                    setting("ReefDensity", 2).clamp(1, 3) as usize - 1,
+                    ix as usize,
                 );
-                self.control(
-                    dc,
-                    74,
-                    y + 94,
-                    self.t("Aquarium motion", "حركة الحوض"),
-                    "",
-                    preference("ReefMotion", true),
-                );
-                self.control(
-                    dc,
-                    75,
-                    y + 148,
-                    self.t("Air bubbles", "فقاعات الهواء"),
-                    "",
-                    preference("ReefBubbles", true),
-                );
-                y += 194;
+                let mut pos = y + 64;
+                if ix == 3 {
+                    let grad = preference("Gradient", true);
+                    self.choices(
+                        dc,
+                        pos,
+                        self.t("Dock fill", "تعبئة الشريط"),
+                        79,
+                        &[
+                            (self.t("Solid", "لون واحد"), 0x9ebefe),
+                            (self.t("Gradient", "تدرّج"), 0xdcb5fb),
+                        ],
+                        grad as usize,
+                    );
+                    pos += 64;
+                    self.more_link(dc, 73, pos, self.look_more);
+                    pos += 47;
+                    if self.look_more {
+                        if grad {
+                            self.choices(
+                                dc,
+                                pos,
+                                self.t("Edit color", "تعديل اللون"),
+                                84,
+                                &[
+                                    (self.t("First color", "اللون الأول"), 0x99caff),
+                                    (self.t("Second color", "اللون الثاني"), 0xe0bcff),
+                                ],
+                                self.colour as usize,
+                            );
+                            pos += 64;
+                        }
+                        let paint = bar::paint_for(self.light, self.tint);
+                        let stripe: Vec<_> = (0..606)
+                            .map(|x| bar::over(paint.at(x, 605), 0xff000000 | self.bg()))
+                            .collect();
+                        bitmap(
+                            dc,
+                            self.dim(self.x(212, 606)),
+                            self.dim(pos + 4),
+                            self.dim(606),
+                            self.dim(12),
+                            606,
+                            1,
+                            &stripe,
+                        );
+                        pos += 22;
+                        for (id, title) in [
+                            (81, self.t("Hue", "درجة اللون")),
+                            (82, self.t("Saturation", "التشبّع")),
+                            (83, self.t("Brightness", "السطوع")),
+                        ] {
+                            self.slide(dc, pos, id, title, if id == 81 { "°" } else { "%" });
+                            pos += 55;
+                        }
+                    }
+                }
+                pos - 8
             }
-        } else {
-            self.section(
-                dc,
-                y + if owned { 94 } else { 0 },
-                self.t("Slot finish", "معدن الخانات"),
-                66,
-                &[
-                    (self.t("Iron", "حديد"), 68),
-                    (self.t("Bronze", "برونز"), 81),
-                    (self.t("Obsidian", "سبج"), 94),
-                ],
-                v as usize,
-            );
-            self.section(
-                dc,
-                y + if owned { 0 } else { 94 },
-                self.t("Slot accent", "لون التحديد"),
-                70,
-                &[
-                    (self.t("Silver", "فضي"), 74),
-                    (self.t("Verdigris", "فيروز"), 97),
-                    (self.t("Amethyst", "جمشت"), 100),
-                ],
-                p as usize,
-            );
-            y += 188
+            1 => {
+                if self.look_more {
+                    let (density, moving, bubbles) = self.reef_controls();
+                    self.choices(
+                        dc,
+                        y,
+                        self.t("School size", "حجم السرب"),
+                        76,
+                        &[
+                            (self.t("Sparse", "قليل"), 0x8ac5ed),
+                            (self.t("Medium", "متوسط"), 0x63c9ee),
+                            (self.t("Full", "كبير"), 0x4dd6b3),
+                        ],
+                        density as usize - 1,
+                    );
+                    for (x, id, title, on) in [
+                        (X, 74, self.t("Aquarium motion", "حركة الحوض"), moving),
+                        (X + 310, 75, self.t("Air bubbles", "فقاعات الهواء"), bubbles),
+                    ] {
+                        let accent = self.appearance_accent(1);
+                        let fill = if self.hot == id {
+                            mix(self.card(), accent, 8)
+                        } else {
+                            self.card()
+                        };
+                        self.tile(dc, id, [x, y + 64, 302, 56], false, fill);
+                        self.text(
+                            dc,
+                            [x + 15, y + 64, 222, 56],
+                            title,
+                            14,
+                            true,
+                            self.fg(),
+                            false,
+                        );
+                        self.box_at(
+                            dc,
+                            x + 248,
+                            y + 82,
+                            38,
+                            20,
+                            10,
+                            if on { accent } else { self.rail() },
+                        );
+                        self.box_at(
+                            dc,
+                            x + if on { 269 } else { 251 },
+                            y + 85,
+                            14,
+                            14,
+                            7,
+                            self.bg(),
+                        );
+                    }
+                } else {
+                    self.choices(
+                        dc,
+                        y,
+                        self.t("Habitat", "البيئة"),
+                        64,
+                        &[
+                            (self.t("Ocean · Saltwater", "محيط · مياه مالحة"), 0x37b9f9),
+                            (self.t("River · Freshwater", "نهر · مياه عذبة"), 0x46c89a),
+                        ],
+                        v as usize,
+                    );
+                    self.choices(
+                        dc,
+                        y + 64,
+                        self.t("Water palette", "لون الماء"),
+                        70,
+                        &[
+                            if v == 0 {
+                                (self.t("Lagoon", "بحيرة"), 0x37d6e6)
+                            } else {
+                                (self.t("Spring", "ينبوع"), 0x73d8a3)
+                            },
+                            (self.t("Dusk", "غسق"), 0xa691eb),
+                            (self.t("Jade", "يشم"), 0x38c7a0),
+                        ],
+                        p as usize,
+                    );
+                }
+                self.more_link(dc, 73, y + 128, self.look_more);
+                y + 167
+            }
+            _ => {
+                self.choices(
+                    dc,
+                    y,
+                    self.t("Slot finish", "خامة الخانات"),
+                    66,
+                    &[
+                        (self.t("Iron", "حديد"), 0x90a6c6),
+                        (self.t("Bronze", "برونز"), 0xd79160),
+                        (self.t("Obsidian", "سبج"), 0x9887b9),
+                    ],
+                    v as usize,
+                );
+                self.choices(
+                    dc,
+                    y + 64,
+                    self.t("Slot accent", "لون التحديد"),
+                    70,
+                    &[
+                        (self.t("Silver", "فضة"), 0xd6e6fa),
+                        (self.t("Verdigris", "زنجار"), 0x52dcb5),
+                        (self.t("Amethyst", "جمشت"), 0xca9af9),
+                    ],
+                    p as usize,
+                );
+                y + 120
+            }
+        };
+        if !self.info.is_empty() && end <= 528 {
+            self.label(dc, end + 5, &self.info);
+            end += 30
         }
-        y - 8
+        end
     }
-
     fn act(&mut self, h: HWND, id: u32) {
         use bridge::{PREFS, set};
         let flip = |name: &str, default: bool| set(name, (!preference(name, default)) as u32);
@@ -1795,6 +2489,8 @@ impl Ui {
         match id {
             1..=5 => {
                 self.page = id - 1;
+                self.pick_theme(self.active());
+                self.look_more = false;
                 self.mc = false;
                 self.offset = 0;
                 self.preview = None;
@@ -1965,14 +2661,66 @@ impl Ui {
                 post(RELOAD);
                 return;
             }
-            50..=52 => {
-                self.scene = id - 50;
-                self.offset = 0;
-                self.tick = 0;
-                self.preview = None;
+            110..=113 => {
+                let slider = if id <= 111 { 27 } else { 26 };
+                let (key, n, min, max) = self.slide_info(slider);
+                let next = if id.is_multiple_of(2) {
+                    n.saturating_sub(1).max(min)
+                } else {
+                    (n + 1).min(max)
+                };
+                if next == n {
+                    return;
+                }
+                set(&key, next)
+            }
+            50..=52 if self.store => {
+                let pos = self.store_page * STORE_ROWS + (id - 50) as usize;
+                if let Some(scene) = self.store_ids().get(pos).copied() {
+                    let keyboard = self.focus != 0;
+                    self.pick_theme(scene as u32);
+                    self.preview_row = Some(id);
+                    if keyboard {
+                        self.focus = 53;
+                    }
+                }
                 return;
             }
-            60..=63 => set("Theme", (id - 60 + 3) % 4),
+            53 => {
+                self.browse();
+                return;
+            }
+            56 => {
+                self.pick_theme(self.active());
+                return;
+            }
+            120 | 121 if self.store => {
+                self.owned_only = id == 121;
+                self.store_page = 0;
+                self.samples.clear();
+                return;
+            }
+            58 | 59 if self.store => {
+                let last = self
+                    .store_ids()
+                    .len()
+                    .div_ceil(STORE_ROWS)
+                    .saturating_sub(1);
+                self.store_page = if id == 58 {
+                    self.store_page.saturating_sub(1)
+                } else {
+                    (self.store_page + 1).min(last)
+                };
+                self.samples.clear();
+                self.focus = 50;
+                self.hot = 0;
+                return;
+            }
+            60..=63 => {
+                self.offset = 0;
+                self.look_more = false;
+                set("Theme", (id - 60 + 3) % 4)
+            }
             64..=68 | 70..=72 => {
                 let (i, n) = match id {
                     64 | 65 => (0, id - 64),
@@ -1989,6 +2737,25 @@ impl Ui {
                     return;
                 }
             }
+            73 => {
+                self.look_more = !self.look_more;
+                self.offset = if self.look_more && self.scene == 0 {
+                    128
+                } else {
+                    0
+                };
+                return;
+            }
+            74..=78 if !self.owned[1] => {
+                let (mut d, mut m, mut b) = self.reef_controls();
+                match id {
+                    74 => m = !m,
+                    75 => b = !b,
+                    _ => d = id - 75,
+                }
+                self.reef_demo = Some((d, m, b));
+                return;
+            }
             74 => flip("ReefMotion", true),
             75 => flip("ReefBubbles", true),
             76..=78 => set("ReefDensity", id - 75),
@@ -2004,11 +2771,9 @@ impl Ui {
                 let Some(scene) = license::show(h, self.en) else {
                     return;
                 };
-                self.scene = scene;
-                self.offset = 0;
-                self.tick = 0;
-                self.preview = None;
-                self.owned = [true, themes::load(1).is_some(), themes::load(2).is_some()];
+                self.pick_theme(scene);
+                self.reef_demo = None;
+                self.owned = themes::ownership();
                 if self.owned[scene as usize] {
                     set("DockScene", scene);
                     self.info = self.t("Theme activated", "تم تفعيل المظهر").into();
@@ -2023,7 +2788,8 @@ impl Ui {
             88 => {
                 if let Some(p) = choose(h, true) {
                     if let Some(scene) = themes::import(&p) {
-                        self.scene = scene;
+                        self.pick_theme(scene);
+                        self.reef_demo = None;
                         self.owned[scene as usize] = true;
                         set("DockScene", scene);
                         self.info = self.t("Theme installed", "تم تثبيت المظهر").into();
@@ -2040,16 +2806,15 @@ impl Ui {
             }
             89 => {
                 if self.owned[self.scene as usize] {
-                    set(
-                        "DockScene",
-                        if self.active() == self.scene {
-                            0
-                        } else {
-                            self.scene
-                        },
-                    )
+                    if self.active() == self.scene {
+                        return;
+                    }
+                    set("DockScene", self.scene);
+                    self.preview_row = None;
+                    self.focus = 0;
+                    self.hot = 0;
                 } else {
-                    url(themes::URL[self.scene as usize]);
+                    url(themes::CATALOG[self.scene as usize].url);
                     return;
                 }
             }
@@ -2382,8 +3147,9 @@ fn sync_timer(h: HWND, u: &Ui) {
     unsafe {
         KillTimer(h, 7);
         if u.page == 3
+            && !u.store
             && u.scene == 1
-            && preference("ReefMotion", true)
+            && u.reef_controls().1
             && bar::animations()
             && IsIconic(h) == 0
         {
@@ -2465,9 +3231,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                 if let Some(s) = slot {
                                     let rect = ps.rcPaint;
                                     let x = u.dim(u.x(222, 586));
-                                    let top = u.dim(90);
+                                    let top = u.dim(PREVIEW_Y);
                                     let small = !fresh
                                         && u.page == 3
+                                        && !u.store
                                         && u.scene == 1
                                         && u.menu == 0
                                         && rect.left >= x
@@ -2523,7 +3290,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 ui.drag_y = y;
                 ui.drag_offset = ui.offset;
-                if matches!(hit, 26 | 81..=83) {
+                if matches!(hit, 26 | 27 | 81..=83) {
                     ui.slide_to(hit, x)
                 }
                 SetCapture(h);
@@ -2545,7 +3312,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_MOUSEMOVE => {
                 redraw = ui.hot != hit;
                 ui.hot = hit;
-                if matches!(ui.down, 26 | 81..=83) {
+                if matches!(ui.down, 26 | 27 | 81..=83) {
                     ui.slide_to(ui.down, x);
                     redraw = true
                 }
@@ -2561,10 +3328,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_TIMER => {
-                if ui.page == 3 && ui.scene == 1 {
+                if ui.page == 3 && !ui.store && ui.scene == 1 {
                     ui.tick = (ui.tick + 1) % 2_000_000;
                     let left = ui.dim(ui.x(222, 586));
-                    let top = ui.dim(90);
+                    let top = ui.dim(PREVIEW_Y);
                     let r = RECT {
                         left,
                         top,
@@ -2585,7 +3352,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.offset = (ui.offset + if w as u16 == VK_NEXT { 180 } else { -180 })
                         .clamp(0, ui.limit)
                 }
-                VK_LEFT | VK_RIGHT if matches!(ui.focus, 26 | 81..=83) => {
+                VK_ESCAPE if ui.store => {
+                    ui.pick_theme(ui.active());
+                    sync_timer(h, &ui);
+                }
+                VK_ESCAPE
+                    if ui.page == 3 && (ui.preview_row.is_some() || ui.scene != ui.active()) =>
+                {
+                    ui.browse();
+                    sync_timer(h, &ui);
+                }
+                VK_LEFT | VK_RIGHT if ui.store => {
+                    let id = if (w as u16 == VK_RIGHT) == ui.en {
+                        59
+                    } else {
+                        58
+                    };
+                    if ui.spots.iter().any(|spot| spot.id == id) {
+                        ui.act(h, id);
+                    }
+                }
+                VK_LEFT | VK_RIGHT if matches!(ui.focus, 26 | 27 | 81..=83) => {
                     let (key, n, min, max) = ui.slide_info(ui.focus);
                     bridge::set(
                         &key,
@@ -2630,10 +3417,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ui.offset = 0;
                 ui.menu = 0;
                 ui.page = if ui.mc { 2 } else { (w as u32).min(4) };
+                ui.pick_theme(ui.active());
                 sync_timer(h, &ui);
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 ui.colours();
+                ui.samples.clear();
                 sync_timer(h, &ui);
             }
             WM_DISPLAYCHANGE => {
@@ -2659,7 +3448,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             _ => {
                 ui.info.clear();
                 if ui.page == 3 {
-                    ui.owned = [true, themes::load(1).is_some(), themes::load(2).is_some()]
+                    ui.owned = themes::ownership();
+                    ui.samples.clear();
                 }
             }
         }
@@ -2778,6 +3568,63 @@ pub fn open(page: u32) {
         BUSY.store(false, Ordering::Release);
     });
 }
+/// Render the empty activation dialog in the isolated installer smoke test.
+pub(crate) unsafe fn check_prompt(h: HWND, en: bool) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        GetClientRect(h, &mut r);
+        let Some(s) = PanelSurface::new(r.right, r.bottom) else {
+            return false;
+        };
+        if GetWindowTextLengthW(GetDlgItem(h, 202)) != 0 {
+            return false;
+        }
+        let dc = s.dc;
+        let ids = [204, 201, 202, 203, 1, 2];
+        SendMessageW(h, WM_ERASEBKGND, dc as usize, 0);
+        for id in ids {
+            let child = GetDlgItem(h, id);
+            if child.is_null() {
+                continue;
+            }
+            let mut area = RECT::default();
+            GetWindowRect(child, &mut area);
+            MapWindowPoints(null_mut(), h, (&mut area as *mut RECT).cast(), 2);
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+            SetViewportOrgEx(dc, area.left, area.top, null_mut());
+            SendMessageW(
+                child,
+                WM_PRINT,
+                dc as usize,
+                (PRF_CLIENT | PRF_NONCLIENT | PRF_CHILDREN | PRF_ERASEBKGND) as isize,
+            );
+            RestoreDC(dc, saved);
+        }
+        GdiFlush();
+        let buf = std::slice::from_raw_parts_mut(
+            s.pixels.cast::<u8>(),
+            (r.right * r.bottom * 4) as usize,
+        );
+        for pixel in buf.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        let std::result::Result::Ok(out) = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(if en { "key-en.png" } else { "key-ar.png" })
+        else {
+            return false;
+        };
+        let mut enc = png::Encoder::new(out, r.right as u32, r.bottom as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .and_then(|mut w| w.write_image_data(buf))
+            .is_ok()
+    }
+}
 pub fn check() {
     let _graphics = GraphicsToken::new();
     unsafe {
@@ -2795,20 +3642,67 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for i in 0..7 {
-                ui.page = [0, 1, 2, 3, 3, 3, 4][i];
-                ui.scene = i.saturating_sub(3).min(2) as u32;
+            for i in 0..18 {
+                ui.page = [0, 1, 2, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3][i];
+                ui.scene = [0, 0, 0, 0, 1, 2, 0, 1, 1, 2, 1, 2, 0, 1, 0, 0, 0, 0][i];
+                ui.owned = std::array::from_fn(|idx| match idx {
+                    0 => true,
+                    1 => (7..10).contains(&i) || i == 13,
+                    2 => (7..11).contains(&i),
+                    _ => false,
+                });
+                ui.store = (12..=13).contains(&i) || i >= 15;
+                ui.hot = if i >= 15 { 50 + (i - 15) as u32 } else { 0 };
+                ui.preview_row = if ui.page == 3 && !ui.store && i != 14 && i != 3 {
+                    Some(50)
+                } else {
+                    None
+                };
+                ui.owned_only = i == 13;
+                ui.samples.clear();
+                ui.store_page = 0;
+                if i == 14 {
+                    ui.scene = ui.active();
+                }
+                ui.look_more = i == 7;
+                ui.offset = 0;
+                ui.preview = None;
+                ui.demo = match i {
+                    10 => [1, 1, 0, 0],
+                    11 => [0, 0, 1, 1],
+                    _ => [0; 4],
+                };
                 ui.light = false;
                 ui.recolor();
                 surface.paint(&mut ui, None);
-                if ui.page == 3 {
-                    assert_eq!(
-                        ui.spots
-                            .iter()
-                            .filter(|b| (50..=52).contains(&b.id) && b.y == SWITCH_Y)
-                            .count(),
-                        3
-                    );
+                if ui.store {
+                    assert_eq!(ui.limit, 0);
+                    assert_eq!(ui.samples.len(), ui.store_ids().len().min(STORE_ROWS));
+                    for id in [56, 87, 88, 120, 121] {
+                        assert!(ui.spots.iter().any(|s| s.id == id));
+                    }
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 89)));
+                } else if ui.page == 3 {
+                    if ui.look_more {
+                        assert_eq!(ui.limit, 0);
+                        for id in 73..=78 {
+                            assert!(
+                                ui.spots
+                                    .iter()
+                                    .any(|s| s.id == id && s.y >= 383 && s.y + s.h <= BOTTOM)
+                            );
+                        }
+                    } else {
+                        assert_eq!(ui.limit, 0, "basic theme settings should fit");
+                        assert!(!ui.spots.iter().any(|s| matches!(s.id, 74..=78)))
+                    }
+                    for id in [26, 27, 53] {
+                        assert!(ui.spots.iter().any(|s| s.id == id));
+                    }
+                    for id in [87, 88, 89] {
+                        assert_eq!(ui.spots.iter().any(|s| s.id == id), ui.scene != ui.active());
+                    }
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 50..=52)));
                 }
                 let mut buf = std::slice::from_raw_parts(
                     surface.pixels.cast::<u8>(),
@@ -2844,6 +3738,92 @@ pub fn check() {
 #[cfg(test)]
 mod surface_tests {
     use super::*;
+    #[test]
+    fn store_links_stay_under_the_pointer_and_corners_match_the_card() {
+        let _token = GraphicsToken::new();
+        let h = null_mut();
+        for en in [false, true] {
+            let mut ui = Ui {
+                en,
+                page: 3,
+                scale: 96,
+                owned: [true; themes::CATALOG.len()],
+                tint: 0x2081c0,
+                ..Default::default()
+            };
+            ui.recolor();
+            ui.pick_theme(ui.active());
+            let mut s = PanelSurface::new(WIDTH, HEIGHT).unwrap();
+            let bounds = |u: &Ui, id| {
+                let b = u.spots.iter().find(|b| b.id == id).unwrap();
+                [b.x, b.y, b.w, b.h]
+            };
+            s.paint(&mut ui, None);
+            let nav = bounds(&ui, 53);
+            assert_eq!(nav, [ui.x(X, 174), 73, 174, 36]);
+            ui.act(h, 53);
+            s.paint(&mut ui, None);
+            assert_eq!(nav, bounds(&ui, 56));
+            for i in 0..STORE_ROWS {
+                let id = 50 + i as u32;
+                for (hover, down, focus) in [(id, 0, 0), (id, id, 0), (0, 0, id), (0, 0, 0)] {
+                    ui.hot = hover;
+                    ui.down = down;
+                    ui.focus = focus;
+                    s.paint(&mut ui, None);
+                    let x = ui.x(221, 266);
+                    let y = 180 + 131 * i as i32;
+                    let pixel = |a: i32, b: i32| unsafe { *s.pixels.add((b * WIDTH + a) as usize) };
+                    for px in [x, x + 265] {
+                        for py in [y, y + 91] {
+                            assert_eq!(pixel(px, py), pixel(px, y - 3), "row {i}");
+                        }
+                    }
+                }
+            }
+            ui.act(h, 121);
+            ui.act(h, 50);
+            s.paint(&mut ui, None);
+            assert_eq!(nav, bounds(&ui, 53));
+            ui.act(h, 53);
+            s.paint(&mut ui, None);
+            assert!(ui.store && ui.owned_only);
+            assert_eq!(nav, bounds(&ui, 56));
+            ui.act(h, 56);
+            assert!(!ui.store);
+            assert_eq!(ui.active(), ui.scene);
+        }
+    }
+    #[test]
+    fn store_filters_keep_ids_and_back_returns_to_active() {
+        let mut ui = Ui {
+            page: 3,
+            owned: std::array::from_fn(|i| i == 0 || i == 2),
+            ..Default::default()
+        };
+        let h = null_mut();
+        let active = ui.active();
+        ui.pick_theme(active);
+        ui.act(h, 53);
+        assert!(ui.store);
+        assert!(ui.store_ids().contains(&1));
+        ui.act(h, 121);
+        assert_eq!(ui.store_ids(), vec![2, 0]);
+        ui.act(h, 50);
+        assert!(!ui.store);
+        assert_eq!(ui.scene, 2);
+        ui.act(h, 53);
+        ui.act(h, 120);
+        ui.act(h, 50);
+        assert_eq!(ui.scene, 1);
+        ui.act(h, 56);
+        assert_eq!(ui.scene, active);
+        assert!(!ui.store);
+        ui.act(h, 53);
+        ui.act(h, 1);
+        assert_eq!(ui.page, 0);
+        assert!(!ui.store);
+    }
     #[test]
     fn corners_follow_dpi_and_preserve_opaque_text() {
         for dpi in [96, 120, 144, 168, 192] {
@@ -2911,7 +3891,7 @@ mod surface_tests {
                     s.paint(&mut ui, None);
                     assert!(s.show(h, None), "layered settings {}", GetLastError());
                     let left = ui.dim(ui.x(222, 586));
-                    let top = ui.dim(90);
+                    let top = ui.dim(PREVIEW_Y);
                     let clip = Some(RECT {
                         left,
                         top,

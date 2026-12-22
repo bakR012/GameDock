@@ -6,6 +6,24 @@ GameDock is a native Rust game launcher for Windows. It discovers games, watches
 
 شريط ألعاب عربي وإنجليزي لويندوز. اسحب الاختصارات إلى الشريط لإضافتها وحرّك الأيقونات لترتيبها. اضغط على زر الشريط أو أيقونته بجانب الساعة لفتح الإعدادات، وبالزر الأيمن لإعادة التشغيل أو الخروج. عند التحديث اليدوي، أغلق GameDock ثم شغّل المثبّت الجديد. تبقى إعداداتك ومكتبتك على الجهاز.
 
+## GameDock 1.14.5
+
+### Appearance and themes
+
+- Open **Appearance → Theme store** to browse previews and prices. Select **Owned** to see your themes, then choose a card and press **Apply**. The price button opens the theme’s itch.io page.
+- Adjust the entire dock size and the number of visible icons independently. **Classic** preserves the original size. The controls follow your Windows accent.
+- The store and back buttons share the same position. Previews return to your filtered list, and their rounded corners blend into the card on hover.
+- The active theme keeps the preview and controls in place. **Activate key** and **Import** are always available in the store. The activation window uses the dark GameDock design in English and Arabic.
+- AquaDrift distinguishes ocean and river habitats by colour. **More options** controls school size, motion and bubbles. Pixel Forge has new metallic slot details and no translucent border around the dock.
+
+### المظهر والمتجر
+
+- افتح **المظهر ← متجر المظاهر** لمعاينة الثيمات والأسعار. اختر «مظاهري» لعرض ما تملكه واضغط على بطاقة المظهر ثم «تطبيق». يفتح زر السعر صفحة الشراء على itch.io.
+- اضبط حجم الشريط وعدد الأيقونات بشكل مستقل. يحافظ خيار «عادي» على الحجم الأصلي، وتتبع أدوات التحكم لون ويندوز.
+- يبقى زر المتجر وزر الرجوع في نفس المكان. تعود من المعاينة إلى القائمة التي اخترتها، وتنسجم حواف الصور مع لون البطاقة عند تمرير الماوس.
+- تظل المعاينة ثابتة ويختفي زرا التفعيل والاستيراد من المظهر النشط. كلاهما متاح دائماً في المتجر، ونافذة التفعيل داكنة بالعربية والإنجليزية.
+- يتميّز المحيط والنهر في AquaDrift بألوان مختلفة، وتجمع «خيارات إضافية» حجم السرب والحركة والفقاعات. حصل Pixel Forge على تفاصيل معدنية جديدة وأزلنا الإطار الشفاف المحيط بالشريط.
+
 ## GameDock 1.14.4
 
 The dock stays out of the Windows taskbar and Alt+Tab on every display, even if you enabled the old Alt+Tab option. That switch has been removed. Open Settings from the dock menu or the optional system tray icon.
@@ -14,9 +32,9 @@ The dock stays out of the Windows taskbar and Alt+Tab on every display, even if 
 
 ## GameDock 1.14.3
 
-Open **Appearance → Activate Key** to redeem a theme on this Windows profile. You only need an internet connection to activate. GameDock sends the key, a public device key and a mask of permanently owned themes to the activation service. A time-limited key starts on first redemption. Preserve your Windows profile. A new PC or a profile reset may require another activation. Existing theme imports stay available.
+Open **Appearance → Theme store → Activate key** to redeem a theme on this Windows profile. You only need an internet connection to activate. GameDock sends the key, a public device key and a mask of permanently owned themes to the activation service. A time-limited key starts on first redemption. Preserve your Windows profile. A new PC or a profile reset may require another activation. Existing theme imports stay available.
 
-من **المظهر ← تفعيل مفتاح** ألصق المفتاح على حساب ويندوز الذي ستستخدمه. يلزم الإنترنت وقت التفعيل فقط. تبدأ المدة من أول تفعيل، وقد تحتاج إلى تفعيل آخر عند تغيير الجهاز أو إعادة ضبط الحساب. تبقى المظاهر المستوردة سابقاً متاحة.
+من **المظهر ← متجر المظاهر ← تفعيل مفتاح** ألصق المفتاح على حساب ويندوز الذي ستستخدمه. يلزم الإنترنت وقت التفعيل فقط. تبدأ المدة من أول تفعيل، وقد تحتاج إلى تفعيل آخر عند تغيير الجهاز أو إعادة ضبط الحساب. تبقى المظاهر المستوردة سابقاً متاحة.
 
 ## GameDock 1.14.2
 
@@ -29,7 +47,7 @@ Settings now renders rounded edges and text at your monitor's resolution. Use **
 - **General** controls startup, monitor selection, dock position and settings access. Settings stays where you put it.
 - **Library** scans supported launchers and lets you choose a shortcut folder or pin individual games.
 - **Games** controls Game Mode, the FPS overlay and the Minecraft launcher.
-- **Appearance** keeps the preview controls in place. Select Standard to adjust the dock colour and the number of visible icons. To add a theme, extract its ZIP, choose **Import theme** and select the .gdtheme file. Keep the download for reinstalls.
+- **Appearance** keeps the preview controls in place. Select Standard to adjust the dock colour. To add a theme, extract its ZIP, choose **Theme store → Import** and select the .gdtheme file. Keep the download for reinstalls.
 - **About** checks GitHub for stable updates. You can disable automatic checks. Setup verifies the initial app launch and restores the previous files if startup fails.
 
 ## FPS
@@ -42,6 +60,6 @@ When no supported stream is available, the number measures Windows desktop compo
 
 ## Build
 
-Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.4.
+Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.5.
 
 The application is GPL-3.0-only. Optional third-party theme data is distributed separately. The installer is unsigned. Compare its SHA-256 with the release manifest before opening it.

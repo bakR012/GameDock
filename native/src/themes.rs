@@ -3,13 +3,45 @@ use super::*;
 use crate::license_net::secure;
 use ed25519_dalek::{Signature, VerifyingKey};
 use std::{fs, io::Cursor};
-pub const TITLES: [&str; 3] = ["Standard", "AquaDrift", "Pixel Forge"];
-pub const URL: [&str; 3] = [
-    "",
-    "https://bakr012.itch.io/gamedock-aquadrift",
-    "https://bakr012.itch.io/gamedock-pixel-forge",
+pub struct Listing {
+    pub title: &'static str,
+    pub description: [&'static str; 2],
+    pub price: &'static str,
+    pub url: &'static str,
+}
+// Index is the stable theme ID used by settings, previews and signed licences.
+pub const CATALOG: &[Listing] = &[
+    Listing {
+        title: "Standard",
+        description: [
+            "Windows colours or your own gradient",
+            "ألوان ويندوز أو تدرّج من اختيارك",
+        ],
+        price: "",
+        url: "",
+    },
+    Listing {
+        title: "AquaDrift",
+        description: [
+            "A living ocean or freshwater river",
+            "حوض متحرّك ببيئة بحرية أو نهرية",
+        ],
+        price: "$1.99",
+        url: "https://bakr012.itch.io/gamedock-aquadrift",
+    },
+    Listing {
+        title: "Pixel Forge",
+        description: [
+            "Pixel art with metallic finishes",
+            "خانات بكسل بلمسات معدنية",
+        ],
+        price: "$1.00",
+        url: "https://bakr012.itch.io/gamedock-pixel-forge",
+    },
 ];
-pub const PRICES: [&str; 3] = ["", "$1.99", "$1.00"];
+pub fn ownership() -> [bool; CATALOG.len()] {
+    std::array::from_fn(|i| i == 0 || load(i as u32).is_some())
+}
 #[derive(Default)]
 pub struct Image {
     pub w: i32,

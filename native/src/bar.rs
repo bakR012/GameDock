@@ -141,6 +141,101 @@ impl Canvas {
         }
     }
 }
+// The old signed metal and accent swatches are the source material for both
+// the small catalog previews and the live tiles. Build two stamps once per draw.
+fn forge_tile(cols: &[u32; 15], finish: usize, accent: usize, on: bool) -> [u32; 44 * 44] {
+    let tint = |a, b, k| 0xff000000 | panel::mix(a, b, k);
+    let m = finish * 2;
+    let core = tint(cols[m], cols[m + 1], 52);
+    let edge = tint(cols[m + 6], cols[m + 7], 36);
+    let jewel = tint(
+        cols[12 + accent],
+        [0xe0eeff, 0x41edc4, 0xc3a1ff][accent],
+        56,
+    );
+    let alloy = tint(
+        tint(core, edge, 50),
+        [0x768da7, 0xb47546, 0x635878][finish],
+        44,
+    );
+    let frame = tint(alloy, jewel, if on { 70 } else { 6 });
+    let lit = tint(frame, 0xffffff, if on { 44 } else { 26 });
+    let shadow = tint(alloy, 0x090c14, 69);
+    let glint = tint(jewel, 0xffffff, 58);
+    let mut out = [0; 44 * 44];
+    for y in 0..44i32 {
+        let dy = y.min(43 - y);
+        let inside = tint(0x080c14, alloy, (16 + y / 3) as u32);
+        for x in 0..44i32 {
+            let dx = x.min(43 - x);
+            let d = dx.min(dy);
+            let z = dx + dy;
+            let bright = x + y < 43;
+            let p = if z < 4 {
+                0
+            } else if d == 0 || z == 4 {
+                0xff090b11
+            } else if z == 5 || d == 1 {
+                if bright {
+                    lit
+                } else if on {
+                    jewel
+                } else {
+                    shadow
+                }
+            } else if d == 2 || z == 6 {
+                if bright {
+                    frame
+                } else {
+                    tint(frame, shadow, 36)
+                }
+            } else if d == 3 || z < 9 {
+                if on { tint(jewel, shadow, 35) } else { shadow }
+            } else if dx == 5 && dy == 5 {
+                lit
+            } else if d == 4 {
+                if bright { 0xff0e1018 } else { frame }
+            } else if d == 5 && on {
+                tint(inside, jewel, 20)
+            } else if y < 10 && x + y < 29 {
+                tint(inside, lit, 7)
+            } else {
+                inside
+            };
+            let notch = (x - 21).abs() + (y - 40).abs();
+            out[(y * 44 + x) as usize] = if notch <= 3 {
+                match (on, notch) {
+                    (_, 3) => 0xff0c101a,
+                    (true, 0 | 1) => glint,
+                    (true, _) => jewel,
+                    (false, 0) => jewel,
+                    _ => tint(jewel, shadow, 53),
+                }
+            } else if on && dy == 2 && (6..=11).contains(&dx) {
+                glint
+            } else {
+                p
+            };
+        }
+    }
+    out
+}
+
+pub(crate) fn windows_light() -> bool {
+    system_value(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+        1,
+    ) != 0
+}
+pub(crate) fn size_percent(size: u32) -> i32 {
+    [72, 86, 100, 114, 128][size.min(4) as usize]
+}
+fn dock_dpi(dpi: i32, size: u32) -> i32 {
+    let pct = size_percent(size);
+    (dpi.clamp(96, 288) * pct + 50) / 100
+}
+
 impl Bar {
     fn vertical(&self) -> bool {
         matches!(self.edge, 0 | 2)
@@ -149,7 +244,7 @@ impl Bar {
         matches!(*self.skin, themes::Skin::Forge(_))
     }
     fn dim(&self, x: i32) -> i32 {
-        (x * self.dpi.max(96) + 48).div_euclid(96)
+        (x * self.dpi.max(69) + 48).div_euclid(96)
     }
     fn pad(&self) -> i32 {
         self.dim(if self.forge() {
@@ -232,11 +327,7 @@ impl Bar {
         self.step = self.dim(if vertical { tile_h } else { 52 });
         let room =
             ((along - self.dim(if self.tray { 30 } else { 76 })) / self.step).max(1) as usize;
-        self.count = room.min(if forge {
-            9
-        } else {
-            n.max(1).min(visible.clamp(1, 24))
-        });
+        self.count = room.min(n.max(1).min(visible.clamp(1, 24)));
         self.first = self.first.min(n.saturating_sub(self.count));
         self.offset = (self.first as i32 * self.step) as f64;
         self.target = self.offset;
@@ -249,17 +340,15 @@ impl Bar {
         self.lift_start = None;
         self.mark_start = None;
         let len = self.count as i32 * self.step + self.access + 2 * self.pad();
-        let cross = self.dim(if forge {
-            54
-        } else if vertical {
-            66
+        let cross = if forge {
+            self.step + 2 * self.pad()
         } else {
-            59
-        });
+            self.dim(if vertical { 66 } else { 59 })
+        };
         (self.width, self.height) = if vertical { (cross, len) } else { (len, cross) };
     }
     pub fn step_reef(&mut self) {
-        let k = self.dpi.max(96) as f64 / 96.;
+        let k = self.dpi.max(69) as f64 / 96.;
         let w = self.width as f64 / k;
         let h = self.height as f64 / k;
         self.tank.advance(
@@ -350,18 +439,14 @@ impl Bar {
             ];
             self.tray = !offscreen && preference("TrayAccess", false);
             self.edge = setting("DockEdge", 3).min(3);
-            self.light = system_value(
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                "AppsUseLightTheme",
-                1,
-            ) != 0;
+            self.light = windows_light();
             let mut area = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
             if let Some(rect) = self.area {
                 area = rect;
             }
 
-            self.dpi = GetDpiForWindow(self.hwnd).clamp(96, 288) as i32;
+            self.dpi = dock_dpi(GetDpiForWindow(self.hwnd) as i32, setting("DockSize", 2));
             self.anim = animations();
             self.motion = self.anim && preference("ReefMotion", true);
             self.colour = paint_for(self.light, panel::accent());
@@ -468,15 +553,15 @@ impl Bar {
         let mut c = Canvas {
             w,
             h,
-            pixels: vec![if self.forge() { 0x01000000 } else { 0 }; (w * h) as usize],
+            pixels: vec![0; (w * h) as usize],
         };
         let ink = if self.light { 0xff22242a } else { 0xffffffff };
         let forge = self.forge();
-        let scale = self.dpi.max(96) as f64 / 96.;
+        let scale = self.dpi.max(69) as f64 / 96.;
         let width = w as f64 / scale;
         let height = h as f64 / scale;
         let border = self.dim(1);
-        let radius = if forge { 0 } else { self.dim(18) };
+        let radius = self.dim(18);
         if !forge {
             for y in 0..h {
                 for x in 0..w {
@@ -507,6 +592,15 @@ impl Bar {
         }
         if !self.tray {
             let (x, y) = self.center(-1);
+            // Only the menu needs an invisible pointer target in the open area.
+            if forge {
+                let (mw, mh) = if self.vertical() {
+                    (w - 2 * border, self.access)
+                } else {
+                    (self.access, h - 2 * border)
+                };
+                c.box_at(border, border, mw, mh, 0, 0x01000000);
+            }
             if self.hover == -1 {
                 let (a, b) = if self.vertical() { (52, 33) } else { (33, 49) };
                 c.box_at(
@@ -564,6 +658,14 @@ impl Bar {
             h,
             pixels: vec![0; (w * h) as usize],
         };
+        let tiles =
+            if let themes::Skin::Forge(cols) = self.skin.as_ref() {
+                Some([false, true].map(|on| {
+                    forge_tile(cols, self.options[4] as usize, self.options[5] as usize, on)
+                }))
+            } else {
+                None
+            };
         let d = self.dim(32);
         let cell = self.dim(52);
         let high = if forge { cell } else { self.dim(49) };
@@ -579,40 +681,20 @@ impl Bar {
                 x += shift
             }
             let (a, b) = (x - cell / 2, y - high / 2);
-            if let themes::Skin::Forge(cols) = self.skin.as_ref() {
-                let metal = self.options[4] as usize * 2;
-                let thick = self.dim(2);
-                let rim = if self.selected == item && item < data.games.len() {
-                    cols[12 + self.options[5] as usize]
-                } else {
-                    0xff11151d
-                };
-                let face = Paint {
-                    a: cols[metal],
-                    b: cols[metal + 1],
-                    rim,
-                };
-                let edge = Paint {
-                    a: cols[6 + metal],
-                    b: cols[7 + metal],
-                    rim,
-                };
-                strip.box_at(a, b, cell, cell, 0, rim);
-                let inner = cell - 2 * thick;
-                for j in 0..inner {
-                    strip.box_at(a + thick, b + thick + j, inner, 1, 0, edge.at(j, inner - 1));
-                    if j < inner - thick {
-                        strip.box_at(a + thick, b + thick + j, inner - thick, 1, 0, 0xff171723)
+            if let Some(stamps) = &tiles {
+                let index = usize::from(self.selected == item && item < data.games.len());
+                let stamp = &stamps[index];
+                for row in 0..cell {
+                    let py = b + row;
+                    if !(0..h).contains(&py) {
+                        continue;
                     }
-                    if j >= thick && j < inner - thick {
-                        strip.box_at(
-                            a + 2 * thick,
-                            b + thick + j,
-                            inner - 2 * thick,
-                            1,
-                            0,
-                            face.at(j - thick, inner - 2 * thick - 1),
-                        )
+                    for col in 0..cell {
+                        let px = a + col;
+                        if (0..w).contains(&px) {
+                            strip.pixels[(py * w + px) as usize] =
+                                stamp[((row * 44 / cell) * 44 + col * 44 / cell) as usize];
+                        }
                     }
                 }
             } else if i == self.hover {
@@ -679,6 +761,10 @@ impl Bar {
                 let idx = (j * w + i) as usize;
                 let pos = if self.vertical() { j } else { i } - start;
                 if strip.pixels[idx] != 0 && (0..span).contains(&pos) {
+                    if forge {
+                        c.pixels[idx] = strip.pixels[idx];
+                        continue;
+                    }
                     let blend = if near && pos < fade {
                         pos * 255 / fade
                     } else if far && pos > span - fade {
@@ -689,6 +775,10 @@ impl Bar {
                     c.pixels[idx] = over(alpha(strip.pixels[idx], blend as u32), c.pixels[idx])
                 }
             }
+        }
+        // Pixel Forge is made of independent stamps, with no shared dock rim.
+        if forge {
+            return c;
         }
         if let Some(reef) = reef {
             reef.draw(&mut c, true)
@@ -1128,11 +1218,81 @@ mod parity {
                         assert_eq!(b.hit(POINT { x, y }), i);
                     }
                     b.skin = std::rc::Rc::new(themes::Skin::Forge([0xff000000; 15]));
-                    b.layout(2, 5, 1920);
+                    b.layout(14, 9, 1920);
                     assert_eq!(b.count, 9);
                     if dpi == 96 {
                         assert_eq!(b.width.max(b.height), if tray { 470 } else { 512 });
                         assert_eq!(b.width.min(b.height), 54);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forge_leaves_the_outer_frame_clear() {
+        for dpi in [96, 120, 144, 192] {
+            for size in 0..5 {
+                for edge in 0..4 {
+                    for tray in [false, true] {
+                        let mut b = Bar {
+                            dpi: dock_dpi(dpi, size),
+                            edge,
+                            tray,
+                            skin: std::rc::Rc::new(themes::Skin::Forge([0xff817d99; 15])),
+                            ..Default::default()
+                        };
+                        b.colour.rim = 0x60606060;
+                        b.layout(4, 4, 1920);
+                        let c = b.render(&bridge::Library::default());
+                        let (w, h) = (c.w as usize, c.h as usize);
+                        for row in c.pixels.chunks_exact(w) {
+                            assert_eq!((row[0], row[w - 1]), (0, 0));
+                        }
+                        assert!(
+                            c.pixels[..w]
+                                .iter()
+                                .chain(&c.pixels[w * (h - 1)..])
+                                .all(|&x| x == 0)
+                        );
+                        let (x, y) = b.center(0);
+                        assert_eq!(c.pixels[y as usize * w + x as usize] >> 24, 255);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn scaled_hits_match_all_scenes() {
+        for dpi in [96, 120, 144, 192] {
+            for edge in 0..4 {
+                for theme in 0..3 {
+                    let mut prior = (0, 0);
+                    for size in 0..5 {
+                        let mut dock = Bar {
+                            dpi: dock_dpi(dpi, size),
+                            edge,
+                            skin: std::rc::Rc::new(match theme {
+                                1 => themes::Skin::Aqua(themes::Image::default()),
+                                2 => themes::Skin::Forge([0xff929293; 15]),
+                                _ => themes::Skin::Standard,
+                            }),
+                            ..Default::default()
+                        };
+                        dock.layout(25, 12, 4096);
+                        assert!(dock.width > prior.0 && dock.height > prior.1);
+                        prior = (dock.width, dock.height);
+                        assert_eq!(dock.count, 12);
+                        for slot in 0..12 {
+                            let (x, y) = dock.center(slot);
+                            assert_eq!(dock.hit(POINT { x, y }), slot);
+                        }
+                        dock.layout(30, 24, 800);
+                        assert!(dock.width.max(dock.height) <= 800);
+                        dock.layout(30, 1, 800);
+                        assert_eq!(dock.count, 1);
+                        let (x, y) = dock.center(0);
+                        assert_eq!(dock.hit(POINT { x, y }), 0);
                     }
                 }
             }
