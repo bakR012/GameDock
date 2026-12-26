@@ -15,7 +15,7 @@ impl Drop for Internet {
 pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.14.6").as_ptr(),
+            wide("GameDock/1.14.7").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -129,6 +129,18 @@ fn latest() -> Option<Build> {
 pub fn check() -> bool {
     latest().is_some()
 }
+// Signed distributions pin the publisher at compile time. No key material is embedded.
+fn trusted_setup(path: &Path) -> bool {
+    let Some(pin) = option_env!("GAMEDOCK_SIGNER") else {
+        return true;
+    };
+    if pin.len() != 40 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    system_ps().and_then(|mut cmd|cmd.env("GD_SETUP_FILE",path).env("GD_SETUP_PIN",pin)
+        .arg(r#"$ErrorActionPreference='Stop';$s=Get-AuthenticodeSignature -LiteralPath $env:GD_SETUP_FILE;if($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:GD_SETUP_PIN -or !$s.TimeStamperCertificate){exit 1};exit 0"#)
+        .status().ok()).is_some_and(|s|s.success())
+}
 fn apply(b: Build) -> Option<()> {
     let dir = PathBuf::from(reg_string(r"Software\GameDock\Installation", "Path")?);
     if !dir.is_absolute() || env::current_exe().ok()? != dir.join("GameDock.exe") {
@@ -157,6 +169,17 @@ fn apply(b: Build) -> Option<()> {
         f.write_all(&exe).ok()?;
         f.sync_all().ok()?;
         drop(f);
+        use std::os::windows::fs::OpenOptionsExt;
+        let guard = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&p)
+            .ok()?;
+        if std::fs::read(&p).ok()? != exe || !trusted_setup(&p) {
+            drop(guard);
+            let _ = std::fs::remove_file(&p);
+            return None;
+        }
         let mut birth = FILETIME::default();
         if GetProcessTimes(
             GetCurrentProcess(),
@@ -189,8 +212,9 @@ fn apply(b: Build) -> Option<()> {
                 &token,
             ])
             .spawn()
-            .is_ok()
-            && WaitForSingleObject(ready, 18000) == WAIT_OBJECT_0;
+            .is_ok();
+        drop(guard);
+        let success = success && WaitForSingleObject(ready, 18000) == WAIT_OBJECT_0;
         CloseHandle(ready);
         if !success {
             let _ = std::fs::remove_file(&p);

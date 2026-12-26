@@ -5,6 +5,7 @@ use windows_sys::{
     Win32::System::{Diagnostics::Etw::*, Performance::*},
     core::GUID,
 };
+const DXGKRNL: GUID = GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d);
 const DXGI: GUID = GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9);
 const D3D9: GUID = GUID::from_u128(0x783aca0a_790e_4d7f_8451_aa850511c6b9);
 #[derive(Default)]
@@ -12,7 +13,6 @@ struct Samples {
     pending: Vec<(u64, u64)>,
     streams: Vec<(u64, std::collections::VecDeque<i64>)>,
     freq: i64,
-    pid: u32,
 }
 impl Samples {
     fn add(&mut self, key: u64, t: i64) {
@@ -38,7 +38,7 @@ impl Samples {
             if t <= last {
                 return;
             }
-            if t - last > self.freq * 2 {
+            if t - last > self.freq {
                 q.clear()
             }
         }
@@ -61,7 +61,7 @@ impl Samples {
                 s.1.len() > 1
                     && s.1
                         .back()
-                        .is_some_and(|t| now - t < self.freq * 3 / 2 && newest - t < self.freq / 5)
+                        .is_some_and(|t| now - t < self.freq * 3 / 4 && newest - t < self.freq / 5)
             })
             .max_by_key(|s| s.1.len())?
             .1;
@@ -92,24 +92,61 @@ impl Samples {
         }
     }
 }
+struct Collector {
+    pid: u32,
+    api: Samples,
+    kernel: Samples,
+}
+impl Collector {
+    fn new(pid: u32, freq: i64) -> Self {
+        let samples = || Samples {
+            freq,
+            ..Default::default()
+        };
+        Self {
+            pid,
+            api: samples(),
+            kernel: samples(),
+        }
+    }
+    fn rate(&self, now: i64) -> Option<f64> {
+        self.api.rate(now).or_else(|| self.kernel.rate(now))
+    }
+    // Some drivers emit both Present and PresentHistory (or the detailed variant).
+    // Partition by event ID so two descriptions of one present never add together.
+    fn kernel_event(&mut self, pid: u32, id: u16, t: i64) {
+        if self.pid == pid && matches!(id, 0xab | 0xb8 | 0xd7) {
+            self.kernel.add(id as u64, t);
+        }
+    }
+}
 unsafe extern "system" fn capture(raw: *mut EVENT_RECORD) {
     unsafe {
         let rec = &*raw;
         let h = &rec.EventHeader;
         let id = h.EventDescriptor.Id;
-        if !matches!(id, 1 | 2 | 42 | 43 | 55 | 56)
-            || rec.UserContext.is_null()
-            || rec.UserData.is_null()
+        if rec.UserContext.is_null()
+            || !matches!(id, 1 | 2 | 42 | 43 | 55 | 56 | 0xab | 0xb8 | 0xd7)
         {
             return;
         }
-        let state = &*rec.UserContext.cast::<Mutex<Samples>>();
+        let state = &*rec.UserContext.cast::<Mutex<Collector>>();
         if let Ok(mut s) = state.lock()
             && s.pid == h.ProcessId
         {
+            if h.ProviderId.data1 == DXGKRNL.data1 {
+                s.kernel_event(h.ProcessId, id, h.TimeStamp);
+                return;
+            }
+            if rec.UserData.is_null()
+                || !(h.ProviderId.data1 == DXGI.data1 && matches!(id, 42 | 43 | 55 | 56)
+                    || h.ProviderId.data1 == D3D9.data1 && matches!(id, 1 | 2))
+            {
+                return;
+            }
             let data =
                 std::slice::from_raw_parts(rec.UserData as *const u8, rec.UserDataLength as usize);
-            s.record(
+            s.api.record(
                 id,
                 h.ThreadId,
                 if h.Flags & 0x20 != 0 { 4 } else { 8 },
@@ -162,10 +199,15 @@ fn enable(session: CONTROLTRACE_HANDLE, provider: GUID, pid: u32, ids: &[u16]) -
         ..Default::default()
     };
     unsafe {
-        let rc = EnableTraceEx2(session, &provider, 1, 5, 0, 0, 0, &opt);
+        let keywords = if provider.data1 == DXGKRNL.data1 {
+            0x08000000
+        } else {
+            0
+        };
+        let rc = EnableTraceEx2(session, &provider, 1, 5, keywords, 0, 0, &opt);
         if rc == ERROR_INVALID_PARAMETER {
             opt.FilterDescCount = 1;
-            return EnableTraceEx2(session, &provider, 1, 5, 0, 0, 0, &opt);
+            return EnableTraceEx2(session, &provider, 1, 5, keywords, 0, 0, &opt);
         }
         rc
     }
@@ -177,6 +219,15 @@ impl Drop for Trace {
             ControlTraceW(self.0, null(), &mut props().props, EVENT_TRACE_CONTROL_STOP);
         }
     }
+}
+pub fn permitted() -> bool {
+    let name = wide(&format!("GameDock.Access.{}", std::process::id()));
+    let mut handle = CONTROLTRACE_HANDLE::default();
+    if unsafe { StartTraceW(&mut handle, name.as_ptr(), &mut props().props) } != 0 {
+        return false;
+    }
+    drop(Trace(handle));
+    true
 }
 pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u32> {
     unsafe {
@@ -195,11 +246,7 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
         let session = Trace(handle);
         let mut freq = 0;
         QueryPerformanceFrequency(&mut freq);
-        let state = Arc::new(Mutex::new(Samples {
-            pid,
-            freq,
-            ..Default::default()
-        }));
+        let state = Arc::new(Mutex::new(Collector::new(pid, freq)));
         let mut log = EVENT_TRACE_LOGFILEW {
             LoggerName: name.as_mut_ptr(),
             Context: Arc::as_ptr(&state) as *mut _,
@@ -215,7 +262,8 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
         }
         let a = enable(handle, DXGI, pid, &[42, 43, 55, 56]);
         let b = enable(handle, D3D9, pid, &[1, 2]);
-        if a != 0 && b != 0 {
+        let kernel = enable(handle, DXGKRNL, pid, &[0xab, 0xb8, 0xd7]);
+        if a != 0 && b != 0 && kernel != 0 {
             CloseTrace(c);
             return Err(a);
         }
@@ -232,6 +280,8 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
             QueryPerformanceCounter(&mut now);
             if let Some(rate) = state.lock().unwrap().rate(now) {
                 counter::report(slot, rate)
+            } else {
+                *slot.lock().unwrap() = None;
             }
         }
         drop(session);
@@ -244,6 +294,26 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kernel_fallback_filters_pid_and_never_sums_duplicate_events() {
+        let mut s = Collector::new(10, 12000);
+        for i in 0..=120 {
+            s.kernel_event(11, 0xab, i * 100);
+            s.kernel_event(10, 0xac, i * 100);
+        }
+        assert_eq!(s.rate(12000), None);
+        for i in 0..=60 {
+            for id in [0xab, 0xb8, 0xd7] {
+                s.kernel_event(10, id, i * 200);
+            }
+        }
+        assert_eq!(s.rate(12000), Some(60.));
+        for i in 0..=30 {
+            s.api.add(8, i * 400)
+        }
+        assert_eq!(s.rate(12000), Some(30.));
+        assert_eq!(s.rate(24000), None);
+    }
     #[test]
     fn frame_rate_and_chain_switch() {
         let mut s = Samples {
@@ -261,9 +331,27 @@ mod tests {
             s.add(9, 12000 + i * 400)
         }
         assert_eq!(s.rate(18000), Some(30.));
+        assert_eq!(s.rate(27000), None);
         assert_eq!(s.rate(42000), None);
         s.add(9, 47000);
         assert_eq!(s.rate(47000), None)
+    }
+    #[test]
+    fn measured_rates_track_only_fresh_events() {
+        for fps in [4, 5, 6, 24, 30, 60, 120, 144, 240, 360] {
+            let mut samples = Samples {
+                freq: 720000,
+                ..Default::default()
+            };
+            for frame in 0..=fps * 3 {
+                let t = frame * samples.freq / fps;
+                samples.record(42, 2, 8, &[0; 12], t);
+                samples.record(43, 2, 8, &[0; 4], t);
+            }
+            let end = samples.freq * 3;
+            assert!((samples.rate(end).unwrap() - fps as f64).abs() < 0.01);
+            assert_eq!(samples.rate(end + samples.freq), None);
+        }
     }
     #[test]
     fn rejects_failed_test_presents() {

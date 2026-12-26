@@ -1,0 +1,25 @@
+name: Dependency health
+on:
+  schedule:
+    - cron: '15 6 * * 1'
+  push:
+    paths: ['native/Cargo.*', '.github/workflows/dependencies.yml']
+  pull_request:
+    paths: ['native/Cargo.*', '.github/workflows/dependencies.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Report updates without changing the lockfile
+        run: cargo update --dry-run --verbose --manifest-path native/Cargo.toml
+      - name: Check locked dependencies against RustSec
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked --no-default-features
+          cargo audit --file native/Cargo.lock

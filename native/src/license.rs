@@ -72,6 +72,9 @@ fn valid_at(start: u64, end: u64, t: u64) -> bool {
     start > 0 && start <= t.saturating_add(300) && (end == 0 || (end > start && t < end))
 }
 fn read(raw: &[u8], id: &str, device: &str) -> Result<Grant> {
+    if raw.len() > 2_000_000 {
+        return Err(Fail::Receipt);
+    }
     let env: Envelope = serde_json::from_slice(raw).map_err(|_| Fail::Receipt)?;
     if env.signature.len() != 128 || !env.signature.is_ascii() {
         return Err(Fail::Receipt);
@@ -300,6 +303,8 @@ mod tests {
             Ok(themes::Skin::Forge(_))
         ));
         assert!(saved(&p, &id, "other").is_none());
+        assert!(saved(&p, &"0".repeat(64), &device).is_none());
+        assert!(unpack(&grant, &Account::ephemeral().unwrap(), 1).is_err());
         assert_eq!(claim(&root, &key, &c, 0), Ok(1));
         assert_eq!(
             claim(&root, &Account::ephemeral().unwrap(), &c, 0),

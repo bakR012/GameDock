@@ -192,6 +192,13 @@ impl StoreSample {
         &self.pixels
     }
 }
+#[derive(Default, PartialEq, Eq, Debug, Copy, Clone)]
+enum Subpage {
+    #[default]
+    Home,
+    Performance,
+    Minecraft,
+}
 #[derive(Default)]
 struct Ui {
     page: u32,
@@ -219,7 +226,11 @@ struct Ui {
     more: bool,
     look_more: bool,
     reef_demo: Option<(u32, bool, bool)>,
-    mc: bool,
+    hud_demo: Option<(bool, counter::Layout)>,
+    hud_preview: counter::Preview,
+    subpage: Subpage,
+    hud_scene: Option<StoreSample>,
+    advanced_hud: bool,
     launchers: Vec<(String, String)>,
     menu: u32,
     offset: i32,
@@ -231,18 +242,33 @@ struct Ui {
     drag_y: i32,
     drag_offset: i32,
 }
+fn this_build_starts_with_windows() -> bool {
+    let Some(entry) = reg_string(bridge::RUN, "GameDock") else {
+        return false;
+    };
+    env::current_exe().is_ok_and(|path| {
+        entry
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(&path.to_string_lossy())
+    })
+}
 impl Ui {
     fn new(page: u32) -> Self {
         let mut u = Self {
             page: if page == 5 { 2 } else { page.min(4) },
-            mc: page == 5,
+            subpage: if page == 5 {
+                Subpage::Minecraft
+            } else {
+                Subpage::Home
+            },
             en: preference("English", false),
             scale: 96,
             scene: setting("DockScene", 0).min((themes::CATALOG.len() - 1) as u32),
             screen: Self::display_list(),
             ..Default::default()
         };
-        if u.mc {
+        if u.subpage == Subpage::Minecraft {
             u.scan()
         }
         u.refresh_ownership();
@@ -761,19 +787,44 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.6  ·  bakR",
+            "v1.14.7  ·  bakR",
             12,
             false,
             self.muted(),
             false,
         );
+        let nested = self.subpage != Subpage::Home;
+        if nested {
+            let bg = if self.hot == 46 {
+                self.surface(46, false)
+            } else {
+                self.bg()
+            };
+            self.tile(dc, 46, [X, 21, 36, 36], false, bg);
+            self.text(
+                dc,
+                [X, 21, 36, 36],
+                if self.en { "\u{e72b}" } else { "\u{e72a}" },
+                17,
+                false,
+                self.fg(),
+                true,
+            );
+        }
         self.text(
             dc,
-            [210, 1, 390, 76],
+            [
+                if nested { X + 46 } else { 210 },
+                1,
+                if nested { 340 } else { 390 },
+                76,
+            ],
             if self.store && self.page == 3 {
                 self.t("Theme store", "متجر المظاهر")
-            } else if self.mc {
+            } else if nested && self.subpage == Subpage::Minecraft {
                 "Minecraft"
+            } else if nested {
+                self.t("Performance", "الأداء")
             } else {
                 titles[self.page as usize]
             },
@@ -875,6 +926,9 @@ impl Ui {
     }
     fn general(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
+        if self.subpage == Subpage::Performance {
+            return self.performance_page(dc, y);
+        }
         self.box_at(dc, X, y, W, 126, 16, self.card());
         self.text(
             dc,
@@ -931,7 +985,7 @@ impl Ui {
             y + 134,
             self.t("Start with Windows", "تشغيل مع ويندوز"),
             "win",
-            reg_string(bridge::RUN, "GameDock").is_some(),
+            this_build_starts_with_windows(),
         );
         self.dropdown(
             dc,
@@ -950,19 +1004,20 @@ impl Ui {
             preference("AlwaysOnTop", false),
         );
         self.dropdown(dc, 25, y + 302, self.t("Language", "اللغة"), "\u{e774}", 93);
-        self.more_link(dc, 28, y + 362, self.more);
+        self.subpage_row(dc, y + 362, Subpage::Performance);
+        self.more_link(dc, 28, y + 440, self.more);
         if !self.more {
-            return y + 400;
+            return y + 478;
         }
         self.dropdown(
             dc,
             22,
-            y + 406,
+            y + 484,
             self.t("Settings access", "فتح الإعدادات"),
             "\u{e713}",
             204,
         );
-        y + 458
+        y + 536
     }
     fn library(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1036,9 +1091,21 @@ impl Ui {
         }
         end
     }
+    fn open_subpage(&mut self, page: Subpage) {
+        self.subpage = page;
+        self.menu = 0;
+        self.info.clear();
+        self.offset = 0;
+        self.hot = 0;
+        self.down = 0;
+        self.focus = 0;
+        self.advanced_hud = false;
+        self.hud_scene = None;
+        self.hud_preview = counter::Preview::default();
+    }
     fn games(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        if self.mc {
+        if self.subpage == Subpage::Minecraft {
             return self.minecraft(dc, y);
         }
         self.control(
@@ -1050,93 +1117,55 @@ impl Ui {
             preference("GameMode", true),
         );
         self.label(dc,y+55,self.t("Hide the dock on the game screen and pause animations and background downloads while playing.","يختفي الشريط عن شاشة اللعبة وتتوقف الحركة والتنزيلات في الخلفية أثناء اللعب."));
-        let fps = preference("FpsEnabled", false);
-        self.control(
-            dc,
-            41,
-            y + 87,
-            self.t("FPS counter", "عداد الإطارات"),
-            "\u{e9d9}",
-            fps,
-        );
-        self.label(
-            dc,
-            y + 142,
-            self.t(
-                "Shows game or desktop frames, including during video playback.",
-                "يعرض إطارات اللعبة أو سطح المكتب ويظل ظاهرًا أثناء تشغيل الفيديو.",
-            ),
-        );
-        let mut mc = y + 174;
-        if fps {
-            self.box_at(dc, X, mc, W, 138, 16, self.card());
-            self.text(
-                dc,
-                [225, mc + 9, 550, 27],
-                self.t("Position in game", "موضع العداد"),
-                14,
-                true,
-                self.fg(),
-                false,
-            );
-            for i in 0..2 {
-                let x = 224 + 293 * if self.en { i } else { 1 - i };
-                let id = 42 + i as u32;
-                let on = setting("FpsCorner", 0) == i as u32;
-                self.tile(dc, id, [x, mc + 43, 289, 80], on, self.surface(id, on));
-                self.box_at(dc, x + 98, mc + 50, 92, 43, 7, 0x24252a);
-                self.text(
+        self.subpage_row(dc, y + 88, Subpage::Minecraft);
+        y + 158
+    }
+    fn subpage_row(&mut self, dc: HDC, top: i32, page: Subpage) {
+        let id = match page {
+            Subpage::Performance => 157,
+            Subpage::Minecraft => 45,
+            Subpage::Home => return,
+        };
+        let bg = if self.hot == id {
+            mix(self.card(), self.fg(), 5)
+        } else {
+            self.card()
+        };
+        self.tile(dc, id, [X, top, W, 70], false, bg);
+        let (name, caption) = if page == Subpage::Performance {
+            self.box_at(dc, X + 16, top + 16, 38, 38, 10, mix(bg, self.accent, 16));
+            for (n, h) in [10, 18, 14, 23].into_iter().enumerate() {
+                self.box_at(
                     dc,
-                    [
-                        x + if (i == 0) == self.en { 102 } else { 157 },
-                        mc + 53,
-                        30,
-                        17,
-                    ],
-                    "120",
-                    11,
-                    true,
-                    0xffffff,
-                    true,
-                );
-                self.text(
-                    dc,
-                    [x, mc + 93, 289, 26],
-                    if i == 0 {
-                        self.t("Top left", "أعلى اليسار")
-                    } else {
-                        self.t("Top right", "أعلى اليمين")
-                    },
-                    14,
-                    false,
-                    self.fg(),
-                    true,
+                    X + 24 + 6 * n as i32,
+                    top + 46 - h,
+                    4,
+                    h,
+                    2,
+                    self.accent,
                 );
             }
-            self.label(
-                dc,
-                mc + 147,
+            (
+                self.t("Performance", "الأداء"),
                 self.t(
-                    "Windows may ask for administrator approval for this session.",
-                    "قد يطلب Windows إذن المسؤول لقياس الإطارات في هذه الجلسة.",
+                    "FPS, hardware metrics and overlay position",
+                    "عدّاد الإطارات ومؤشرات الجهاز وموضع الشريط",
                 ),
-            );
-            self.btn(
-                dc,
-                44,
-                [211, mc + 181, 608, 34],
-                self.t("Set up counter", "إعداد العداد"),
-                false,
-            );
-            mc += 219;
-        }
-        let bg = self.surface(45, false);
-        self.tile(dc, 45, [211, mc, 608, 62], false, bg);
-        self.picture(dc, 400, mc + 13, 36, &artwork::mc(), bg);
+            )
+        } else {
+            self.picture(dc, X + 16, top + 16, 38, &artwork::mc(), bg);
+            (
+                "Minecraft",
+                self.t(
+                    "Launcher and fullscreen options",
+                    "خيارات التشغيل وملء الشاشة",
+                ),
+            )
+        };
         self.text(
             dc,
-            [450, mc + 8, 244, 23],
-            "Minecraft",
+            [X + 70, top + 10, 448, 24],
+            name,
             15,
             true,
             self.fg(),
@@ -1144,14 +1173,354 @@ impl Ui {
         );
         self.text(
             dc,
-            [450, mc + 28, 245, 22],
-            self.t("Launcher and launch options", "اللانشر وخيارات التشغيل"),
+            [X + 70, top + 34, 458, 23],
+            caption,
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        self.text(
+            dc,
+            [X + W - 42, top, 24, 70],
+            if self.en { "\u{e76c}" } else { "\u{e76b}" },
             14,
             false,
+            self.muted(),
+            true,
+        );
+    }
+    // Preview-only scenery. Cache the background until the user leaves Performance.
+    fn hud_landscape() -> StoreSample {
+        const H: i32 = 111;
+        let mut px = vec![0u32; (W * H) as usize];
+        let mut seed = 741u32;
+        for x in 0..W {
+            let u = x as f32;
+            let ridges = [
+                74. + 12. * (u * 0.022).sin() + 6. * (u * 0.049).sin()
+                    - 20. * (-((u - 490.) / 85.).powi(2)).exp(),
+                84. + 12. * (u * 0.015 + 2.).sin()
+                    + 3. * (u * 0.061).cos()
+                    + 4. * (u * 0.037).sin(),
+                99. + 11. * (u * 0.013 - 1.).sin() - 20. * (-((u - 595.) / 99.).powi(2)).exp(),
+            ];
+            for y in 0..H {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let v = y as f32;
+                let dist = ((u - 417.).powi(2) + (v - 65.).powi(2)).sqrt();
+                let glow = (1. - dist / 181.).clamp(0., 1.);
+                let mut sky = mix(0x142339, 0x577b9a, (y * 100 / 80).min(100) as u32);
+                sky = mix(sky, 0xf5b5a1, (glow * glow * 90.) as u32);
+                if seed >> 23 == 0 && y < 52 {
+                    sky = mix(sky, 0xe3f3ff, 45)
+                }
+                if dist < 14. {
+                    sky = mix(sky, 0xffe0c0, ((14. - dist).min(1.) * 100.) as u32)
+                }
+                for (height, tone) in ridges.into_iter().zip([0x405c79, 0x293e59, 0x172a40]) {
+                    let amount = (v - height + 0.5).clamp(0., 1.);
+                    if amount > 0. {
+                        sky = mix(sky, tone, (amount * 100.) as u32)
+                    }
+                }
+                let bottom = ((y - 70).max(0) * 63 / 41) as u32;
+                px[(y * W + x) as usize] = 0xff000000 | mix(sky, 0x090f1b, bottom);
+            }
+        }
+        StoreSample::new(0, px, W, H)
+    }
+    // Give the two rows a common track. Only the current choice is raised.
+    fn hud_options(&mut self, dc: HDC, top: i32, layout: counter::Layout) {
+        let surface = self.card();
+        self.box_at(dc, X, top, W, 96, 14, surface);
+        let track = mix(self.bg(), surface, 32);
+        for (row, name) in [
+            self.t("Position", "الموضع"),
+            self.t("Background", "الخلفية"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = top + 7 + row as i32 * 44;
+            self.text(dc, [X + 16, y, 155, 38], name, 14, true, self.fg(), false);
+            self.box_at(dc, X + 179, y, 420, 38, 11, track);
+            let count = if row == 0 { 2 } else { 3 };
+            for j in 0..count {
+                // Align corner choices physically even if the surrounding page is RTL.
+                let slot = if row == 0 && !self.en { 1 - j } else { j };
+                let width = 420 / count;
+                let x = X + 179 + slot * width;
+                let id = if row == 0 { 42 } else { 160 } + j as u32;
+                let selected = if row == 0 {
+                    layout.right as i32 == j
+                } else {
+                    layout.backdrop as i32 == j
+                };
+                let label = match id {
+                    42 => self.t("Top left", "أعلى اليسار"),
+                    43 => self.t("Top right", "أعلى اليمين"),
+                    160 => self.t("Translucent", "شبه شفافة"),
+                    161 => self.t("Black", "سوداء"),
+                    _ => self.t("Text only", "بدون خلفية"),
+                };
+                let b = [x + 3, y + 3, width - 6, 32];
+                let fill = if selected {
+                    self.surface(id, true)
+                } else if self.hot == id {
+                    self.surface(id, false)
+                } else {
+                    track
+                };
+                if selected || self.hot == id || self.down == id || self.focus == id {
+                    self.tile(dc, id, b, false, fill);
+                } else {
+                    self.spot(id, b);
+                }
+                let ink = if selected { self.fg() } else { self.muted() };
+                if row == 0 {
+                    // Miniature window with a marker at the physical top corner.
+                    let left = x + 40;
+                    self.box_at(dc, left, y + 12, 21, 14, 3, ink);
+                    self.box_at(dc, left + 1, y + 13, 19, 12, 2, self.tile_fill(id, fill));
+                    self.box_at(
+                        dc,
+                        left + if (j == 0) == self.en { 3 } else { 10 },
+                        y + 15,
+                        8,
+                        3,
+                        1,
+                        ink,
+                    );
+                    self.text(dc, [x + 68, y, 97, 38], label, 14, selected, ink, true);
+                } else {
+                    // Use a tiny sample of the same landscape colours to distinguish
+                    // the three backgrounds without an extra description or menu.
+                    let left = x + 13;
+                    let sky = [0x6b879e, 0x365875, 0x28415c];
+                    for (r, c) in sky.into_iter().enumerate() {
+                        self.box_at(dc, left, y + 10 + 6 * r as i32, 24, 6, 1, c);
+                    }
+                    if id != 162 {
+                        self.box_at(
+                            dc,
+                            left + 2,
+                            y + 13,
+                            20,
+                            12,
+                            3,
+                            if id == 161 { 0 } else { 0x203043 },
+                        );
+                    }
+                    self.box_at(dc, left + 6, y + 17, 12, 1, 0, 0xffffff);
+                    self.box_at(dc, left + 6, y + 20, 8, 1, 0, 0xffffff);
+                    self.text(dc, [x + 39, y, 94, 38], label, 13, selected, ink, true);
+                }
+            }
+        }
+    }
+    fn hud_metrics(&mut self, dc: HDC, fields: i32, mask: u32) {
+        self.text(
+            dc,
+            [X + 2, fields, 300, 24],
+            self.t("Visible metrics", "المؤشرات الظاهرة"),
+            15,
+            true,
             self.fg(),
             false,
         );
-        mc + 62
+        let quick = if mask == metrics::FPS {
+            self.t("Show all", "إظهار الكل")
+        } else {
+            self.t("FPS only", "الإطارات فقط")
+        };
+        let shortcut = [X + W - 111, fields - 1, 110, 26];
+        if self.hot == 163 || self.focus == 163 {
+            self.tile(dc, 163, shortcut, false, self.card());
+        } else {
+            self.spot(163, shortcut);
+        }
+        self.text(dc, shortcut, quick, 13, true, self.accent, true);
+        let labels = [
+            self.t("Frame rate", "معدل الإطارات"),
+            self.t("CPU usage", "استخدام المعالج"),
+            self.t("GPU usage", "استخدام البطاقة"),
+            self.t("GPU temperature", "حرارة البطاقة"),
+            self.t("Video memory", "ذاكرة الفيديو"),
+            self.t("System memory", "ذاكرة الجهاز"),
+        ];
+        let card = self.card();
+        self.box_at(dc, X, fields + 30, W, 84, 14, card);
+        self.box_at(
+            dc,
+            X + 16,
+            fields + 71,
+            W - 32,
+            1,
+            0,
+            mix(card, self.fg(), 7),
+        );
+        for (i, label) in labels.iter().enumerate() {
+            let left = X + 3 + (i % 3) as i32 * 202;
+            let top = fields + 32 + (i / 3) as i32 * 42;
+            let id = 150 + i as u32;
+            let on = mask & (1 << i) != 0;
+            let area = [left, top, 202, 38];
+            let bg = if self.hot == id {
+                mix(card, self.fg(), 6)
+            } else {
+                card
+            };
+            if self.hot == id || self.focus == id || self.down == id {
+                self.tile(dc, id, area, false, bg);
+            } else {
+                self.spot(id, area);
+            }
+            let box_colour = if on { self.accent } else { self.rail() };
+            self.box_at(dc, left + 14, top + 10, 18, 18, 5, box_colour);
+            if on {
+                self.text(
+                    dc,
+                    [left + 13, top + 8, 20, 22],
+                    "\u{e73e}",
+                    11,
+                    false,
+                    self.bg(),
+                    true,
+                );
+            } else {
+                self.box_at(dc, left + 15, top + 11, 16, 16, 4, self.tile_fill(id, bg));
+            }
+            self.text(
+                dc,
+                [left + 42, top, 155, 38],
+                label,
+                14,
+                false,
+                if on { self.fg() } else { self.muted() },
+                false,
+            );
+        }
+    }
+    fn performance_page(&mut self, dc: HDC, y: i32) -> i32 {
+        let (enabled, layout) = self
+            .hud_demo
+            .unwrap_or_else(|| (counter::enabled(), counter::Layout::load()));
+        let mask = layout.fields;
+        self.control(
+            dc,
+            41,
+            y,
+            self.t("Show performance overlay", "إظهار شريط الأداء"),
+            "\u{e7f4}",
+            enabled,
+        );
+        let top = y + 56;
+        let (x, frame_y, w, h, bg) = (
+            self.dim(self.x(X, W)),
+            self.dim(top),
+            self.dim(W),
+            self.dim(111),
+            self.bg(),
+        );
+        let scene = self.hud_scene.get_or_insert_with(Self::hud_landscape);
+        bitmap(dc, x, frame_y, w, h, W, 111, scene.on(bg));
+        self.hud_preview
+            .draw(dc, [x, frame_y, w], self.scale, layout);
+        self.text(
+            dc,
+            [X + 16, top + 77, 300, 26],
+            self.t("Preview", "معاينة"),
+            13,
+            true,
+            0xf6f8ff,
+            false,
+        );
+        self.hud_options(dc, y + 177, layout);
+        self.hud_metrics(dc, y + 281, mask);
+        let access = y + 399;
+        if !enabled || mask & metrics::FPS == 0 {
+            return access;
+        }
+        if preference("FrameAccessAdded", false) {
+            self.label(
+                dc,
+                access,
+                self.t(
+                    "Windows frame access is configured.",
+                    "إذن قياس الإطارات في ويندوز مُعدّ لهذا الحساب.",
+                ),
+            );
+            return access + 25;
+        }
+        self.tile(
+            dc,
+            158,
+            [X, access, W, 38],
+            false,
+            if self.hot == 158 {
+                self.surface(158, false)
+            } else {
+                self.card()
+            },
+        );
+        self.text(
+            dc,
+            [X + 16, access, 532, 38],
+            self.t("Additional frame access", "إذن إضافي لقياس الإطارات"),
+            13,
+            true,
+            self.muted(),
+            false,
+        );
+        self.text(
+            dc,
+            [X + W - 41, access, 24, 38],
+            if self.advanced_hud {
+                "\u{e70e}"
+            } else {
+                "\u{e70d}"
+            },
+            12,
+            false,
+            self.muted(),
+            true,
+        );
+        if !self.advanced_hud {
+            return access + 38;
+        }
+        self.text(
+            dc,
+            [X + 2, access + 44, 412, 20],
+            self.t(
+                "Optional. Adds this user to Performance Log Users.",
+                "اختياري. يضيف حسابك إلى مجموعة Performance Log Users.",
+            ),
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        self.text(
+            dc,
+            [X + 2, access + 64, 412, 20],
+            self.t(
+                "Other apps can also trace performance after sign-in.",
+                "يسمح لتطبيقات أخرى بقياس الأداء بعد تسجيل الدخول.",
+            ),
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        self.btn(
+            dc,
+            156,
+            [X + 424, access + 47, 188, 34],
+            self.t("Allow once", "السماح مرة واحدة"),
+            false,
+        );
+        access + 84
     }
     fn picture(&self, dc: HDC, x: i32, y: i32, d: i32, bytes: &[u8], bg: u32) {
         if bytes.len() != 4096 {
@@ -1180,13 +1549,7 @@ impl Ui {
         )
     }
     fn minecraft(&mut self, dc: HDC, y: i32) -> i32 {
-        self.btn(
-            dc,
-            46,
-            [211, y, 155, 34],
-            self.t("Back to games", "العودة إلى الألعاب"),
-            false,
-        );
+        let y = y - 39;
         let (names, index) = self.options(48);
         self.label(
             dc,
@@ -1266,13 +1629,26 @@ impl Ui {
                 ],
                 preference("LastMinecraftProfile", false) as usize,
             );
-            return action + 132;
         }
-        action + 34
+        let full = action + if prism { 139 } else { 51 };
+        self.control(
+            dc,
+            44,
+            full,
+            self.t(
+                "Java Edition  ·  Borderless fullscreen (F11)",
+                "جافا  ·  ملء الشاشة بلا حدود (F11)",
+            ),
+            "",
+            preference("MinecraftBorderlessF11", false),
+        );
+        self.label(dc,full+50,self.t("With the overlay on, press F11 in a window to fill the screen and keep the overlay visible.","مع تشغيل شريط الأداء، اضغط F11 في نافذة اللعبة لملء الشاشة مع إبقاء الشريط ظاهراً."));
+        self.label(dc,full+71,self.t("Press F11 again to restore the window. This only changes how the game is displayed.","اضغط F11 مجدداً للرجوع. يغيّر الخيار طريقة العرض فقط."));
+        full + 95
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.6");
+        self.label(dc, y + 1, "GameDock  1.14.7");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -2517,7 +2893,7 @@ impl Ui {
                 self.refresh_ownership();
                 self.pick_theme(self.active());
                 self.look_more = false;
-                self.mc = false;
+                self.open_subpage(Subpage::Home);
                 self.offset = 0;
                 self.preview = None;
                 self.focus = 0;
@@ -2526,7 +2902,7 @@ impl Ui {
             }
             10..=13 => set("DockEdge", id - 10),
             20 => {
-                if bridge::startup(reg_string(bridge::RUN, "GameDock").is_none()).is_err() {
+                if bridge::startup(!this_build_starts_with_windows()).is_err() {
                     alert(
                         h,
                         self.t(
@@ -2565,6 +2941,11 @@ impl Ui {
             }
             28 => {
                 self.more = !self.more;
+                self.offset = if self.more {
+                    (77 + 536 + 10 - BOTTOM).max(0)
+                } else {
+                    0
+                };
                 return;
             }
             30 | 31 => {
@@ -2617,36 +2998,67 @@ impl Ui {
                 return;
             }
             40 => flip("GameMode", true),
-            41 => flip("FpsEnabled", false),
-            42..=43 => set("FpsCorner", id - 42),
-            44 => {
-                set("FpsEnabled", 1);
-                if let std::result::Result::Ok(path) = env::current_exe() {
-                    unsafe {
-                        ShellExecuteW(
-                            h,
-                            wide("runas").as_ptr(),
-                            wide(&bridge::path(&path)).as_ptr(),
-                            wide(&format!("--meter {}", std::process::id())).as_ptr(),
-                            null(),
-                            SW_HIDE,
-                        );
-                    }
-                }
+            157 if self.page == 0 && self.subpage == Subpage::Home => {
+                self.open_subpage(Subpage::Performance);
+                return;
             }
-            200..=299 if self.mc => {
+            44 if self.page == 2 && self.subpage == Subpage::Minecraft => {
+                flip("MinecraftBorderlessF11", false);
+                post(HUD_CONFIG);
+                return;
+            }
+            41..=43 | 150..=156 | 158 | 160..=163
+                if self.page == 0 && self.subpage == Subpage::Performance =>
+            {
+                match id {
+                    41 => flip("FpsEnabled", false),
+                    42..=43 => set("FpsCorner", id - 42),
+                    160..=162 => set("PerformanceBackground", id - 160),
+                    163 => set(
+                        "PerformanceFields",
+                        if counter::mask() == metrics::FPS {
+                            metrics::ALL
+                        } else {
+                            metrics::FPS
+                        },
+                    ),
+                    150..=155 => {
+                        let old = counter::mask();
+                        let selected = counter::toggle_field(old, 1 << (id - 150));
+                        if selected == old {
+                            return;
+                        }
+                        set("PerformanceFields", selected);
+                    }
+                    156 if self.advanced_hud
+                        && counter::enabled()
+                        && counter::mask() & metrics::FPS != 0 =>
+                    {
+                        self.info = performance_access::setup(h, self.en).to_string();
+                        self.advanced_hud = false;
+                    }
+                    158 => {
+                        self.advanced_hud = !self.advanced_hud;
+                        return;
+                    }
+                    _ => return,
+                }
+                post(HUD_CONFIG);
+                return;
+            }
+            200..=299 if self.subpage == Subpage::Minecraft => {
                 self.menu = 48;
                 self.act(h, 1000 + id - 200);
                 return;
             }
-            45 => {
-                self.mc = true;
+            45 if self.page == 2 && self.subpage == Subpage::Home => {
+                self.open_subpage(Subpage::Minecraft);
                 self.offset = 0;
                 self.scan();
                 return;
             }
             46 => {
-                self.mc = false;
+                self.open_subpage(Subpage::Home);
                 self.offset = 0;
                 return;
             }
@@ -3387,9 +3799,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_KEYDOWN => match w as u16 {
                 VK_ESCAPE if ui.menu != 0 => ui.menu = 0,
-                VK_ESCAPE if ui.mc => {
-                    ui.mc = false;
-                    ui.offset = 0
+                VK_ESCAPE if ui.subpage != Subpage::Home => {
+                    ui.open_subpage(Subpage::Home);
+                    ui.info.clear()
                 }
                 VK_PRIOR | VK_NEXT => {
                     ui.offset = (ui.offset + if w as u16 == VK_NEXT { 180 } else { -180 })
@@ -3453,13 +3865,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => (),
             },
             SELECT => {
-                ui.mc = w == 5;
-                if ui.mc {
+                ui.open_subpage(if w == 5 {
+                    Subpage::Minecraft
+                } else {
+                    Subpage::Home
+                });
+                if ui.subpage == Subpage::Minecraft {
                     ui.scan()
                 }
                 ui.offset = 0;
                 ui.menu = 0;
-                ui.page = if ui.mc { 2 } else { (w as u32).min(4) };
+                ui.page = if ui.subpage == Subpage::Minecraft {
+                    2
+                } else {
+                    (w as u32).min(4)
+                };
                 ui.refresh_ownership();
                 ui.pick_theme(ui.active());
                 sync_timer(h, &ui);
@@ -3501,7 +3921,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         UI.with_borrow_mut(|s| *s = Some(ui));
         if redraw {
-            invalidate(h)
+            invalidate(h);
+            if matches!(m, WM_LBUTTONUP | WM_KEYDOWN) {
+                UpdateWindow(h);
+            }
         }
         0
     }
@@ -3688,7 +4111,34 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for i in 0..18 {
+            for shot in 0..24 {
+                let i = match shot {
+                    18..=20 | 22..=23 => 0,
+                    21 => 2,
+                    _ => shot,
+                };
+                ui.open_subpage(match shot {
+                    18..=20 | 22..=23 => Subpage::Performance,
+                    21 => Subpage::Minecraft,
+                    _ => Subpage::Home,
+                });
+                ui.hud_demo = Some((
+                    shot != 19,
+                    counter::Layout {
+                        fields: if shot == 23 {
+                            metrics::FPS
+                        } else {
+                            metrics::ALL
+                        },
+                        right: matches!(shot, 20 | 23),
+                        backdrop: match shot {
+                            20 => counter::Backdrop::Black,
+                            22 | 23 => counter::Backdrop::Text,
+                            _ => counter::Backdrop::Glass,
+                        },
+                    },
+                ));
+                ui.advanced_hud = shot == 20;
                 ui.page = [0, 1, 2, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3][i];
                 ui.scene = [0, 0, 0, 0, 1, 2, 0, 1, 1, 2, 1, 2, 0, 1, 0, 0, 0, 0][i];
                 ui.owned = std::array::from_fn(|idx| match idx {
@@ -3772,7 +4222,10 @@ pub fn check() {
                     OpenOptions::new()
                         .create_new(true)
                         .write(true)
-                        .open(format!("settings-{}-{i}.png", if en { "en" } else { "ar" }))
+                        .open(format!(
+                            "settings-{}-{shot}.png",
+                            if en { "en" } else { "ar" }
+                        ))
                         .unwrap(),
                     WIDTH as u32,
                     HEIGHT as u32,
@@ -3788,6 +4241,77 @@ pub fn check() {
 #[cfg(test)]
 mod surface_tests {
     use super::*;
+    #[test]
+    fn general_and_games_route_to_their_own_settings_in_both_languages() {
+        let _token = GraphicsToken::new();
+        let mut surface = PanelSurface::new(WIDTH, HEIGHT).unwrap();
+        for en in [true, false] {
+            let mut ui = Ui {
+                en,
+                page: 2,
+                scale: 96,
+                ..Default::default()
+            };
+            ui.recolor();
+            let has = |u: &Ui, id| u.spots.iter().any(|s| s.id == id);
+            for enabled in [false, true] {
+                ui.hud_demo = Some((
+                    enabled,
+                    counter::Layout {
+                        fields: metrics::ALL,
+                        ..Default::default()
+                    },
+                ));
+                surface.paint(&mut ui, None);
+                assert!(has(&ui, 40) && has(&ui, 45) && !has(&ui, 157));
+                assert!(
+                    !ui.spots
+                        .iter()
+                        .any(|s| matches!(s.id,41..=44|150..=158|160..=163))
+                );
+                ui.page = 0;
+                surface.paint(&mut ui, None);
+                assert!(has(&ui, 157) && !has(&ui, 45));
+                assert!(
+                    !ui.spots
+                        .iter()
+                        .any(|s| matches!(s.id,41..=44|150..=156|158|160..=163))
+                );
+                assert_eq!(ui.limit, 0);
+                ui.act(null_mut(), 28);
+                surface.paint(&mut ui, None);
+                assert!(has(&ui, 22));
+                assert_eq!(ui.offset, ui.limit);
+                ui.act(null_mut(), 28);
+                ui.act(null_mut(), 157);
+                for expanded in [false, true] {
+                    ui.advanced_hud = expanded;
+                    surface.paint(&mut ui, None);
+                    for id in [
+                        41, 42, 43, 46, 150, 151, 152, 153, 154, 155, 160, 161, 162, 163,
+                    ] {
+                        assert!(has(&ui, id))
+                    }
+                    assert!(!has(&ui, 40) && !has(&ui, 44) && !has(&ui, 45));
+                    if !enabled || !expanded {
+                        assert!(!has(&ui, 156))
+                    }
+                    let pos = |id| ui.spots.iter().find(|s| s.id == id).unwrap().x;
+                    assert!(pos(42) < pos(43));
+                    assert_eq!(ui.limit, 0);
+                }
+                ui.act(null_mut(), 46);
+                assert_eq!(ui.subpage, Subpage::Home);
+                assert_eq!(ui.page, 0);
+                assert!(ui.hud_scene.is_none());
+                ui.page = 2;
+                ui.open_subpage(Subpage::Minecraft);
+                surface.paint(&mut ui, None);
+                assert!(has(&ui, 44) && has(&ui, 46) && !has(&ui, 41) && !has(&ui, 157));
+                ui.act(null_mut(), 46);
+            }
+        }
+    }
     #[test]
     fn activation_and_import_require_an_unowned_preview() {
         let _token = GraphicsToken::new();

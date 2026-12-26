@@ -1,24 +1,64 @@
 # Run on a Windows x64 host with Rust MSVC, Windows SDK and PowerShell 7.
+param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.14.6'
-$target=[IO.Directory]::CreateDirectory("$root\.local\target146").FullName
+$version='1.14.7'
+if($RequireSignature -and !$env:GAMEDOCK_SIGNER){throw 'A publisher certificate thumbprint is required'}
+if($TestSignature -and (!$Preview -or $RequireSignature -or $env:GAMEDOCK_SIGNER)){throw 'Test signing is isolated to previews without production credentials'}
+if($TestSignature){
+$rsa=[Security.Cryptography.RSA]::Create(3072)
+$req=[Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=GameDock Local Test Only",$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$oids=[Security.Cryptography.OidCollection]::new()
+[void]$oids.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+$req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids,$true))
+$cert=$req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddHours(2))
+$testCert=$cert
+}
+function Protect-GameDockFile([string]$File) {
+ if($TestSignature){
+  $sig=Set-AuthenticodeSignature -FilePath $File -Certificate $testCert -HashAlgorithm SHA256
+  if($sig.SignerCertificate.Thumbprint -ne $testCert.Thumbprint -or $sig.Status -notin 'UnknownError','NotTrusted'){throw 'Test certificate mismatch'}
+  $modified=Join-Path $work ([guid]::NewGuid().ToString('N')+'.exe')
+  try {
+   $bytes=[IO.File]::ReadAllBytes($File)
+   $bytes[2048]=$bytes[2048] -bxor 1
+   [IO.File]::WriteAllBytes($modified,$bytes)
+   if((Get-AuthenticodeSignature -LiteralPath $modified).Status -ne 'HashMismatch'){throw 'Tamper check failed'}
+  } finally {if(Test-Path -LiteralPath $modified){Remove-Item -LiteralPath $modified}}
+  Write-Host "PASS test-only signature and tamper rejection on $(Split-Path $File -Leaf)"
+  return
+ }
+ if(!$env:GAMEDOCK_SIGNER){return}
+ if($env:GAMEDOCK_SIGNER -notmatch '^[0-9A-Fa-f]{40}$'){throw 'Invalid signer thumbprint'}
+ $cert=Get-Item -LiteralPath "Cert:\CurrentUser\My\$env:GAMEDOCK_SIGNER"
+ if(!$cert.HasPrivateKey){throw 'Signer key not available'}
+ $tool=Join-Path $rc.DirectoryName 'signtool.exe'
+ & $tool sign /sha1 $env:GAMEDOCK_SIGNER /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $File
+ if($LASTEXITCODE){throw 'Signing failed'}
+ $sig=Get-AuthenticodeSignature -LiteralPath $File
+ if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
+}
+$suffix=if($Preview){"dev"}else{"147"}
+$target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
-$out=[IO.Directory]::CreateDirectory("$root\dist\$version").FullName
+$out=if($Preview){[IO.Directory]::CreateDirectory("$work/dist").FullName}else{[IO.Directory]::CreateDirectory("$root/dist/$version").FullName}
 $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml","RELEASE-$version.md",
- 'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1',
+ 'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
  'native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
-foreach($module in 'main','bar','bridge','artwork','steam','counter','library','panel','trace','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','counter','trace','metrics','performance_access','borderless','bar','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"
  if($p.LinkType){throw "Unexpected link at $path"}
  [IO.Directory]::CreateDirectory((Split-Path "$stage\$path" -Parent))|Out-Null
  [IO.File]::Copy($p.FullName,"$stage\$path")
+ # Each staging directory has its own source tree but the dependency cache is shared.
+ # Recompile the staged crate even if a prior test run used newer source timestamps.
+ if($p.Extension -eq '.rs'){[IO.File]::SetLastWriteTimeUtc("$stage\$path",[DateTime]::UtcNow)}
 }
-[IO.File]::WriteAllText("$root\.local\stage146.txt",$stage)
+[IO.File]::WriteAllText("$root\.local\stage$suffix.txt",$stage)
 $rc=Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\*\x64\rc.exe')|Sort-Object FullName -Descending|Select-Object -First 1
 if(!$rc){throw 'Windows SDK resource compiler required'}
 Push-Location -LiteralPath "$stage\GameDock"
@@ -33,26 +73,28 @@ function Invoke-GameDockTest([string]$path,[string]$option){
  $p=Start-Process -FilePath $path -ArgumentList $option -WorkingDirectory $case -WindowStyle Hidden -PassThru
  if(!$p.WaitForExit(55000)){$p.Kill();throw "$option timed out"}
  if($p.ExitCode){throw "$option failed ($($p.ExitCode))"}
- if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 36){throw 'Settings rendering failed'}
+ if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 48){throw 'Settings rendering failed'}
  Write-Host "PASS $option"
 }
 Push-Location -LiteralPath "$stage\native"
 try{
  cargo test --release --locked
  if($LASTEXITCODE){throw 'Native tests failed'}
- cargo rustc --release --locked --bin gamedock-native -- -C "link-arg=$target\GameDock.res"
+ cargo rustc --release --locked --bin gamedock-native -- -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
  if($LASTEXITCODE){throw 'Dock build failed'}
- $env:GAMEDOCK_PAYLOAD="$target\release\gamedock-native.exe"
  $hostFile="$work\GameDock.exe"
- Copy-Item -LiteralPath $env:GAMEDOCK_PAYLOAD -Destination $hostFile
- foreach($arg in '--check','--check-host','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
+ Copy-Item -LiteralPath "$target\release\gamedock-native.exe" -Destination $hostFile
+ Protect-GameDockFile $hostFile
+ $env:GAMEDOCK_PAYLOAD=$hostFile
+ foreach($arg in '--check','--check-host','--check-performance','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
  cargo rustc --release --locked --features installer --bin GameDockSetup -- -C "link-arg=$target\Setup.res"
  if($LASTEXITCODE){throw 'Setup build failed'}
  $setup="$out\GameDock-Setup-$version.exe"
  Copy-Item -LiteralPath "$target\release\GameDockSetup.exe" -Destination $setup -Force
+ Protect-GameDockFile $setup
  foreach($file in $hostFile,$setup){if((Get-Item -LiteralPath $file).VersionInfo.FileVersion -ne "$version.0"){throw 'Version mismatch'}}
  Invoke-GameDockTest $setup '--test-install'
-}finally{Pop-Location}
+}finally{Pop-Location;if($TestSignature){$testCert.Dispose();$rsa.Dispose()}}
 $source="$out\GameDock-$version-source.zip"
 if(Test-Path -LiteralPath $source){Remove-Item -LiteralPath $source}
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,$source)

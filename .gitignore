@@ -3,12 +3,14 @@
 !/.gitignore
 !/README.md
 !/LICENSE
-!/RELEASE-1.14.6.md
+!/RELEASE-1.14.7.md
 !/.github/
 !/.github/workflows/
 !/.github/workflows/release.yml
 !/tools/
 !/tools/Build.ps1
+!/tools/Measure.ps1
+!/.github/workflows/dependencies.yml
 !/native/
 !/native/src/
 !/native/setup/

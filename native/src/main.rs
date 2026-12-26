@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod artwork;
 mod bar;
+mod borderless;
 mod bridge;
 mod counter;
 mod dialog_style;
@@ -9,7 +10,9 @@ mod issuer;
 mod library;
 mod license;
 mod license_net;
+mod metrics;
 mod panel;
+mod performance_access;
 mod steam;
 mod themes;
 mod trace;
@@ -124,6 +127,64 @@ fn process_path(window: HWND) -> Option<PathBuf> {
     }
 }
 
+// Game Mode only needs to know whether the foreground window belongs to a game.
+// Cache the decision, not a history of foreground windows or their titles.
+#[derive(Default)]
+struct GameFocus {
+    window: HWND,
+    pid: u32,
+    java: bool,
+    shell: bool,
+    game: bool,
+}
+fn window_title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+impl GameFocus {
+    fn playing(&mut self, games: &[Game]) -> bool {
+        let h = unsafe { GetForegroundWindow() };
+        if h.is_null() {
+            return self.game;
+        }
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(h, &mut pid);
+        }
+        if self.window != h || self.pid != pid {
+            self.window = h;
+            self.pid = pid;
+            self.java = false;
+            self.shell = false;
+            self.game = if let Some(path) = process_path(h) {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                self.shell = matches!(
+                    name.as_str(),
+                    "explorer.exe" | "shellexperiencehost.exe" | "dwm.exe"
+                );
+                self.java = matches!(name.as_str(), "java.exe" | "javaw.exe");
+                library::known_game(&path, games) || name.ends_with("-win64-shipping.exe")
+            } else {
+                let mut class = [0u16; 80];
+                let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) };
+                String::from_utf16_lossy(&class[..n.max(0) as usize]) == "RiotWindowClass"
+                    && matches!(
+                        window_title(h).as_str(),
+                        "League of Legends (TM) Client" | "League of Legends"
+                    )
+            };
+        }
+        if self.java {
+            self.game = window_title(h).starts_with("Minecraft");
+        }
+        self.game
+    }
+}
 struct Icon(HICON);
 impl Drop for Icon {
     fn drop(&mut self) {
@@ -361,10 +422,6 @@ fn benchmark(bar: &mut bar::Bar, library: &bridge::Library, check: bool) {
     unsafe {
         ShowWindow(dock(), SW_SHOWNOACTIVATE);
     }
-    let mut counter = counter::Counter::default();
-    if !counter.test_hud(dock()) {
-        std::process::exit(6)
-    }
     let mut report = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -375,13 +432,16 @@ fn benchmark(bar: &mut bar::Bar, library: &bridge::Library, check: bool) {
         "state,second,residentPrivateBytes,privateBytes,workingSetBytes,pageFaults"
     )
     .unwrap();
-    for second in 1..=if check { 3 } else { 60 } {
-        let phase = (second - 1) / if check { 1 } else { 20 };
-        let state = ["standard", "counter", "hidden"][phase];
+    let period = if check { 1 } else { 20 };
+    let mut meter = counter::Counter::default();
+    for second in 1..=3 * period {
+        let phase = (second - 1) / period;
+        let state = ["standard", "performance", "hidden"][phase];
         if phase == 1 {
-            counter.test_hud(dock());
+            meter.bench_sensors();
         }
-        if phase == 2 {
+        if second == 2 * period + 1 {
+            meter = counter::Counter::default();
             unsafe {
                 ShowWindow(dock(), SW_HIDE);
             }
@@ -409,6 +469,8 @@ fn benchmark(bar: &mut bar::Bar, library: &bridge::Library, check: bool) {
 const APPLY: usize = 300;
 const RELOAD: usize = 301;
 const NEW_VERSION: usize = 302;
+const HUD_CONFIG: usize = 303;
+const HUD_READING: usize = 304;
 fn file_drop(handle: HDROP) {
     unsafe {
         for i in 0..DragQueryFileW(handle, u32::MAX, null_mut(), 0).min(100) {
@@ -660,21 +722,46 @@ fn signal_scan(tx: &mpsc::Sender<std::io::Result<bridge::Library>>) {
         post(LOADED);
     });
 }
+fn system_ps() -> Option<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    let mut buf = [0u16; 512];
+    let n = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let dir = PathBuf::from(String::from_utf16(&buf[..n]).ok()?);
+    let mut cmd = std::process::Command::new(dir.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    cmd.current_dir(dir).creation_flags(0x08000000).args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+    ]);
+    Some(cmd)
+}
 fn main() {
+    // Delay-loaded Windows components must never be resolved from the working directory.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+        std::process::exit(29);
+    }
     let args: Vec<_> = env::args().collect();
     let arg = args.get(1).map_or("", String::as_str);
+    if arg == performance_access::ARG && args.len() == 2 {
+        std::process::exit(performance_access::grant());
+    }
+    if arg == "--check-performance" {
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        std::process::exit(if counter::check() { 0 } else { 35 })
+    }
     if arg == "--check-update" {
         std::process::exit(if update::check() { 0 } else { 18 })
-    }
-    if arg == "--meter" {
-        if let Some(pid) = args.get(2).and_then(|v| v.parse().ok()) {
-            counter::meter(pid)
-        }
-        return;
-    }
-    if arg == "--sample-desktop" {
-        counter::sample();
-        return;
     }
     if arg == "--test-pack" {
         let ok = args.get(2).is_some_and(|s| {
@@ -780,11 +867,13 @@ fn main() {
         );
         DragAcceptFiles(h, 1);
         let mut data = bridge::Library::default();
-        let mut enabled = !probe && preference("FpsEnabled", false);
-        let mut right = setting("FpsCorner", 0) == 1;
         let mut mode = !probe && preference("GameMode", true);
         let mut en = preference("English", false);
-        let mut counter = counter::Counter::default();
+        let mut focus = GameFocus::default();
+        let mut performance = counter::Counter::default();
+        if !probe {
+            performance.configure(h);
+        }
         let mut watching = vec![];
         let mut ready = false;
         let mut active_tray = false;
@@ -798,7 +887,10 @@ fn main() {
         let mut bars = vec![bar];
         let mut updating = arg == "--update-ready";
         let (tx, rx) = mpsc::channel();
-        let mut timer = 0;
+        // Poll only if Windows cannot provide foreground change notifications.
+        if hook.is_null() {
+            SetTimer(h, 1, 1500, None);
+        }
         let mut animating = false;
         if probe {
             SetTimer(h, 6, 30000, None);
@@ -814,20 +906,6 @@ fn main() {
         let mut check = !probe;
         post(RESCAN);
         'events: loop {
-            let interval = if enabled {
-                250
-            } else if hook.is_null() {
-                1500
-            } else {
-                0
-            };
-            if interval != timer {
-                KillTimer(h, 1);
-                if interval != 0 {
-                    SetTimer(h, 1, interval, None);
-                }
-                timer = interval;
-            }
             let index = MsgWaitForMultipleObjectsEx(
                 watching.len() as u32,
                 watching.as_ptr(),
@@ -850,6 +928,11 @@ fn main() {
                     WM_QUIT => break 'events,
                     WM_TIMER if msg.hwnd == h => match msg.wParam {
                         1 => TIMER,
+                        13 => {
+                            focus.playing(&data.matches);
+                            performance.tick(&focus);
+                            continue;
+                        }
                         52 => {
                             let end = EXPIRY.load(Ordering::Relaxed);
                             if end == 0 || license_net::now() < end {
@@ -887,7 +970,7 @@ fn main() {
                             TRIGGER
                         }
                         5 if probe => {
-                            if !ready || IsWindowVisible(h) == 0 || !counter.test_hud(h) {
+                            if !ready || IsWindowVisible(h) == 0 {
                                 std::process::exit(10)
                             }
                             place(&mut bars, &data, true);
@@ -910,10 +993,9 @@ fn main() {
                         6 if probe => std::process::exit(9),
                         _ => continue,
                     },
-                    counter::RATE if msg.hwnd == h => {
-                        counter.external =
-                            Some((Instant::now(), msg.wParam as u32, msg.lParam as u32));
-                        continue;
+                    WM_HOTKEY if msg.hwnd == h && msg.wParam == borderless::KEY as usize => {
+                        performance.shortcut();
+                        TRIGGER
                     }
                     EVENT => msg.wParam,
                     FOCUS if msg.hwnd == h => TRIGGER,
@@ -958,7 +1040,7 @@ fn main() {
                             }
                             panel::changed();
                             ready = true;
-                            counter.reset_display();
+                            focus = GameFocus::default();
                             clear_watch(&mut watching);
                             watching = watch(&data.watch);
                             place(&mut bars, &data, probe);
@@ -969,15 +1051,26 @@ fn main() {
                             std::process::exit(11)
                         }
                     }
+                    HUD_CONFIG | HUD_READING => {
+                        if !probe {
+                            if action == HUD_CONFIG {
+                                performance.configure(h);
+                                focus.playing(&data.matches);
+                            }
+                            performance.tick(&focus);
+                        }
+                        continue;
+                    }
                     APPLY | REFIT => {
-                        enabled = !probe && preference("FpsEnabled", false);
-                        right = setting("FpsCorner", 0) == 1;
+                        if !probe && action == REFIT {
+                            performance.reset_display();
+                        }
                         mode = !probe && preference("GameMode", true);
                         en = preference("English", false);
                         if active_tray {
                             tray(brand, NIM_MODIFY);
                         }
-                        counter.reset_display();
+                        focus = GameFocus::default();
                         if ready {
                             place(&mut bars, &data, probe)
                         }
@@ -1140,7 +1233,8 @@ fn main() {
                     _ => continue,
                 }
                 let was_playing = game;
-                game = counter.tick(&data.matches, enabled, right);
+                game = focus.playing(&data.matches);
+                performance.tick(&focus);
                 artwork::PAUSED.store(game, Ordering::Relaxed);
                 if was_playing && !game && !probe && ready {
                     artwork::fill_missing(&data.games)
@@ -1202,7 +1296,7 @@ fn main() {
         if active_tray {
             tray(brand, NIM_DELETE);
         }
-        drop(counter);
+        drop(performance);
         counter::finish();
         for b in bars {
             DestroyWindow(b.hwnd);

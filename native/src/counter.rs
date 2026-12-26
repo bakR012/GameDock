@@ -29,77 +29,9 @@ pub fn finish() {
         thread::sleep(Duration::from_millis(20));
     }
 }
-pub const RATE: u32 = WM_APP + 88;
-pub fn meter(owner: u32) {
-    unsafe {
-        let mut window = null_mut();
-        let class = wide("GameDock.Host.14");
-        let wait = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, owner);
-        if wait.is_null() {
-            return;
-        }
-        loop {
-            window = FindWindowExW(null_mut(), window, class.as_ptr(), null());
-            if window.is_null() {
-                return;
-            }
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, &mut pid);
-            if pid == owner {
-                break;
-            }
-        }
-        if !matches!((process_path(window),env::current_exe()),(Some(a),Ok(b)) if a==b) {
-            return;
-        }
-        let lock = CreateMutexW(
-            null(),
-            0,
-            wide(&format!(r"Local\GameDock.Meter.141.{owner}")).as_ptr(),
-        );
-        if lock.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
-        }
-        let mut target = 0;
-        let mut cap: Option<Capture> = None;
-        while WaitForSingleObject(wait, 220) == WAIT_TIMEOUT
-            && IsWindow(window) != 0
-            && preference("FpsEnabled", false)
-        {
-            let mut pid = 0;
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
-            if pid != target {
-                cap = None;
-                target = pid;
-            } else if pid > 0 && pid != owner && cap.is_none() {
-                cap = Some(Capture::new(pid));
-            }
-            let fps = cap.as_ref().and_then(Capture::rate).unwrap_or_default();
-            PostMessageW(window, RATE, pid as usize, fps as isize);
-        }
-        drop(cap);
-        finish();
-        CloseHandle(wait);
-        CloseHandle(lock);
-    }
-}
-pub fn sample() {
-    let mut d = Desktop::default();
-    let mut f = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open("desktop-fps.csv")
-        .unwrap();
-    let token = Arc::new(AtomicBool::new(false));
-    let s = token.clone();
-    let test = thread::spawn(move || trace::run(std::process::id(), &s, &Arc::default()));
-    for _ in 0..16 {
-        let r = d.read();
-        writeln!(f, "{}", label(None, r)).unwrap();
-        thread::sleep(Duration::from_millis(250));
-    }
-    token.store(true, Ordering::Release);
-    writeln!(f, "capture={:?}", test.join()).unwrap();
+static DENIED: AtomicBool = AtomicBool::new(false);
+pub fn denied() -> bool {
+    DENIED.load(Ordering::Acquire)
 }
 
 struct Capture {
@@ -118,6 +50,7 @@ impl Capture {
             let mut retries = 0;
             while !stopped(&s) {
                 if let Err(ERROR_ACCESS_DENIED) = trace::run(pid, &s, &v) {
+                    DENIED.store(true, Ordering::Release);
                     break;
                 }
                 retries = (retries + 1).min(5);
@@ -134,7 +67,7 @@ impl Capture {
     fn rate(&self) -> Option<u32> {
         let reading = *self.value.lock().unwrap();
         reading
-            .filter(|(t, _)| t.elapsed() < Duration::from_millis(900))
+            .filter(|(t, _)| t.elapsed() < Duration::from_millis(600))
             .map(|(_, v)| v.round().max(1.) as u32)
     }
 }
@@ -144,388 +77,977 @@ impl Drop for Capture {
     }
 }
 
-fn title(h: HWND) -> String {
-    let mut buf = [0u16; 512];
-    let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
-}
-
-// Count completed compositor work, never refresh ticks or a configured display rate.
+// Windows SDK 26100 d3dkmthk.h, x64. Only read the foreground process's
+// VidPnSource Frame field. Never count GPU packets or display refreshes.
+#[repr(C)]
 #[derive(Default)]
-struct Desktop {
-    anchor: Option<(Instant, u64)>,
-    value: Option<u32>,
+struct Adapter {
+    dc: HDC,
+    handle: u32,
+    luid: LUID,
+    source: u32,
 }
-impl Desktop {
-    fn push(&mut self, now: Instant, count: u64) -> Option<u32> {
-        if let Some((then, old)) = self.anchor {
-            let secs = now.duration_since(then).as_secs_f64();
-            if secs < 0.60 {
-                return self.value;
-            }
-            self.value = count
-                .checked_sub(old)
-                .filter(|_| secs < 3.)
-                .map(|n| (n as f64 / secs).round() as u32);
-        }
-        self.anchor = Some((now, count));
-        self.value
-    }
-    fn read(&mut self) -> Option<u32> {
-        use windows_sys::Win32::Graphics::Dwm::*;
-        let mut t = DWM_TIMING_INFO {
-            cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+#[repr(C, align(8))]
+struct Statistics {
+    kind: u32,
+    luid: LUID,
+    process: HANDLE,
+    result: [u64; 97],
+    source: u32,
+}
+const _: () = {
+    assert!(size_of::<Statistics>() == 808);
+    assert!(std::mem::offset_of!(Statistics, result) == 24);
+    assert!(std::mem::offset_of!(Statistics, source) == 800);
+};
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn D3DKMTOpenAdapterFromHdc(data: *mut Adapter) -> i32;
+    fn D3DKMTCloseAdapter(handle: *const u32) -> i32;
+    fn D3DKMTQueryStatistics(data: *mut Statistics) -> i32;
+}
+pub(super) fn open(device: &[u16; 32]) -> Option<(LUID, u32, u32)> {
+    unsafe {
+        let mut a = Adapter {
+            dc: CreateDCW(device.as_ptr(), null(), null(), null()),
             ..Default::default()
         };
-        if unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut t) } < 0 {
-            self.anchor = None;
-            self.value = None;
+        if a.dc.is_null() {
             return None;
         }
-        self.push(Instant::now(), t.cFrame)
+        let status = D3DKMTOpenAdapterFromHdc(&mut a);
+        DeleteDC(a.dc);
+        if status < 0 {
+            return None;
+        }
+        Some((a.luid, a.source, a.handle))
     }
 }
-fn label(render: Option<u32>, desktop: Option<u32>) -> String {
-    render
-        .or(desktop)
-        .map_or_else(|| "–".to_string(), |v| v.to_string())
-}
-
-thread_local! {static LABEL:RefCell<(Vec<u16>,bool)>=const{RefCell::new((Vec::new(),false))};}
-unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+pub(super) fn close(handle: u32) {
     unsafe {
-        match msg {
-            WM_CLOSE => 0,
-            WM_NCHITTEST => HTTRANSPARENT as isize,
-            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
-            WM_ERASEBKGND => 1,
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(h, &mut ps);
-                let mut rc = RECT::default();
-                GetClientRect(h, &mut rc);
-                let bg = CreateSolidBrush(0x010101);
-                FillRect(dc, &rc, bg);
-                DeleteObject(bg);
-                SetBkMode(dc, TRANSPARENT as i32);
-                let font = CreateFontW(
-                    -((rc.bottom * 7) / 13),
-                    0,
-                    0,
-                    0,
-                    600,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    4,
-                    0,
-                    wide("Segoe UI Variable Text").as_ptr(),
-                );
-                let old = SelectObject(dc, font);
-                LABEL.with_borrow(|(text, right)| {
-                    let style =
-                        DT_SINGLELINE | DT_VCENTER | if *right { DT_RIGHT } else { DT_LEFT };
-                    rc.left += 2;
-                    rc.right -= 2;
-                    for (dx, dy, color) in [(1, 1, 0), (-1, 0, 0), (0, 0, 0xffffff)] {
-                        let mut bounds = RECT {
-                            left: rc.left + dx,
-                            right: rc.right + dx,
-                            top: rc.top + dy,
-                            bottom: rc.bottom + dy,
-                        };
-                        SetTextColor(dc, color);
-                        DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut bounds, style);
-                    }
-                });
-                SelectObject(dc, old);
-                DeleteObject(font);
-                EndPaint(h, &ps);
-                0
-            }
-            _ => DefWindowProcW(h, msg, w, l),
-        }
+        D3DKMTCloseAdapter(&handle);
     }
 }
-fn above(window: HWND, other: HWND) -> bool {
-    let mut h = other;
-    for _ in 0..128 {
-        h = unsafe { GetWindow(h, GW_HWNDPREV) };
-        if h == window {
-            return true;
-        }
-        if h.is_null() {
-            break;
-        }
-    }
-    false
+fn adapter(device: &[u16; 32]) -> Option<(LUID, u32)> {
+    let (luid, src, handle) = open(device)?;
+    close(handle);
+    Some((luid, src))
+}
+pub(super) fn query(luid: LUID, kind: u32, source: u32) -> Option<[u64; 97]> {
+    let mut s = Statistics {
+        kind,
+        luid,
+        process: null_mut(),
+        source,
+        result: [0; 97],
+    };
+    (unsafe { D3DKMTQueryStatistics(&mut s) } >= 0).then_some(s.result)
 }
 #[derive(Default)]
-pub struct Counter {
-    window: HWND,
-    active: HWND,
-    name: String,
-    pid: u32,
-    path: Option<PathBuf>,
-    desktop: Desktop,
-    capture: Option<Capture>,
-    pub external: Option<(Instant, u32, u32)>,
-    target: u32,
-    start: Option<Instant>,
-    last: String,
-    right: bool,
-    game: bool,
+struct Frames {
+    target: Option<(u32, [u16; 32])>,
+    output: Option<(LUID, u32)>,
+    primary: Series,
+    fallback: Series,
 }
-impl Counter {
-    pub fn reset_display(&mut self) {
-        self.desktop = Desktop::default();
-        self.active = null_mut();
-    }
-    fn hide(&mut self) {
-        if !self.window.is_null() && unsafe { IsWindowVisible(self.window) } != 0 {
-            unsafe {
-                ShowWindow(self.window, SW_HIDE);
-            }
+#[derive(Default)]
+struct Series {
+    history: std::collections::VecDeque<(Instant, u32)>,
+    changed: Option<Instant>,
+}
+impl Frames {
+    fn read(&mut self, pid: u32, device: &[u16; 32]) -> Option<u32> {
+        if pid == 0 {
+            return None;
         }
-    }
-    fn create(&mut self) {
-        if !self.window.is_null() && unsafe { IsWindow(self.window) } != 0 {
-            return;
-        }
-        self.last.clear();
-        unsafe {
-            let name = wide("GameDock.Counter.14");
-            let module = GetModuleHandleW(null());
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(proc),
-                hInstance: module,
-                lpszClassName: name.as_ptr(),
+        if self.target != Some((pid, *device)) {
+            *self = Self {
+                target: Some((pid, *device)),
+                output: adapter(device),
                 ..Default::default()
             };
-            RegisterClassW(&wc);
-            self.window = CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW,
-                name.as_ptr(),
-                wide("GameDock FPS").as_ptr(),
-                WS_POPUP,
-                -12000,
-                -12000,
-                80,
-                26,
-                null_mut(),
-                null_mut(),
-                module,
-                null(),
-            );
-            SetLayeredWindowAttributes(self.window, 0x010101, 255, LWA_COLORKEY);
+        }
+        let (luid, source) = self.output?;
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+            if process.is_null() {
+                self.primary = Series::default();
+                self.fallback = Series::default();
+                return None;
+            }
+            let mut q = Statistics {
+                kind: 8,
+                luid,
+                process,
+                result: [0; 97],
+                source,
+            };
+            let now = Instant::now();
+            let mut query = |id: u32, series: &mut Series| {
+                q.source = id;
+                if D3DKMTQueryStatistics(&mut q) < 0 {
+                    *series = Series::default();
+                    return None;
+                }
+                series.push(now, q.result[0] as u32)
+            };
+            let primary = query(source, &mut self.primary);
+            // Windowed blits can be accounted on source 0 even on monitor 1.
+            // Keep separate histories. Never sum the same process across heads.
+            let fallback = if source != 0 {
+                query(0, &mut self.fallback)
+            } else {
+                None
+            };
+            CloseHandle(process);
+            primary.or(fallback)
         }
     }
-    fn show(&mut self, active: HWND, area: RECT, right: bool, text: String) {
-        self.create();
-        let h = self.window;
-        if h.is_null() {
-            return;
-        }
-        unsafe {
-            let dpi = GetDpiForWindow(h).clamp(96, 384) as i32;
-            let width = 84 * dpi / 96;
-            let height = 26 * dpi / 96;
-            let x = if right {
-                area.right - width - 10
-            } else {
-                area.left + 10
-            };
-            let y = area.top + 7;
-            let mut rect = RECT::default();
-            GetWindowRect(h, &mut rect);
-            let redraw = self.last != text || self.right != right;
-            if redraw {
-                self.right = right;
-                LABEL.with_borrow_mut(|t| *t = (text.encode_utf16().collect(), right));
-                self.last = text;
+}
+impl Series {
+    fn push(&mut self, now: Instant, count: u32) -> Option<u32> {
+        if let Some(&(last, old)) = self.history.back() {
+            if count < old || now.duration_since(last) > Duration::from_millis(650) {
+                self.history.clear();
+                self.changed = None;
+            } else if count != old {
+                self.changed = Some(now);
             }
-            if rect.left != x
-                || rect.top != y
-                || rect.right - x != width
-                || IsWindowVisible(h) == 0
-                || !above(h, active)
+        }
+        self.history.push_back((now, count));
+        while self.history.len() > 5
+            || now.duration_since(self.history[0].0) > Duration::from_millis(1100)
+        {
+            self.history.pop_front();
+        }
+        let (then, first) = self.history[0];
+        let elapsed = now.duration_since(then).as_secs_f64();
+        if elapsed < 0.42 || now.duration_since(self.changed?) >= Duration::from_millis(500) {
+            return None;
+        }
+        let fps = ((count - first) as f64 / elapsed).round() as u32;
+        (1..100000).contains(&fps).then_some(fps)
+    }
+}
+use metrics::{ALL, CPU, FPS, GPU, RAM, TEMP, VRAM, Values};
+pub fn retry_events() {
+    DENIED.store(false, Ordering::Release)
+}
+// Keep the legacy value on upgrades. Reading the default never creates or writes a preference.
+pub fn enabled() -> bool {
+    enabled_from(setting)
+}
+fn enabled_from(read: impl FnOnce(&str, u32) -> u32) -> bool {
+    read("FpsEnabled", 0) != 0
+}
+pub fn mask() -> u32 {
+    let m = setting("PerformanceFields", ALL) & ALL;
+    if m == 0 { FPS } else { m }
+}
+pub fn toggle_field(old: u32, bit: u32) -> u32 {
+    let next = (old ^ bit) & ALL;
+    if next == 0 { old } else { next }
+}
+// Zero is also the appearance used by older versions with no saved background.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Backdrop {
+    #[default]
+    Glass = 0,
+    Black = 1,
+    Text = 2,
+}
+impl Backdrop {
+    pub fn from_id(id: u32) -> Self {
+        match id {
+            1 => Self::Black,
+            2 => Self::Text,
+            _ => Self::Glass,
+        }
+    }
+}
+#[derive(Default, Clone, Copy)]
+pub struct Layout {
+    pub fields: u32,
+    pub right: bool,
+    pub backdrop: Backdrop,
+}
+impl Layout {
+    pub fn load() -> Self {
+        Self {
+            fields: mask(),
+            right: setting("FpsCorner", 0) == 1,
+            backdrop: Backdrop::from_id(setting("PerformanceBackground", 0)),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Dashboard {
+    backdrop: Backdrop,
+    fields: u32,
+    game: bool,
+    fps: Option<u32>,
+    readings: Values,
+}
+impl Dashboard {
+    fn cells(&self) -> Vec<(&'static str, String, i32)> {
+        let v = self.readings;
+        let mut items = Vec::with_capacity(6);
+        let single = self.fields == FPS;
+        if self.fields & FPS != 0 {
+            match self.fps {
+                Some(n) => items.push((
+                    if single { "" } else { "FPS" },
+                    n.to_string(),
+                    if single { 54 } else { 88 },
+                )),
+                None if self.game => items.push(("FPS", "N/A".into(), 88)),
+                None => items.push(("", "Desktop".into(), 88)),
+            }
+        }
+        for (flag, name, value, width) in [
+            (CPU, "CPU", v.cpu, 86),
+            (GPU, "GPU", v.gpu, 86),
+            (TEMP, "", v.temp, 58),
+            (VRAM, "VRAM", v.vram, 96),
+            (RAM, "RAM", v.ram, 87),
+        ] {
+            if self.fields & flag != 0 {
+                let suffix = if flag == TEMP { "°C" } else { "%" };
+                if let Some(n) = value {
+                    items.push((name, format!("{n}{suffix}"), width))
+                } else if self.fields == flag {
+                    items.push((if flag == TEMP { "GPU" } else { name }, "N/A".into(), 82))
+                }
+            }
+        }
+        if items.is_empty() {
+            items.push(("", "N/A".into(), 58))
+        }
+        items
+    }
+}
+// Example values are confined to the labelled settings preview. Drawing the preview
+// uses the real overlay renderer but never starts a sampler or changes preferences.
+#[derive(Default)]
+pub struct Preview {
+    cached: Option<(Dashboard, i32, Canvas)>,
+}
+impl Preview {
+    pub fn draw(&mut self, dc: HDC, area: [i32; 3], dpi: i32, layout: Layout) {
+        let [x, y, width] = area;
+        let sample = Dashboard {
+            fields: layout.fields,
+            backdrop: layout.backdrop,
+            game: true,
+            fps: Some(144),
+            readings: Values {
+                cpu: Some(32),
+                gpu: Some(74),
+                temp: Some(61),
+                vram: Some(48),
+                ram: Some(36),
+            },
+        };
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|(s, scale, _)| *s != sample || *scale != dpi)
+        {
+            self.cached = Canvas::paint(sample, dpi).map(|canvas| (sample, dpi, canvas));
+        }
+        let Some((_, _, canvas)) = self.cached.as_ref() else {
+            return;
+        };
+        let right = layout.right;
+        let inset = (12 * dpi + 48) / 96;
+        let left = if right {
+            x + width - inset - canvas.w
+        } else {
+            x + inset
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            GdiAlphaBlend(
+                dc,
+                left,
+                y + inset,
+                canvas.w,
+                canvas.h,
+                canvas.dc,
+                0,
+                0,
+                canvas.w,
+                canvas.h,
+                blend,
+            );
+        }
+    }
+}
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    bytes: *mut u32,
+    w: i32,
+    h: i32,
+}
+impl Canvas {
+    fn paint(d: Dashboard, dpi: i32) -> Option<Self> {
+        let cells = d.cells();
+        let px = |v: i32| (v * dpi + 48) / 96;
+        let w = px(4 + cells.iter().map(|v| v.2).sum::<i32>());
+        let h = px(26);
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut data = BITMAPINFO::default();
+            data.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            data.bmiHeader.biWidth = w;
+            data.bmiHeader.biHeight = -h;
+            data.bmiHeader.biPlanes = 1;
+            data.bmiHeader.biBitCount = 32;
+            let mut p = null_mut();
+            let bitmap = CreateDIBSection(dc, &data, DIB_RGB_COLORS, &mut p, null_mut(), 0);
+            if bitmap.is_null() || p.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            let c = Self {
+                dc,
+                bitmap,
+                previous,
+                bytes: p.cast(),
+                w,
+                h,
+            };
+            let font = CreateFontW(
+                -px(13),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                ANTIALIASED_QUALITY as u32,
+                0,
+                wide("Segoe UI Semibold").as_ptr(),
+            );
+            let old = SelectObject(dc, font);
+            PatBlt(dc, 0, 0, w, h, BLACKNESS);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let draw = |s: &str, x: i32, end: i32, colour: u32, align: u32| {
+                let mut rc = RECT {
+                    left: px(x),
+                    top: 0,
+                    right: px(end),
+                    bottom: h,
+                };
+                SetTextColor(dc, colour);
+                DrawTextW(
+                    dc,
+                    wide(s).as_ptr(),
+                    -1,
+                    &mut rc,
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align,
+                );
+            };
+            let mut x = 2;
+            for (idx, (name, value, width)) in cells.iter().enumerate() {
+                if idx > 0 {
+                    let b = CreateSolidBrush(0x606060);
+                    FillRect(
+                        dc,
+                        &RECT {
+                            left: px(x),
+                            top: px(7),
+                            right: px(x) + px(1),
+                            bottom: h - px(7),
+                        },
+                        b,
+                    );
+                    DeleteObject(b);
+                }
+                if name.is_empty() {
+                    draw(value, x, x + width, 0xffffff, DT_CENTER)
+                } else {
+                    let measure = |s: &str| {
+                        let mut bounds = SIZE::default();
+                        let txt = wide(s);
+                        GetTextExtentPoint32W(dc, txt.as_ptr(), txt.len() as i32 - 1, &mut bounds);
+                        (bounds.cx * 96 + dpi - 1) / dpi
+                    };
+                    let span = measure(name) + 6 + measure(value);
+                    let left = x + ((width - span) / 2).max(2);
+                    let split = left + measure(name);
+                    draw(name, left, split + 1, 0xbcbcbc, DT_LEFT);
+                    draw(value, split + 6, x + width - 1, 0xffffff, DT_LEFT);
+                }
+                x += width
+            }
+            SelectObject(dc, old);
+            DeleteObject(font);
+            GdiFlush();
+            let radius = px(7);
+            let pixels = std::slice::from_raw_parts_mut(c.bytes, (w * h) as usize);
+            // GDI leaves grey ink on black. UpdateLayeredWindow expects premultiplied
+            // channels. Keep glyphs opaque even when the plate is transparent.
+            if d.backdrop == Backdrop::Text {
+                // A small shadow follows the glyphs, including on a white scene.
+                // Read the blue channel in place. It stays equal to the original ink.
+                let step = px(1).max(1) as usize;
+                let stride = w as usize * step;
+                for i in 0..pixels.len() {
+                    let ink = pixels[i] & 255;
+                    let mut shadow = 0;
+                    if i >= stride + step
+                        && i + stride + step < pixels.len()
+                        && i % w as usize >= step
+                        && i % (w as usize) + step < w as usize
+                    {
+                        let above = i - stride;
+                        shadow = [
+                            above - step,
+                            above,
+                            above + step,
+                            i - step,
+                            i + step,
+                            i + stride,
+                        ]
+                        .into_iter()
+                        .map(|j| pixels[j] & 255)
+                        .max()
+                        .unwrap_or(0)
+                            * 3
+                            / 4;
+                    }
+                    let alpha = ink + (255 - ink) * shadow / 255;
+                    pixels[i] = (alpha << 24) | (ink * 0x10101);
+                }
+            } else {
+                let (alpha, shade) = if d.backdrop == Backdrop::Black {
+                    (255, 0)
+                } else {
+                    (144, 8)
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let idx = (y * w + x) as usize;
+                        let ink = pixels[idx] & 255;
+                        let mut a = alpha + ink * (255 - alpha) / 255;
+                        let mut rgb = shade + ink * (255 - shade) / 255;
+                        let dx = (radius - x.min(w - x - 1)).max(0);
+                        let dy = (radius - y.min(h - y - 1)).max(0);
+                        if dx > 0 && dy > 0 {
+                            let coverage = ((radius as f32 + 0.4)
+                                - ((dx * dx + dy * dy) as f32).sqrt())
+                            .clamp(0., 1.);
+                            a = (a as f32 * coverage) as u32;
+                            rgb = (rgb as f32 * coverage) as u32;
+                        }
+                        pixels[idx] = (a << 24) | (rgb * 0x10101);
+                    }
+                }
+            }
+            Some(c)
+        }
+    }
+}
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+#[derive(Default)]
+struct Overlay {
+    hwnd: HWND,
+    last: Option<(Dashboard, i32, i32, i32, bool)>,
+    last_raise: Option<Instant>,
+}
+unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as isize,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_CLOSE => 0,
+        _ => unsafe { DefWindowProcW(h, msg, w, l) },
+    }
+}
+impl Overlay {
+    fn show(&mut self, monitor: RECT, dpi: i32, right: bool, data: Dashboard) {
+        unsafe {
+            if self.hwnd.is_null() || IsWindow(self.hwnd) == 0 {
+                let class = wide("GameDock.Performance.147");
+                let module = GetModuleHandleW(null());
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(overlay_proc),
+                    hInstance: module,
+                    lpszClassName: class.as_ptr(),
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+                self.hwnd = CreateWindowExW(
+                    WS_EX_NOACTIVATE
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_TOPMOST
+                        | WS_EX_LAYERED
+                        | WS_EX_TRANSPARENT,
+                    class.as_ptr(),
+                    wide("GameDock Performance").as_ptr(),
+                    WS_POPUP,
+                    -12000,
+                    -12000,
+                    1,
+                    1,
+                    null_mut(),
+                    null_mut(),
+                    module,
+                    null(),
+                );
+                self.last = None;
+                if self.hwnd.is_null() {
+                    return;
+                }
+            }
+            let h = self.hwnd;
+            let pad = 10 * dpi / 96;
+            let x = if right {
+                monitor.right - pad
+            } else {
+                monitor.left + pad
+            };
+            let y = monitor.top + 7 * dpi / 96;
+            let key = (data, dpi, x, y, right);
+            let visible = IsWindowVisible(h) != 0;
+            if (self.last != Some(key) || !visible)
+                && let Some(canvas) = Canvas::paint(data, dpi)
+            {
+                let dest = POINT {
+                    x: if right { x - canvas.w } else { x },
+                    y,
+                };
+                let size = SIZE {
+                    cx: canvas.w,
+                    cy: canvas.h,
+                };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                if UpdateLayeredWindow(
+                    h,
+                    null_mut(),
+                    &dest,
+                    &size,
+                    canvas.dc,
+                    &POINT::default(),
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                ) != 0
+                {
+                    self.last = Some(key)
+                } else {
+                    self.last = None;
+                    return;
+                }
+            }
+            if !visible
+                || self
+                    .last_raise
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
             {
                 SetWindowPos(
                     h,
                     HWND_TOPMOST,
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
+                self.last_raise = Some(Instant::now());
             }
-            if redraw {
-                InvalidateRect(h, null(), 0);
-            }
-        }
-    }
-    pub fn tick(&mut self, games: &[Game], enabled: bool, right: bool) -> bool {
-        if !enabled {
-            self.hide();
-            self.capture = None;
-            self.target = 0;
-            self.desktop = Desktop::default();
-        }
-        let h = unsafe { GetForegroundWindow() };
-        // Alt+Tab can report a transient NULL. Keep the last HUD and timer.
-        if h.is_null() || h == self.window {
-            return self.game;
-        }
-        let mut pid = 0;
-        unsafe {
-            GetWindowThreadProcessId(h, &mut pid);
-        }
-        let changed = pid != self.pid || h != self.active;
-        if changed {
-            self.pid = pid;
-            self.active = h;
-            self.path = process_path(h);
-            self.name = self
-                .path
-                .as_ref()
-                .and_then(|x| x.file_name())
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            self.game = self
-                .path
-                .as_ref()
-                .is_some_and(|path| library::known_game(path, games))
-                || self.name.ends_with("-win64-shipping.exe");
-            if self.path.is_none() {
-                let mut class = [0u16; 80];
-                let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) };
-                self.game = String::from_utf16_lossy(&class[..n.max(0) as usize])
-                    == "RiotWindowClass"
-                    && matches!(
-                        title(h).as_str(),
-                        "League of Legends (TM) Client" | "League of Legends"
-                    );
-            }
-        }
-        let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } == 0 {
-            return self.game;
-        }
-        let area = info.monitorInfo.rcMonitor;
-        if matches!(self.name.as_str(), "java.exe" | "javaw.exe") {
-            self.game = title(h).starts_with("Minecraft");
-        }
-        let game = self.game;
-
-        if !enabled {
-            return game;
-        }
-        let target = if pid == std::process::id() || self.name == "explorer.exe" {
-            0
-        } else {
-            pid
-        };
-        if self.target != target {
-            self.capture = None;
-            self.target = target;
-            self.start = Some(Instant::now());
-        }
-        let helper = self
-            .external
-            .filter(|(t, _, _)| t.elapsed() < Duration::from_secs(1));
-        if helper.is_some() {
-            self.capture = None;
-        } else if target != 0
-            && self.capture.is_none()
-            && self
-                .start
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(170))
-        {
-            self.capture = Some(Capture::new(target));
-        }
-        let measured = helper
-            .filter(|(_, p, v)| *p == target && target != 0 && *v > 0)
-            .map(|x| x.2)
-            .or_else(|| self.capture.as_ref().and_then(Capture::rate));
-        let rate = label(measured, self.desktop.read());
-        self.show(h, area, right, rate);
-        game
-    }
-    pub fn test_hud(&mut self, host: HWND) -> bool {
-        let area = RECT {
-            left: -12000,
-            top: -12000,
-            right: -10400,
-            bottom: -11000,
-        };
-        let before = unsafe { GetForegroundWindow() };
-        self.show(host, area, false, label(None, Some(59)));
-        let h = self.window;
-        let mut rc = RECT::default();
-        unsafe {
-            if h.is_null()
-                || IsWindowVisible(h) == 0
-                || GetWindowRect(h, &mut rc) == 0
-                || rc.left != area.left + 10
-            {
-                return false;
-            }
-            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-            if ex & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)
-                != WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
-            {
-                return false;
-            }
-            self.hide();
-            if IsWindowVisible(h) != 0 {
-                return false;
-            }
-            for value in [9, 120, 1000, 60, 144, 99] {
-                self.show(host, area, true, label(Some(value), None));
-                GetWindowRect(h, &mut rc);
-                UpdateWindow(h);
-                if rc.right != area.right - 10 || IsWindowVisible(h) == 0 || self.window != h {
-                    return false;
-                }
-            }
-            self.hide();
-            before == GetForegroundWindow()
         }
     }
 }
-impl Drop for Counter {
+impl Drop for Overlay {
     fn drop(&mut self) {
-        if !self.window.is_null() {
+        if !self.hwnd.is_null() {
             unsafe {
-                DestroyWindow(self.window);
+                DestroyWindow(self.hwnd);
             }
         }
     }
+}
+#[derive(Default)]
+pub struct Counter {
+    layout: Layout,
+    borderless: bool,
+    overlay: Overlay,
+    reader: Option<metrics::Reader>,
+    shortcut: borderless::Toggle,
+    target: u32,
+    active: HWND,
+    frames: Frames,
+    capture: Option<Capture>,
+    since: Option<Instant>,
+    last_read: Option<Instant>,
+    fps: Option<u32>,
+}
+impl Counter {
+    // Offscreen sensor baseline. Never read or export a foreground PID in benchmarks.
+    pub fn bench_sensors(&mut self) {
+        if self.reader.is_none() {
+            self.reader = metrics::Reader::start(ALL);
+        }
+        let display = Dashboard {
+            fields: ALL,
+            readings: self
+                .reader
+                .as_ref()
+                .map(metrics::Reader::latest)
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        self.overlay.show(
+            RECT {
+                left: -11000,
+                top: -11000,
+                right: -9800,
+                bottom: -10100,
+            },
+            96,
+            false,
+            display,
+        );
+    }
+    pub fn configure(&mut self, host: HWND) {
+        let layout = if enabled() {
+            Layout::load()
+        } else {
+            Layout::default()
+        };
+        let fields = layout.fields;
+        if self.layout.fields != fields {
+            if fields == 0 {
+                *self = Self::default();
+                unsafe {
+                    KillTimer(host, 13);
+                }
+            } else {
+                if self.layout.fields == 0 || (self.layout.fields ^ fields) & FPS != 0 {
+                    unsafe {
+                        SetTimer(host, 13, if fields & FPS != 0 { 250 } else { 500 }, None);
+                    }
+                }
+                if (fields ^ self.layout.fields) & !FPS != 0 {
+                    metrics::Reader::configure(&mut self.reader, fields);
+                }
+            }
+        }
+        self.layout = layout;
+        self.borderless = preference("MinecraftBorderlessF11", false);
+    }
+    pub fn reset_display(&mut self) {
+        self.overlay.last = None;
+        self.frames = Frames::default();
+        self.last_read = None;
+    }
+    pub fn shortcut(&mut self) {
+        self.shortcut.toggle();
+        self.overlay.last_raise = None;
+        self.overlay.last = None;
+        self.frames = Frames::default();
+        self.last_read = None;
+    }
+    pub fn tick(&mut self, focus: &GameFocus) {
+        if self.layout.fields == 0 {
+            return;
+        }
+        self.shortcut.update(focus, self.borderless);
+        let h = focus.window;
+        let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } == 0 {
+            return;
+        }
+        let target = if self.layout.fields & FPS == 0
+            || h.is_null()
+            || focus.pid == std::process::id()
+            || focus.shell
+            || h == unsafe { GetShellWindow() }
+        {
+            0
+        } else {
+            focus.pid
+        };
+        if self.target != target || self.active != h {
+            self.capture = None;
+            self.frames = Frames::default();
+            self.target = target;
+            self.active = h;
+            self.last_read = None;
+            self.fps = None;
+            self.since = Some(Instant::now());
+            self.overlay.last_raise = None;
+            self.overlay.last = None;
+        }
+        if target != 0
+            && self
+                .last_read
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(190))
+        {
+            self.last_read = Some(Instant::now());
+            let direct = self.frames.read(target, &info.szDevice);
+            let age = self.since.map(|t| t.elapsed()).unwrap_or_default();
+            if self.capture.is_none()
+                && !denied()
+                && age >= Duration::from_millis(650)
+                && direct.is_none()
+            {
+                self.capture = Some(Capture::new(target));
+            }
+            self.fps = self.capture.as_ref().and_then(Capture::rate).or(direct);
+        }
+        let mut dx = 96;
+        let mut dy = 96;
+        unsafe {
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        }
+        let data = Dashboard {
+            fields: self.layout.fields,
+            backdrop: self.layout.backdrop,
+            game: focus.game,
+            fps: self.fps,
+            readings: self
+                .reader
+                .as_ref()
+                .map(metrics::Reader::latest)
+                .unwrap_or_default(),
+        };
+        self.overlay.show(
+            info.monitorInfo.rcMonitor,
+            dx.clamp(96, 384) as i32,
+            self.layout.right,
+            data,
+        );
+    }
+}
+
+pub fn check() -> bool {
+    let area = RECT {
+        left: -12000,
+        top: -12000,
+        right: -10100,
+        bottom: -10900,
+    };
+    let before = unsafe { GetForegroundWindow() };
+    let mut overlay = Overlay::default();
+    let Some(reader) = metrics::Reader::start(ALL) else {
+        return false;
+    };
+    let mut readings = Values::default();
+    for _ in 0..35 {
+        readings = reader.latest();
+        if readings.cpu.is_some() && readings.ram.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open("metrics.txt")
+        .unwrap();
+    writeln!(out, "{readings:?}").unwrap();
+    for (n, fps) in [None, Some(6), Some(144), Some(1000), None]
+        .into_iter()
+        .enumerate()
+    {
+        let d = Dashboard {
+            fields: ALL,
+            game: n != 0,
+            backdrop: [Backdrop::Text, Backdrop::Black, Backdrop::Glass][n % 3],
+            fps,
+            readings,
+        };
+        let right = n % 2 == 1;
+        overlay.show(area, 96, right, d);
+        unsafe {
+            let h = overlay.hwnd;
+            let mut rc = RECT::default();
+            let required = WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST;
+            if h.is_null()
+                || IsWindowVisible(h) == 0
+                || GetWindowRect(h, &mut rc) == 0
+                || GetWindowLongW(h, GWL_EXSTYLE) as u32 & required != required
+                || (if right {
+                    rc.right != area.right - 10
+                } else {
+                    rc.left != area.left + 10
+                })
+                || GetForegroundWindow() != before
+            {
+                return false;
+            }
+            if n == 2 {
+                let Some(c) = Canvas::paint(d, 96) else {
+                    return false;
+                };
+                let pixels = std::slice::from_raw_parts(c.bytes, (c.w * c.h) as usize);
+                let mut rgba = Vec::with_capacity(pixels.len() * 4);
+                for pixel in pixels {
+                    let a = pixel >> 24;
+                    let v = ((pixel & 255) * 255).checked_div(a).unwrap_or(0).min(255) as u8;
+                    rgba.extend_from_slice(&[v, v, v, a as u8]);
+                }
+                let f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open("hud-layout-test.png")
+                    .unwrap();
+                let mut enc = png::Encoder::new(f, c.w as u32, c.h as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+    let h = overlay.hwnd;
+    drop(overlay);
+    unsafe { IsWindow(h) == 0 }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn real_frames_only() {
-        let mut d = Desktop::default();
-        let now = Instant::now();
-        assert_eq!(d.push(now, 55), None);
-        assert_eq!(d.push(now + Duration::from_secs(1), 115), Some(60));
-        assert_eq!(d.push(now + Duration::from_secs(2), 115), Some(0));
-        assert_eq!(d.push(now + Duration::from_secs(3), 1), None);
-        assert_eq!(label(Some(87), Some(60)), "87");
-        assert_eq!(label(None, Some(23)), "23");
+        let mut d = Series::default();
+        let start = Instant::now();
+        let mut step = |ms, n| d.push(start + Duration::from_millis(ms), n);
+        assert_eq!(step(0, 5), None);
+        assert_eq!(step(250, 35), None);
+        assert_eq!(step(500, 65), Some(120));
+        assert_eq!(step(750, 95), Some(120));
+        assert_eq!(step(1250, 95), None);
+        assert_eq!(step(1500, 0), None);
+        assert_eq!(step(2500, 144), None);
+    }
+    #[test]
+    fn native_rates_do_not_depend_on_refresh_or_poll_jitter() {
+        for hz in [4u32, 6, 30, 60, 120, 144, 240, 360] {
+            let mut series = Series::default();
+            let start = Instant::now();
+            let mut measured = None;
+            for ms in [0u32, 237, 499, 748, 1000] {
+                measured = series.push(start + Duration::from_millis(ms as u64), hz * ms / 1000);
+            }
+            assert_eq!(measured, Some(hz));
+        }
+    }
+    #[test]
+    fn clean_install_is_off_and_upgrades_keep_the_stored_flag() {
+        for saved in [None, Some(0), Some(1)] {
+            assert_eq!(
+                enabled_from(|name, default| {
+                    assert_eq!(name, "FpsEnabled");
+                    saved.unwrap_or(default)
+                }),
+                saved == Some(1)
+            );
+        }
+    }
+    #[test]
+    fn background_changes_preserve_size_and_ink_at_multiple_dpis() {
+        assert_eq!(Backdrop::from_id(99), Backdrop::Glass);
+        for dpi in [96, 120, 144, 192, 288] {
+            let mut size = None;
+            for (id, backdrop, plate) in [
+                (0, Backdrop::Glass, 0x90080808),
+                (1, Backdrop::Black, 0xff000000),
+                (2, Backdrop::Text, 0),
+            ] {
+                assert_eq!(Backdrop::from_id(id), backdrop);
+                let canvas = Canvas::paint(
+                    Dashboard {
+                        fields: FPS,
+                        fps: Some(144),
+                        backdrop,
+                        ..Default::default()
+                    },
+                    dpi,
+                )
+                .unwrap();
+                let dims = (canvas.w, canvas.h);
+                assert_eq!(*size.get_or_insert(dims), dims);
+                let pixels = unsafe {
+                    std::slice::from_raw_parts(canvas.bytes, (canvas.w * canvas.h) as usize)
+                };
+                assert_eq!(pixels[0], 0);
+                assert_eq!(pixels[canvas.w as usize / 2], plate);
+                assert!(pixels.iter().any(|p| p & 255 >= 225));
+                assert!(pixels.iter().all(|p| p & 255 <= p >> 24));
+                if backdrop == Backdrop::Text {
+                    assert!(pixels.iter().any(|p| p & 255 == 0 && p >> 24 > 0));
+                }
+            }
+        }
+    }
+    #[test]
+    fn no_fabricated_fps_or_empty_dashboard() {
+        let d = Dashboard {
+            fields: FPS,
+            ..Default::default()
+        };
+        assert_eq!(d.cells()[0].1, "Desktop");
+        assert_eq!(Dashboard { game: true, ..d }.cells()[0].1, "N/A");
+        assert_eq!(
+            Dashboard {
+                fps: Some(144),
+                ..d
+            }
+            .cells()[0]
+                .1,
+            "144"
+        );
+        assert_eq!(toggle_field(FPS, FPS), FPS);
+        assert_eq!(toggle_field(ALL, CPU), ALL & !CPU);
+    }
+    #[test]
+    fn stale_measurements_cannot_reappear_after_switch() {
+        let c = Capture {
+            stop: Arc::new(AtomicBool::new(false)),
+            value: Arc::default(),
+        };
+        *c.value.lock().unwrap() = Some((Instant::now() - Duration::from_secs(1), 5.));
+        assert_eq!(c.rate(), None);
+        report(&c.value, 144.);
+        assert_eq!(c.rate(), Some(144));
     }
     #[test]
     fn reject_invalid_readings() {

@@ -6,6 +6,15 @@ GameDock is a native Rust game launcher for Windows. It discovers games, watches
 
 شريط ألعاب عربي وإنجليزي لويندوز. اسحب الاختصارات إلى الشريط لإضافتها وحرّك الأيقونات لترتيبها. اضغط على زر الشريط أو أيقونته بجانب الساعة لفتح الإعدادات، وبالزر الأيمن لإعادة التشغيل أو الخروج. عند التحديث اليدوي، أغلق GameDock ثم شغّل المثبّت الجديد. تبقى إعداداتك ومكتبتك على الجهاز.
 
+## GameDock 1.14.7
+
+**Windows x64 · Unsigned installer.** Windows may show an unknown publisher. The [release notes](RELEASE-1.14.7.md) include SHA-256 and GitHub build verification instructions.
+
+**مثبّت ويندوز 64 بت غير موقّع بشهادة ناشر.** قد يعرض ويندوز تنبيهاً بأن الناشر غير معروف. راجع [ملاحظات الإصدار](RELEASE-1.14.7.md) للتحقق من البصمة ومصدر البناء.
+
+- Open **General → Performance** for a preview, top corner, background and six optional metrics. First installs start with the overlay off. Updates keep your previous choice.
+- افتح **الأداء** من **عام** لمعاينة الشريط وتخصيص موضعه وخلفيته ومؤشراته الستة. يبدأ الشريط مطفأً عند التثبيت الأول ويحتفظ باختيارك عند التحديث.
+
 ## GameDock 1.14.6
 
 - An owned theme shows **Apply** until you select it, then **Active**. Both states hide **Activate key** and **Import**.
@@ -52,25 +61,35 @@ Settings now renders rounded edges and text at your monitor's resolution. Use **
 
 ## Settings
 
-- **General** controls startup, monitor selection, dock position and settings access. Settings stays where you put it.
+- **General** controls startup, monitor selection, dock position and settings access. Open **Performance** here to customise the overlay. Settings stays where you put it.
 - **Library** scans supported launchers and lets you choose a shortcut folder or pin individual games.
-- **Games** controls Game Mode, the FPS overlay and the Minecraft launcher.
+- **Games** controls Game Mode, the Minecraft launcher and the optional Minecraft Java fullscreen shortcut.
 - **Appearance** keeps the preview controls in place. Select Standard to adjust the dock colour. To add a theme, extract its ZIP, open the matching unowned theme in **Theme store**, choose **Import** and select the .gdtheme file. Keep the download for reinstalls.
 - **About** checks GitHub for stable updates. You can disable automatic checks. Setup verifies the initial app launch and restores the previous files if startup fails.
 
-## FPS
+## Performance overlay
 
-Use **Games → FPS counter** to show a small number in either top corner. The overlay stays enabled during video playback. On supported foreground applications the optional session capture measures successful DXGI and Direct3D 9 presents per swap chain. If Windows requires permission, select **Set up counter**. Only the separate capture process requests elevation. It ends when the counter is switched off or GameDock exits.
+Open **General → Performance**. The overlay is off on a fresh install. Upgrades keep your existing choice. The preview shows sample values even with the overlay off. Choose a top corner and a translucent, solid black or text-only background. Select any combination of FPS, CPU, GPU, GPU temperature, VRAM and RAM. **FPS only** switches to a compact number and **Show all** restores all six metrics. Turn on **Show performance overlay** when ready. Preferences survive restarts. Use **General → Start with Windows** to launch GameDock at sign-in. Turning off the overlay stops sampling and releases the F11 shortcut.
 
-When no supported stream is available, the number measures Windows desktop composition. An idle desktop may record very few frames. A dash indicates there is no valid sample yet. Submitted frames, desktop composition and frames seen on screen can differ. Exclusive or protected surfaces can obscure external overlays.
+GameDock samples the foreground process’s presentation counts. Where permitted it can also use Windows graphics events. It never treats monitor refresh as game FPS. Desktop denotes no measured game stream and N/A denotes missing data. The counter measures presentations, which can differ from frames that reach the display. GPU readings come from the Windows graphics driver for the primary monitor. GPU load uses the busiest engine and VRAM measures resident dedicated graphics memory. Unavailable sensors are omitted. CPU, RAM and GPU readings describe the system.
 
-فعّل العدّاد من **الألعاب** واختر الزاوية. للقياس المباشر في التطبيقات المدعومة استخدم **إعداد العداد** إذا طلب ويندوز إذنًا. عند غياب بيانات التطبيق يعرض العدّاد إطارات سطح المكتب، وقد ينخفض الرقم عند سكون الصورة. تعني الشرطة أن القياس غير متاح بعد. قد تحجب بعض الألعاب العدّاد في وضع ملء الشاشة الحصري.
+In **Games → Minecraft**, the optional **Borderless fullscreen (F11)** setting helps keep the overlay visible. It only changes window presentation and has no role in measuring frame rate. With the overlay enabled, start Minecraft Java in a normal window, then press F11 to fill the monitor. Press F11 again to restore the window. When enabled, GameDock registers this shortcut only while a matching Minecraft Java window is in front. It does not modify game files. If another app has reserved F11 or the game is already in native fullscreen, return to a window first and check for conflicts. For other games, use borderless mode. A separate window cannot guarantee visibility over exclusive or protected content.
+
+**Additional frame access → Allow once** is optional. The normal switch never requests elevation. Running setup explicitly may show Windows UAC for GameDock to add the interactive Windows user to the local Performance Log Users group. Windows applies new membership at the next sign-in. This grants other applications under that account permission to trace system performance too. Disabling the overlay or uninstalling does not revoke that permission. A Windows administrator can remove membership from the group and the user can sign out and back in. No PowerShell, game injection, separate service or account login is used for the overlay.
+
+### شريط الأداء
+
+من **عام** افتح **الأداء**. يبدأ الشريط معطّلاً عند التثبيت لأول مرة، ويُحفظ اختيارك السابق عند التحديث. تعرض المعاينة أرقاماً توضيحية حتى والشريط مطفأ. اختر زاوية العرض وخلفية شبه شفافة أو سوداء أو بدون خلفية. يمكنك اختيار مؤشرات محددة، أو الضغط على **الإطارات فقط** ثم **إظهار الكل** لاستعادة المؤشرات الستة. فعّل **إظهار شريط الأداء** عندما تكون جاهزاً. لا تتطلب المفاتيح العادية إذن المسؤول. لبدء التطبيق تلقائياً، فعّل بدء التشغيل مع ويندوز من الإعدادات العامة. تُحفظ الخيارات، ويتوقف القياس عند تعطيل الشريط. تحتاج قراءة البطاقة والحرارة وذاكرة الفيديو إلى دعم تعريف الرسوميات للشاشة الرئيسية. كلمة Desktop تعني عدم وجود إطارات لعبة مقاسة، وN/A تعني غياب قراءة صالحة. لا يُستخدم تردد الشاشة بديلاً للإطارات.
+
+في **الألعاب** افتح **Minecraft**. خيار ملء الشاشة بلا حدود في جافا يغيّر طريقة عرض النافذة فقط ليساعد على بقاء الشريط ظاهراً، ولا يغيّر دقة القياس. عند تفعيل الشريط والخيار، ابدأ اللعبة في نافذة ثم اضغط F11. اضغطه مجدداً للرجوع. لا يتغيّر أي ملف من اللعبة. لبعض الألعاب وضع حصري يحجب النوافذ الخارجية. اختر وضع النافذة بلا حدود في تلك الألعاب.
+
+زر **السماح مرة واحدة** اختياري. يضيف حساب ويندوز الحالي إلى مجموعة Performance Log Users بموافقة المسؤول، وقد يسري عند تسجيل الدخول التالي. يتيح هذا الإذن لتطبيقات الحساب الأخرى قياس أداء النظام أيضاً. يبقى الإذن بعد تعطيل الشريط أو إزالة التطبيق، ويمكن لمسؤول ويندوز إزالته من المجموعة ثم تسجيل الخروج والدخول.
 
 ## Privacy policy
 
 **26 December 2026 · GameDock for Windows**
 
-GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. The FPS counter processes frame events locally. The launcher does not upload your game library or FPS history to the activation service.
+GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. The launcher does not upload your game library to the activation service. Frame and sensor samples stay in memory locally during normal operation and are never sent to the activation service.
 
 - **Optional connections.** Update checks contact GitHub. Automatic icon lookup can send a missing game's name to Steam and fetch artwork from Steam servers. You can disable automatic checks in About and automatic icon downloads in Library. These services receive network data such as your IP address. Purchases open itch.io, which handles checkout under its own privacy policy.
 - **Theme activation.** Redeeming a key sends the key, a public device key and a flag indicating permanently owned themes to the licensing service. It stores a key digest, device identifier derived from the public key, package, activation period and licence status to enforce device limits and validate access. It uses a time-based hash of the connecting IP to limit requests. Windows protects local receipts and imported theme data. Removing local data does not erase the server record or reset a redeemed key.
@@ -78,14 +97,15 @@ GameDock keeps settings, game paths, shortcuts and cached icons on your Windows 
 
 ### سياسة الخصوصية
 
-يحفظ GameDock الإعدادات ومسارات الألعاب والاختصارات والأيقونات على حساب ويندوز. يعالج العدّاد الإطارات محلياً ولا يرفع التطبيق مكتبة الألعاب أو سجل الإطارات إلى خدمة التفعيل.
+يحفظ GameDock الإعدادات ومسارات الألعاب والاختصارات والأيقونات على حساب ويندوز. لا يرفع التطبيق مكتبة الألعاب إلى خدمة التفعيل. تبقى عينات الأداء في ذاكرة الجهاز أثناء الاستخدام العادي ولا تُرسل إلى خدمة التفعيل.
 
 - يتصل فحص التحديثات بـ GitHub. قد يرسل البحث التلقائي عن الأيقونات اسم اللعبة إلى Steam لتنزيل صورتها. يمكن إيقاف الميزتين من «عن التطبيق» و«المكتبة». تستقبل هذه الخدمات بيانات الاتصال مثل عنوان الإنترنت. تتم عملية الشراء على itch.io وفق سياسته.
 - عند تفعيل مظهر، يرسل التطبيق الرمز ومفتاحاً عاماً للجهاز ومؤشراً للمظاهر المملوكة دائماً. تحفظ الخدمة بصمة الرمز ومعرّفاً مشتقاً من المفتاح العام والحزمة ومدة التفعيل وحالة الترخيص لتطبيق حدود الأجهزة والتحقق من الاستحقاق. تستخدم بصمة مرتبطة بالوقت لعنوان الإنترنت للحد من الطلبات. يحمي ويندوز بيانات الاستيراد والإيصالات المحلية. حذفها لا يمحو سجل الخادم ولا يعيد تهيئة الرمز.
 - لطلبات الاطلاع أو الحذف، اطلب من المطوّر قناة تواصل خاصة عبر [صفحة المشروع](https://github.com/bakR012/GameDock/issues). الصفحة علنية، فلا تنشر رموزاً أو إيصالات أو بيانات شخصية.
 
+
 ## Build
 
-Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.6.
+Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.7.
 
-The application is GPL-3.0-only. Optional third-party theme data is distributed separately. The installer is unsigned. Compare its SHA-256 with the release manifest before opening it.
+The application is GPL-3.0-only. Optional third-party theme data is distributed separately. Version 1.14.7 uses GitHub build attestations and SHA-256 checksums. The Windows app and installer have no publisher signature. For isolated local testing use pwsh -File tools/Build.ps1 -Preview. For a private signing test use `pwsh -File tools/Build.ps1 -Preview -TestSignature`. The temporary certificate is not trusted. Do not distribute test binaries or import this certificate. The manual workflow input `verify` tests tamper detection and generates GitHub provenance attestations without publishing a release. For a signed build set GAMEDOCK_SIGNER to the 40-character thumbprint of a trusted code-signing certificate with an accessible private key in CurrentUser/My and pass -RequireSignature. Both binaries must pass Authenticode verification with a timestamp. Signed builds also check this publisher thumbprint before running an update. Plan a publisher transition before renewing the certificate. Do not put private keys in the repository.
