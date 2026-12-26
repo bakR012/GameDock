@@ -66,6 +66,24 @@ When no supported stream is available, the number measures Windows desktop compo
 
 فعّل العدّاد من **الألعاب** واختر الزاوية. للقياس المباشر في التطبيقات المدعومة استخدم **إعداد العداد** إذا طلب ويندوز إذنًا. عند غياب بيانات التطبيق يعرض العدّاد إطارات سطح المكتب، وقد ينخفض الرقم عند سكون الصورة. تعني الشرطة أن القياس غير متاح بعد. قد تحجب بعض الألعاب العدّاد في وضع ملء الشاشة الحصري.
 
+## Privacy policy
+
+**26 December 2026 · GameDock for Windows**
+
+GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. The FPS counter processes frame events locally. The launcher does not upload your game library or FPS history to the activation service.
+
+- **Optional connections.** Update checks contact GitHub. Automatic icon lookup can send a missing game's name to Steam and fetch artwork from Steam servers. You can disable automatic checks in About and automatic icon downloads in Library. These services receive network data such as your IP address. Purchases open itch.io, which handles checkout under its own privacy policy.
+- **Theme activation.** Redeeming a key sends the key, a public device key and a flag indicating permanently owned themes to the licensing service. It stores a key digest, device identifier derived from the public key, package, activation period and licence status to enforce device limits and validate access. It uses a time-based hash of the connecting IP to limit requests. Windows protects local receipts and imported theme data. Removing local data does not erase the server record or reset a redeemed key.
+- **Questions and requests.** Contact the maintainer via the [project issue tracker](https://github.com/bakR012/GameDock/issues) to request a private contact channel for access or deletion requests. Issues are public. Never post activation codes, receipts or identifying information there.
+
+### سياسة الخصوصية
+
+يحفظ GameDock الإعدادات ومسارات الألعاب والاختصارات والأيقونات على حساب ويندوز. يعالج العدّاد الإطارات محلياً ولا يرفع التطبيق مكتبة الألعاب أو سجل الإطارات إلى خدمة التفعيل.
+
+- يتصل فحص التحديثات بـ GitHub. قد يرسل البحث التلقائي عن الأيقونات اسم اللعبة إلى Steam لتنزيل صورتها. يمكن إيقاف الميزتين من «عن التطبيق» و«المكتبة». تستقبل هذه الخدمات بيانات الاتصال مثل عنوان الإنترنت. تتم عملية الشراء على itch.io وفق سياسته.
+- عند تفعيل مظهر، يرسل التطبيق الرمز ومفتاحاً عاماً للجهاز ومؤشراً للمظاهر المملوكة دائماً. تحفظ الخدمة بصمة الرمز ومعرّفاً مشتقاً من المفتاح العام والحزمة ومدة التفعيل وحالة الترخيص لتطبيق حدود الأجهزة والتحقق من الاستحقاق. تستخدم بصمة مرتبطة بالوقت لعنوان الإنترنت للحد من الطلبات. يحمي ويندوز بيانات الاستيراد والإيصالات المحلية. حذفها لا يمحو سجل الخادم ولا يعيد تهيئة الرمز.
+- لطلبات الاطلاع أو الحذف، اطلب من المطوّر قناة تواصل خاصة عبر [صفحة المشروع](https://github.com/bakR012/GameDock/issues). الصفحة علنية، فلا تنشر رموزاً أو إيصالات أو بيانات شخصية.
+
 ## Build
 
 Use Windows x64, current stable Rust with MSVC, the Windows SDK, Visual Studio C++ build tools and PowerShell 7. Run `pwsh -File tools/Build.ps1`. The build uses Cargo.lock, runs unit and Windows integration checks and creates the installer, source archive and SHA-256 checksums in dist/1.14.6.
