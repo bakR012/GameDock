@@ -12,6 +12,10 @@ static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const SELECT: u32 = WM_APP + 62;
 const REFRESH_THEMES: u32 = WM_APP + 71;
 const EXPIRY_TIMER: usize = 8;
+const MOTION_TIMER: usize = 9;
+const CHOICE_ROWS: usize = 7;
+#[path = "display_ui.rs"]
+mod display_ui;
 pub fn alert(owner: HWND, text: &str) {
     unsafe {
         MessageBoxW(
@@ -23,8 +27,11 @@ pub fn alert(owner: HWND, text: &str) {
     }
 }
 pub fn url(s: &str) {
+    let _ = try_url(s);
+}
+fn try_url(s: &str) -> bool {
     unsafe {
-        ShellExecuteW(
+        let result = ShellExecuteW(
             null_mut(),
             wide("open").as_ptr(),
             wide(s).as_ptr(),
@@ -32,6 +39,7 @@ pub fn url(s: &str) {
             null(),
             SW_SHOWNORMAL,
         );
+        result as isize > 32
     }
 }
 pub fn choose(h: HWND, theme: bool) -> Option<PathBuf> {
@@ -210,6 +218,13 @@ struct Ui {
     tint: u32,
     scale: i32,
     hot: u32,
+    leaving: u32,
+    motion: Option<Instant>,
+    hover_level: u32,
+    switch: Option<(u32, Instant)>,
+    switch_level: u32,
+    hud_wheel: i32,
+    displays: Vec<brightness::Display>,
     down: u32,
     focus: u32,
     spots: Vec<Spot>,
@@ -318,23 +333,80 @@ impl Ui {
     fn card(&self) -> u32 {
         mix(if self.light { 0xffffff } else { 0x1c1e22 }, self.tint, 2)
     }
+    fn hover(&self, id: u32) -> u32 {
+        if id == 0 {
+            return 0;
+        }
+        if self.motion.is_none() {
+            return u32::from(self.hot == id) * 100;
+        }
+        if id == self.hot {
+            self.hover_level
+        } else if id == self.leaving {
+            100 - self.hover_level
+        } else {
+            0
+        }
+    }
+    fn warm(&mut self, h: HWND, hit: u32) {
+        if self.hot == hit {
+            return;
+        }
+        self.leaving = self.hot;
+        self.hot = hit;
+        if self.down == 0 && self.menu == 0 && bar::animations() {
+            self.motion = Some(Instant::now());
+            self.hover_level = 0;
+            unsafe {
+                SetTimer(h, MOTION_TIMER, 16, None);
+            }
+        } else {
+            self.motion = None
+        }
+    }
+    fn animate(&mut self, h: HWND) {
+        let ease = |t: Instant| {
+            let rest = 120 - t.elapsed().as_millis().min(120) as u32;
+            100 - rest * rest / 144
+        };
+        if let Some(t) = self.motion {
+            self.hover_level = ease(t);
+            if self.hover_level == 100 {
+                self.motion = None;
+                self.leaving = 0;
+            }
+        }
+        if let Some((_, t)) = self.switch {
+            self.switch_level = ease(t);
+            if self.switch_level == 100 {
+                self.switch = None
+            }
+        }
+        if self.switch.is_none() && self.motion.is_none() {
+            unsafe {
+                KillTimer(h, MOTION_TIMER);
+            }
+        }
+    }
     fn surface(&self, id: u32, on: bool) -> u32 {
+        let heat = self.hover(id);
         if on {
             mix(
                 if self.light { 0xeff1f4 } else { 0x33353a },
                 self.accent,
-                if self.hot == id {
-                    24
-                } else if self.light {
-                    12
+                if self.light {
+                    12 + heat * 12 / 100
                 } else {
-                    17
+                    17 + heat * 7 / 100
                 },
             )
-        } else if id != 0 && self.hot == id {
-            mix(if self.light { 0xe9eaec } else { 0x414247 }, self.accent, 6)
         } else {
-            mix(if self.light { 0xf1f2f4 } else { 0x2a2c31 }, self.tint, 3)
+            let idle = mix(if self.light { 0xf1f2f4 } else { 0x2a2c31 }, self.tint, 3);
+            mix(
+                idle,
+                mix(if self.light { 0xe9eaec } else { 0x414247 }, self.accent, 6),
+                heat,
+            )
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -516,11 +588,7 @@ impl Ui {
             id,
             [X, y, W, 46],
             false,
-            if self.hot == id {
-                mix(self.card(), self.fg(), 4)
-            } else {
-                self.card()
-            },
+            mix(self.card(), self.fg(), self.hover(id) * 5 / 100),
         );
         if glyph == "win" {
             for i in 0..4 {
@@ -539,6 +607,12 @@ impl Ui {
         }
         let a = if glyph.is_empty() { 225 } else { 257 };
         self.text(dc, [a, y, 754 - a, 46], title, 14, false, self.fg(), false);
+        let stage = if self.switch.is_some_and(|(active, _)| active == id) {
+            self.switch_level
+        } else {
+            100
+        };
+        let amount = if on { stage } else { 100 - stage };
         self.box_at(
             dc,
             769,
@@ -546,9 +620,17 @@ impl Ui {
             36,
             20,
             10,
-            if on { self.accent } else { self.rail() },
+            mix(self.rail(), self.accent, amount),
         );
-        self.box_at(dc, if on { 788 } else { 772 }, y + 16, 14, 14, 7, self.bg());
+        self.box_at(
+            dc,
+            772 + (16 * amount as i32 + 50) / 100,
+            y + 16,
+            14,
+            14,
+            7,
+            self.bg(),
+        );
     }
     fn section(&mut self, dc: HDC, y: i32, label: &str, id: u32, opts: &[(&str, i32)], ix: usize) {
         self.box_at(dc, X, y, W, 86, 16, self.card());
@@ -598,13 +680,56 @@ impl Ui {
         if !self.hud_games.iter().any(|g| g.key == self.hud_profile) {
             self.hud_profile.clear()
         }
-        self.hud_start = self
+        self.hud_start = self.hud_start.min(self.last_start());
+    }
+    fn last_start(&self) -> usize {
+        self.hud_games.len().saturating_sub(CHOICE_ROWS)
+    }
+    fn open_choices(&mut self) {
+        let at = self
             .hud_games
             .iter()
             .position(|g| g.key == self.hud_profile)
-            .unwrap_or(0)
-            / 6
-            * 6;
+            .unwrap_or(0);
+        self.hud_start = at.saturating_sub(CHOICE_ROWS / 2).min(self.last_start());
+        self.menu = 164;
+        self.hud_wheel = 0;
+        self.focus = 1000 + (at - self.hud_start) as u32;
+    }
+    fn scroll_choices(&mut self, delta: i32) {
+        self.hud_wheel += delta;
+        let lines = self.hud_wheel / 60;
+        self.hud_wheel %= 60;
+        if lines != 0 {
+            self.hud_start =
+                (self.hud_start as i32 - lines).clamp(0, self.last_start() as i32) as usize;
+            self.focus = 0;
+            self.hot = 0;
+            self.motion = None;
+        }
+    }
+    fn navigate_choices(&mut self, key: u16) {
+        let current = self.hud_start + self.focus.saturating_sub(1000) as usize;
+        let last = self.hud_games.len().saturating_sub(1);
+        let next = match key {
+            VK_HOME => 0,
+            VK_END => last,
+            VK_UP => current.saturating_sub(1),
+            VK_DOWN => (current + 1).min(last),
+            VK_PRIOR => current.saturating_sub(CHOICE_ROWS),
+            _ => (current + CHOICE_ROWS).min(last),
+        };
+        self.hud_start = self
+            .hud_start
+            .min(next)
+            .max((next + 1).saturating_sub(CHOICE_ROWS));
+        self.focus = 1000 + (next - self.hud_start) as u32;
+        self.hot = 0
+    }
+    fn choice_thumb(&self) -> (i32, i32) {
+        let span = 34 * CHOICE_ROWS as i32 - 6;
+        let size = (span * CHOICE_ROWS as i32 / self.hud_games.len().max(1) as i32).clamp(24, span);
+        (size, span - size)
     }
     fn hud_label(&self, key: &str) -> String {
         if !key.is_empty()
@@ -612,7 +737,7 @@ impl Ui {
         {
             return g.name.clone();
         }
-        self.t("All games (default)", "كل الألعاب (افتراضي)").into()
+        self.t("All games", "كل الألعاب").into()
     }
     fn game_icon(&self, dc: HDC, index: usize, x: i32, y: i32, bg: u32) {
         let Some(g) = self.hud_games.get(index) else {
@@ -642,16 +767,20 @@ impl Ui {
     }
     fn options(&self, id: u32) -> (Vec<String>, usize) {
         if id == 164 {
-            let page = self.hud_games.iter().skip(self.hud_start).take(6);
+            let page = self.hud_games.iter().skip(self.hud_start).take(CHOICE_ROWS);
             let ix = page
                 .clone()
-                .position(|s| s.key == self.hud_profile)
+                .position(|g| g.key == self.hud_profile)
                 .unwrap_or(usize::MAX);
-            let mut labels: Vec<_> = page.map(|s| self.hud_label(&s.key)).collect();
-
-            if self.hud_games.len() > 6 {
-                labels.push(self.t("Next page →", "الصفحة التالية ←").into())
-            }
+            let labels = page
+                .map(|g| {
+                    if g.key.is_empty() {
+                        self.hud_label("")
+                    } else {
+                        g.name.clone()
+                    }
+                })
+                .collect();
             return (labels, ix);
         }
         match id {
@@ -745,7 +874,11 @@ impl Ui {
         };
         let (items, ix) = self.options(id);
         let height = items.len() as i32 * 34 + 12;
-        let w = if id == 24 { 252 } else { item.w.max(175) };
+        let w = match id {
+            24 => 252,
+            164 => item.w.max(300),
+            _ => item.w.max(175),
+        };
         let x = self.x(item.x, item.w) + item.w - w;
         let top = if item.y + item.h + height + 5 > BOTTOM {
             (item.y - height - 5).max(6)
@@ -754,6 +887,26 @@ impl Ui {
         };
         self.box_at(dc, x - 1, top - 1, w + 2, height + 2, 14, self.rail());
         self.box_at(dc, x, top, w, height, 13, self.card());
+        let scroll = id == 164 && self.last_start() > 0;
+        if scroll {
+            let (size, room) = self.choice_thumb();
+            let y = top + 9 + room * self.hud_start as i32 / self.last_start() as i32;
+            self.box_at(
+                dc,
+                x + w - 9,
+                y,
+                4,
+                size,
+                2,
+                if self.down == 999 {
+                    self.accent
+                } else {
+                    self.rail()
+                },
+            );
+            self.spot(999, [x + w - 14, y, 14, size]);
+        }
+        let w = w - if scroll { 10 } else { 0 };
         for (i, s) in items.iter().enumerate() {
             let row = 1000 + i as u32;
             let y = top + 6 + 34 * i as i32;
@@ -846,17 +999,34 @@ impl Ui {
             self.t("Games", "الألعاب"),
             self.t("Appearance", "المظهر"),
             self.t("About", "عن التطبيق"),
+            self.t("Brightness", "السطوع"),
         ];
-        for (index, glyph) in ["\u{e713}", "\u{e8f1}", "\u{e7fc}", "\u{e790}", "\u{e946}"]
-            .iter()
-            .enumerate()
+        for (index, (id, glyph)) in [
+            (1u32, "\u{e713}"),
+            (2, "\u{e8f1}"),
+            (3, "\u{e7fc}"),
+            (4, "\u{e790}"),
+            (6, "\u{e706}"),
+            (5, "\u{e946}"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let id = index as u32 + 1;
             let y = 82 + index as i32 * 50;
             let on = self.page == id - 1;
             self.spot(id, [12, y, 162, 44]);
-            if on || self.hot == id || self.focus == id {
-                self.box_at(dc, 12, y, 162, 44, 12, self.surface(id, on));
+            if on || self.hover(id) > 0 || self.focus == id {
+                let bg = self.surface(id, on);
+                let c = if on || self.focus == id {
+                    bg
+                } else {
+                    mix(
+                        mix(if self.light { 0xedeef1 } else { 0x17181b }, self.tint, 4),
+                        bg,
+                        self.hover(id),
+                    )
+                };
+                self.box_at(dc, 12, y, 162, 44, 12, c);
             }
             if on || self.focus == id {
                 self.box_at(dc, 12, y + 12, 3, 20, 2, self.accent)
@@ -865,7 +1035,7 @@ impl Ui {
             self.text(
                 dc,
                 [57, y, 110, 44],
-                titles[index],
+                titles[id as usize - 1],
                 14,
                 on,
                 self.fg(),
@@ -875,7 +1045,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.14.8  ·  bakR",
+            "v1.14.9  ·  bakR",
             12,
             false,
             self.muted(),
@@ -907,7 +1077,7 @@ impl Ui {
                 if nested { 340 } else { 390 },
                 76,
             ],
-            if self.store && self.page == 3 {
+            if self.page == 3 && (self.store || self.preview_row.is_some()) {
                 self.t("Theme store", "متجر المظاهر")
             } else if nested && self.subpage == Subpage::Minecraft {
                 "Minecraft"
@@ -957,11 +1127,15 @@ impl Ui {
             self.fg(),
             true,
         );
-        if self.page == 3 && self.store {
+        if self.page == 3 && (self.store || self.preview_row.is_some()) {
             self.start = 74;
             self.limit = 0;
             self.offset = 0;
-            self.market(dc);
+            if self.store {
+                self.market(dc);
+            } else {
+                self.store_detail(dc);
+            }
             return;
         }
         self.start = if self.page == 3 {
@@ -987,6 +1161,7 @@ impl Ui {
             1 => self.library(dc),
             2 => self.games(dc),
             3 => self.look(dc),
+            5 => self.brightness_page(dc),
             _ => self.about(dc),
         };
         if self.page != 3 && !self.info.is_empty() {
@@ -1188,6 +1363,8 @@ impl Ui {
         self.down = 0;
         self.focus = 0;
         self.advanced_hud = false;
+        self.motion = None;
+        self.switch = None;
         self.hud_scene = None;
         self.hud_preview = counter::Preview::default();
     }
@@ -1245,8 +1422,8 @@ impl Ui {
             (
                 "Minecraft",
                 self.t(
-                    "Launcher and fullscreen options",
-                    "خيارات التشغيل وملء الشاشة",
+                    "Choose your launcher and game instance",
+                    "اختيار المشغّل ونسخة اللعبة",
                 ),
             )
         };
@@ -1319,176 +1496,81 @@ impl Ui {
         StoreSample::new(0, px, W, H)
     }
     // Give the two rows a common track. Only the current choice is raised.
-    fn hud_options(
-        &mut self,
-        dc: HDC,
-        top: i32,
-        layout: counter::Layout,
-        anchor: position::Anchor,
-    ) {
-        let surface = self.card();
-        self.box_at(dc, X, top, W, 46, 14, surface);
-        self.box_at(dc, X, top + 97, W, 46, 14, surface);
-        let track = mix(self.bg(), surface, 32);
-        for (row, name) in [
-            self.t("Position", "الموضع"),
-            self.t("Background", "الخلفية"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = top + 4 + row as i32 * 97;
-            self.text(dc, [X + 16, y, 155, 38], name, 14, true, self.fg(), false);
-            self.box_at(dc, X + 179, y, 420, 38, 11, track);
-            let count = if row == 0 { 2 } else { 3 };
-            for j in 0..count {
-                // Align corner choices physically even if the surrounding page is RTL.
-                let slot = if row == 0 && !self.en { 1 - j } else { j };
-                let width = 420 / count;
-                let x = X + 179 + slot * width;
-                let id = if row == 0 { 42 } else { 160 } + j as u32;
-                let selected = if row == 0 {
-                    anchor == position::Anchor::from(j == 1)
-                } else {
-                    layout.backdrop as i32 == j
-                };
-                let label = match id {
-                    42 => self.t("Top left", "أعلى اليسار"),
-                    43 => self.t("Top right", "أعلى اليمين"),
-                    160 => self.t("Translucent", "شبه شفافة"),
-                    161 => self.t("Black", "سوداء"),
-                    _ => self.t("Text only", "بدون خلفية"),
-                };
-                let b = [x + 3, y + 3, width - 6, 32];
-                let fill = if selected {
-                    self.surface(id, true)
-                } else if self.hot == id {
-                    self.surface(id, false)
-                } else {
-                    track
-                };
-                if selected || self.hot == id || self.down == id || self.focus == id {
-                    self.tile(dc, id, b, false, fill);
-                } else {
-                    self.spot(id, b);
-                }
-                let ink = if selected { self.fg() } else { self.muted() };
-                if row == 0 {
-                    // Miniature window with a marker at the physical top corner.
-                    let left = x + 40;
-                    self.box_at(dc, left, y + 12, 21, 14, 3, ink);
-                    self.box_at(dc, left + 1, y + 13, 19, 12, 2, self.tile_fill(id, fill));
-                    self.box_at(
-                        dc,
-                        left + if (j == 0) == self.en { 3 } else { 10 },
-                        y + 15,
-                        8,
-                        3,
-                        1,
-                        ink,
-                    );
-                    self.text(dc, [x + 68, y, 97, 38], label, 14, selected, ink, true);
-                } else {
-                    // Use a tiny sample of the same landscape colours to distinguish
-                    // the three backgrounds without an extra description or menu.
-                    let left = x + 13;
-                    let sky = [0x6b879e, 0x365875, 0x28415c];
-                    for (r, c) in sky.into_iter().enumerate() {
-                        self.box_at(dc, left, y + 10 + 6 * r as i32, 24, 6, 1, c);
-                    }
-                    if id != 162 {
-                        self.box_at(
-                            dc,
-                            left + 2,
-                            y + 13,
-                            20,
-                            12,
-                            3,
-                            if id == 161 { 0 } else { 0x203043 },
-                        );
-                    }
-                    self.box_at(dc, left + 6, y + 17, 12, 1, 0, 0xffffff);
-                    self.box_at(dc, left + 6, y + 20, 8, 1, 0, 0xffffff);
-                    self.text(dc, [x + 39, y, 94, 38], label, 13, selected, ink, true);
-                }
-            }
-        }
-    }
-    fn hud_metrics(&mut self, dc: HDC, fields: i32, mask: u32) {
+    fn hud_metrics(&mut self, dc: HDC, y: i32, mask: u32) {
         self.text(
             dc,
-            [X + 2, fields, 300, 24],
-            self.t("Visible metrics", "المؤشرات الظاهرة"),
+            [X + 2, y, 350, 26],
+            self.t("Metrics", "المؤشرات"),
             15,
             true,
             self.fg(),
             false,
         );
-        let quick = if mask == metrics::FPS {
-            self.t("Show all", "إظهار الكل")
-        } else {
-            self.t("FPS only", "الإطارات فقط")
-        };
-        let shortcut = [X + W - 111, fields - 1, 110, 26];
+        let quick = [X + W - 113, y, 112, 26];
         if self.hot == 163 || self.focus == 163 {
-            self.tile(dc, 163, shortcut, false, self.card());
+            self.tile(dc, 163, quick, false, self.card())
         } else {
-            self.spot(163, shortcut);
+            self.spot(163, quick)
         }
-        self.text(dc, shortcut, quick, 13, true, self.accent, true);
-        let labels = [
-            self.t("Frame rate", "معدل الإطارات"),
-            self.t("CPU usage", "استخدام المعالج"),
-            self.t("GPU usage", "استخدام البطاقة"),
-            self.t("GPU temperature", "حرارة البطاقة"),
-            self.t("Video memory", "ذاكرة الفيديو"),
-            self.t("System memory", "ذاكرة الجهاز"),
-        ];
-        let card = self.card();
-        self.box_at(dc, X, fields + 30, W, 84, 14, card);
-        self.box_at(
+        self.text(
             dc,
-            X + 16,
-            fields + 71,
-            W - 32,
-            1,
-            0,
-            mix(card, self.fg(), 7),
+            quick,
+            if mask == metrics::FPS {
+                self.t("Show all", "إظهار الكل")
+            } else {
+                self.t("FPS only", "الإطارات فقط")
+            },
+            13,
+            true,
+            self.accent,
+            true,
         );
-        for (i, label) in labels.iter().enumerate() {
-            let left = X + 3 + (i % 3) as i32 * 202;
-            let top = fields + 32 + (i / 3) as i32 * 42;
+        let labels = [
+            "FPS",
+            "CPU",
+            "GPU",
+            self.t("GPU temperature", "حرارة الرسوميات"),
+            "VRAM",
+            "RAM",
+        ];
+        self.box_at(dc, X, y + 32, W, 78, 14, self.card());
+        for (i, label) in labels.into_iter().enumerate() {
             let id = 150 + i as u32;
             let on = mask & (1 << i) != 0;
-            let area = [left, top, 202, 38];
-            let bg = if self.hot == id {
-                mix(card, self.fg(), 6)
-            } else {
-                card
-            };
+            let left = X + 5 + (i as i32 % 3) * 201;
+            let top = y + 36 + (i as i32 / 3) * 36;
+            let b = [left, top, 200, 34];
+            let bg = mix(self.card(), self.fg(), self.hover(id) * 6 / 100);
             if self.hot == id || self.focus == id || self.down == id {
-                self.tile(dc, id, area, false, bg);
+                self.tile(dc, id, b, false, bg)
             } else {
-                self.spot(id, area);
+                self.spot(id, b)
             }
-            let box_colour = if on { self.accent } else { self.rail() };
-            self.box_at(dc, left + 14, top + 10, 18, 18, 5, box_colour);
+            self.box_at(
+                dc,
+                left + 12,
+                top + 9,
+                16,
+                16,
+                5,
+                if on { self.accent } else { self.rail() },
+            );
             if on {
                 self.text(
                     dc,
-                    [left + 13, top + 8, 20, 22],
+                    [left + 10, top + 7, 20, 20],
                     "\u{e73e}",
-                    11,
+                    10,
                     false,
                     self.bg(),
                     true,
-                );
+                )
             } else {
-                self.box_at(dc, left + 15, top + 11, 16, 16, 4, self.tile_fill(id, bg));
+                self.box_at(dc, left + 13, top + 10, 14, 14, 4, bg)
             }
             self.text(
                 dc,
-                [left + 42, top, 155, 38],
+                [left + 39, top, 154, 34],
                 label,
                 14,
                 false,
@@ -1497,63 +1579,33 @@ impl Ui {
             );
         }
     }
-    fn performance_page(&mut self, dc: HDC, y: i32) -> i32 {
-        let (enabled, layout) = self
-            .hud_demo
-            .unwrap_or_else(|| (counter::enabled(), counter::Layout::load()));
-        let mask = layout.fields;
-        self.control(
-            dc,
-            41,
-            y,
-            self.t("Show performance overlay", "إظهار شريط الأداء"),
-            "\u{e7f4}",
-            enabled,
-        );
-        let shrink = if self.advanced_hud && enabled && mask & metrics::FPS != 0 {
-            24
-        } else {
-            0
-        };
-        let top = y + 56;
-        let (x, frame_y, w, h, bg) = (
-            self.dim(self.x(X, W)),
-            self.dim(top),
-            self.dim(W),
-            self.dim(62 - shrink),
-            self.bg(),
-        );
-        let scene = self.hud_scene.get_or_insert_with(Self::hud_landscape);
-        bitmap(dc, x, frame_y, w, h, W, 111, scene.on(bg));
-        let anchor = if self.hud_demo.is_some() {
-            layout.right.into()
-        } else {
-            position::load(&self.hud_profile).anchor
-        };
-        self.hud_preview
-            .draw(dc, [x, frame_y, w, h], self.scale, layout, anchor);
-        let y = y - shrink;
-        let row = y + 176;
-        self.box_at(dc, X, row - 5, W, 46, 12, self.card());
+    fn placement_row(&mut self, dc: HDC, top: i32, anchor: position::Anchor) {
+        self.box_at(dc, X, top, W, 54, 14, self.card());
         self.text(
             dc,
-            [X + 16, row, 148, 36],
-            self.t("Apply position to", "موضع خاص بـ"),
+            [X + 16, top, 87, 54],
+            self.t("Position", "الموضع"),
             14,
-            false,
+            true,
             self.fg(),
             false,
         );
-        self.tile(
+        let row = top + 9;
+        let bg = self.surface(164, self.menu == 164);
+        self.tile(dc, 164, [X + 102, row, 238, 36], false, bg);
+        self.game_icon(
             dc,
-            164,
-            [X + 167, row, 257, 36],
-            false,
-            self.surface(164, false),
+            self.hud_games
+                .iter()
+                .position(|g| g.key == self.hud_profile)
+                .unwrap_or(0),
+            X + 112,
+            row + 7,
+            bg,
         );
         self.text(
             dc,
-            [X + 204, row, 188, 36],
+            [X + 144, row, 166, 36],
             &self.hud_label(&self.hud_profile),
             14,
             false,
@@ -1562,121 +1614,8 @@ impl Ui {
         );
         self.text(
             dc,
-            [X + 392, row, 28, 36],
-            "\u{e70d}",
-            13,
-            false,
-            self.fg(),
-            true,
-        );
-        self.btn(
-            dc,
-            165,
-            [X + 430, row, 81, 36],
-            self.t("Edit", "تحريك"),
-            true,
-        );
-        self.btn(
-            dc,
-            166,
-            [X + 517, row, 83, 36],
-            self.t("Reset", "استعادة"),
-            false,
-        );
-        self.game_icon(
-            dc,
-            self.hud_games
-                .iter()
-                .position(|g| g.key == self.hud_profile)
-                .unwrap_or(0),
-            X + 176,
-            row + 7,
-            self.surface(164, false),
-        );
-        self.hud_options(dc, y + 124, layout, anchor);
-        self.hud_metrics(dc, y + 273, mask);
-        let end = self.access_row(dc, y + 388, enabled, mask);
-        self.text(
-            dc,
-            [X + 6, end + 3, 24, 28],
-            "\u{e7ba}",
-            15,
-            false,
-            self.muted(),
-            true,
-        );
-        self.text(
-            dc,
-            [X + 36, end + 3, W - 40, 28],
-            self.t(
-                "Some games need Borderless mode to show the overlay.",
-                "قد تحتاج بعض الألعاب إلى وضع بلا حدود (Borderless) لظهور شريط الأداء.",
-            ),
-            13,
-            false,
-            self.muted(),
-            false,
-        );
-        end + 32
-    }
-    fn access_row(&mut self, dc: HDC, access: i32, enabled: bool, mask: u32) -> i32 {
-        if !enabled || mask & metrics::FPS == 0 {
-            return access;
-        }
-        #[cfg(feature = "frameview")]
-        if frameview::AVAILABLE.load(Ordering::Acquire) {
-            self.label(
-                dc,
-                access,
-                self.t(
-                    "Frame rate source · NVIDIA FrameView",
-                    "مصدر معدل الإطارات · NVIDIA FrameView",
-                ),
-            );
-            return access + 25;
-        }
-        if preference("FrameAccessAdded", false) && !counter::denied() {
-            self.label(
-                dc,
-                access,
-                self.t(
-                    "Windows frame access is configured.",
-                    "إذن قياس الإطارات في ويندوز مُعدّ لهذا الحساب.",
-                ),
-            );
-            return access + 25;
-        }
-        self.tile(
-            dc,
-            158,
-            [X, access, W, 38],
-            false,
-            if self.hot == 158 {
-                self.surface(158, false)
-            } else {
-                self.card()
-            },
-        );
-        self.text(
-            dc,
-            [X + 16, access, 532, 38],
-            if counter::denied() {
-                self.t(
-                    "Windows blocked frame events · Check access",
-                    "ويندوز منع قراءة الإطارات · تحقق من الإذن",
-                )
-            } else {
-                self.t("Additional frame access", "إذن إضافي لقياس الإطارات")
-            },
-            13,
-            true,
-            self.muted(),
-            false,
-        );
-        self.text(
-            dc,
-            [X + W - 41, access, 24, 38],
-            if self.advanced_hud {
+            [X + 308, row, 27, 36],
+            if self.menu == 164 {
                 "\u{e70e}"
             } else {
                 "\u{e70d}"
@@ -1686,41 +1625,260 @@ impl Ui {
             self.muted(),
             true,
         );
-        if !self.advanced_hud {
-            return access + 38;
+        self.box_at(dc, X + 348, row, 83, 36, 10, self.bg());
+        for j in 0..2 {
+            let id = 42 + j;
+            let slot = if self.en { j } else { 1 - j };
+            let x = X + 351 + slot as i32 * 39;
+            let selected = anchor == position::Anchor::from(j == 1);
+            let fill = if selected || self.hot == id {
+                self.surface(id, selected)
+            } else {
+                self.bg()
+            };
+            self.tile(dc, id, [x, row + 3, 38, 30], false, fill);
+            let ink = if selected { self.accent } else { self.muted() };
+            self.box_at(dc, x + 9, row + 11, 20, 14, 3, ink);
+            self.box_at(dc, x + 10, row + 12, 18, 12, 2, self.tile_fill(id, fill));
+            self.box_at(
+                dc,
+                x + if slot == 0 { 12 } else { 19 },
+                row + 14,
+                7,
+                3,
+                1,
+                ink,
+            );
         }
-        self.text(
+        let edit = [X + 439, row, 83, 36];
+        self.tile(
             dc,
-            [X + 2, access + 44, 412, 20],
-            self.t(
-                "Optional. Adds this user to Performance Log Users.",
-                "اختياري. يضيف حسابك إلى مجموعة Performance Log Users.",
-            ),
-            13,
+            165,
+            edit,
             false,
-            self.muted(),
-            false,
+            mix(self.card(), self.accent, 18 + self.hover(165) * 10 / 100),
         );
         self.text(
             dc,
-            [X + 2, access + 64, 412, 20],
-            self.t(
-                "Other apps can also trace performance after sign-in.",
-                "يسمح لتطبيقات أخرى بقياس الأداء بعد تسجيل الدخول.",
-            ),
-            13,
+            [X + 446, row, 24, 36],
+            "\u{e70f}",
+            14,
             false,
-            self.muted(),
-            false,
+            self.accent,
+            true,
+        );
+        self.text(
+            dc,
+            [X + 468, row, 48, 36],
+            self.t("Edit", "تحريك"),
+            14,
+            true,
+            self.fg(),
+            true,
         );
         self.btn(
             dc,
-            156,
-            [X + 424, access + 47, 188, 34],
-            self.t("Allow once", "السماح مرة واحدة"),
+            166,
+            [X + 530, row, 70, 36],
+            self.t("Reset", "استعادة"),
             false,
         );
-        access + 84
+    }
+    fn hud_backdrop(&mut self, dc: HDC, top: i32, layout: counter::Layout) {
+        self.box_at(dc, X, top, W, 50, 14, self.card());
+        self.text(
+            dc,
+            [X + 16, top, 138, 50],
+            self.t("Background", "الخلفية"),
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        self.box_at(dc, X + 160, top + 7, 440, 36, 10, self.bg());
+        for (i, s) in [
+            self.t("Translucent", "شبه شفافة"),
+            self.t("Black", "سوداء"),
+            self.t("Text only", "نص فقط"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = 160 + i as u32;
+            let selected = layout.backdrop as usize == i;
+            let b = [X + 163 + i as i32 * 145, top + 10, 144, 30];
+            let fill = if selected || self.hot == id {
+                self.surface(id, selected)
+            } else {
+                self.bg()
+            };
+            self.tile(dc, id, b, false, fill);
+            self.text(
+                dc,
+                b,
+                s,
+                14,
+                selected,
+                if selected { self.fg() } else { self.muted() },
+                true,
+            )
+        }
+    }
+    fn performance_page(&mut self, dc: HDC, y: i32) -> i32 {
+        let (enabled, layout) = self
+            .hud_demo
+            .unwrap_or_else(|| (counter::enabled(), counter::Layout::load()));
+        self.control(
+            dc,
+            41,
+            y,
+            self.t("Show overlay", "إظهار شريط الأداء"),
+            "\u{e7f4}",
+            enabled,
+        );
+        let (x, top, w, h, bg) = (
+            self.dim(self.x(X, W)),
+            self.dim(y + 56),
+            self.dim(W),
+            self.dim(76),
+            self.bg(),
+        );
+        let scene = self.hud_scene.get_or_insert_with(Self::hud_landscape);
+        bitmap(dc, x, top, w, h, W, 111, scene.on(bg));
+        let anchor = if self.hud_demo.is_some() {
+            layout.right.into()
+        } else {
+            position::load(&self.hud_profile).anchor
+        };
+        let preview = if self.menu == 0 && matches!(self.hot, 42 | 43) {
+            position::Anchor::from(self.hot == 43)
+        } else {
+            anchor
+        };
+        self.hud_preview
+            .draw(dc, [x, top, w, h], self.scale, layout, preview);
+        self.placement_row(dc, y + 144, anchor);
+        self.hud_backdrop(dc, y + 206, layout);
+        self.hud_metrics(dc, y + 266, layout.fields);
+        self.access_row(dc, y + 387, enabled, layout.fields);
+        let bottom = y + 455;
+        self.text(
+            dc,
+            [X + 3, bottom, 24, 27],
+            "\u{e7ba}",
+            14,
+            false,
+            self.muted(),
+            true,
+        );
+        self.text(
+            dc,
+            [X + 32, bottom, W - 36, 27],
+            self.t(
+                "Some games require Borderless mode.",
+                "تحتاج بعض الألعاب إلى وضع بلا حدود (Borderless).",
+            ),
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        y + 482
+    }
+    fn access_row(&mut self, dc: HDC, y: i32, enabled: bool, mask: u32) {
+        if !enabled || mask & metrics::FPS == 0 {
+            return;
+        }
+        #[cfg(feature = "frameview")]
+        if frameview::AVAILABLE.load(Ordering::Acquire) {
+            self.label(
+                dc,
+                y + 7,
+                self.t(
+                    "Frame source · NVIDIA FrameView",
+                    "مصدر الإطارات · NVIDIA FrameView",
+                ),
+            );
+            return;
+        }
+        if preference("FrameAccessAdded", false) && !counter::denied() {
+            return;
+        }
+        if !self.advanced_hud {
+            let b = [X, y, W, 40];
+            self.tile(
+                dc,
+                158,
+                b,
+                false,
+                mix(self.card(), self.fg(), self.hover(158) * 4 / 100),
+            );
+            self.text(
+                dc,
+                [X + 11, y, 26, 40],
+                "\u{ea18}",
+                16,
+                false,
+                self.muted(),
+                true,
+            );
+            self.text(
+                dc,
+                [X + 46, y, 500, 40],
+                if counter::denied() {
+                    self.t("Review FPS access", "مراجعة إذن قياس الإطارات")
+                } else {
+                    self.t("FPS access", "إذن قياس الإطارات")
+                },
+                14,
+                false,
+                self.fg(),
+                false,
+            );
+            self.text(
+                dc,
+                [X + W - 41, y, 24, 40],
+                "\u{e70d}",
+                12,
+                false,
+                self.muted(),
+                true,
+            );
+        } else {
+            self.box_at(dc, X, y, W, 58, 14, self.card());
+            self.text(
+                dc,
+                [X + 15, y + 6, 410, 22],
+                self.t(
+                    "Adds your account to Performance Log Users.",
+                    "يُضاف حسابك إلى مجموعة Performance Log Users.",
+                ),
+                13,
+                true,
+                self.fg(),
+                false,
+            );
+            self.text(
+                dc,
+                [X + 15, y + 28, 410, 22],
+                self.t(
+                    "Other apps can also measure performance after sign-in.",
+                    "يتيح للتطبيقات الأخرى قياس الأداء بعد تسجيل الدخول.",
+                ),
+                13,
+                false,
+                self.muted(),
+                false,
+            );
+            self.btn(
+                dc,
+                156,
+                [X + 431, y + 11, 128, 36],
+                self.t("Allow once", "السماح مرة واحدة"),
+                false,
+            );
+            self.btn(dc, 158, [X + 565, y + 11, 36, 36], "\u{e70e}", false);
+        }
     }
     fn picture(&self, dc: HDC, x: i32, y: i32, d: i32, bytes: &[u8], bg: u32) {
         if bytes.len() != 4096 {
@@ -1835,7 +1993,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.14.8");
+        self.label(dc, y + 1, "GameDock  1.14.9");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -1941,15 +2099,35 @@ impl Ui {
             (self.demo[i], self.demo[i + 1])
         }
     }
+    fn preview_rect(&self) -> RECT {
+        let (y, h) = self.preview_layout();
+        let left = self.dim(self.x(222, 586));
+        let top = self.dim(y);
+        RECT {
+            left,
+            top,
+            right: left + self.dim(586),
+            bottom: top + self.dim(h),
+        }
+    }
+    fn preview_layout(&self) -> (i32, i32) {
+        if self.preview_row.is_some() {
+            (136, 146)
+        } else {
+            (PREVIEW_Y, 116)
+        }
+    }
     fn preview(&mut self, dc: HDC) {
-        let (w, h) = (586, 116);
+        let w = 586;
+        let (_, h) = self.preview_layout();
+        let rect = self.preview_rect();
         let buf = self.preview_pixels(w, h);
         bitmap(
             dc,
-            self.dim(self.x(222, w)),
-            self.dim(PREVIEW_Y),
-            self.dim(w),
-            self.dim(h),
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
             w,
             h,
             &buf,
@@ -1962,6 +2140,7 @@ impl Ui {
             self.preview = themes::preview(self.scene, v, p).map(|img| (key, img));
         }
         let sample = w < 586;
+        let catalog = sample || self.preview_row.is_some();
         let bg = 0xff000000 | self.card();
         let mut buf = vec![bg; (w * h) as usize];
 
@@ -1974,8 +2153,8 @@ impl Ui {
 
         if self.scene == 0 {
             let paint = bar::paint_for(bar::windows_light(), self.tint);
-            let (width, height) = if sample {
-                (w - 42, 47)
+            let (width, height) = if catalog {
+                (w - 42, if sample { 47 } else { 64 })
             } else {
                 let pct = bar::size_percent(setting("DockSize", 2));
                 let width = ((setting("VisibleCount", 12).clamp(1, 24) as i32 * 35 + 72) * pct
@@ -2018,51 +2197,49 @@ impl Ui {
                     }
                 }
                 let (density, moving, bubbles) = self.reef_controls();
-                let t = if moving { self.tick as f64 * 0.08 } else { 0. };
+                let t = if moving { self.tick as f64 * 0.04 } else { 0. };
                 if bubbles {
-                    for i in 0..10 {
-                        let left = w * (i * 2 + 1) / 20 + (4. * (t + i as f64).sin()) as i32;
-                        let top =
-                            h - 10 - ((i * 47 + (t * (8. + (i % 4) as f64)) as i32) % (h - 13));
-                        for (dx, dy) in [(0, 0), (1, -1), (2, 0), (2, 1), (1, 2), (0, 1)] {
-                            put(left + dx, top + dy, 0x70506970)
-                        }
-                    }
+                    bar::bubbles(w as f64, h as f64, 1., t, &mut put);
                 }
-                let n = [1, 3, 5][density.saturating_sub(1).min(2) as usize];
+                let n = (density.clamp(1, 3) * 2) as i32;
+                let (sw, sh) = if sample {
+                    (38, 24)
+                } else if catalog {
+                    (57, 36)
+                } else {
+                    (48, 30)
+                };
                 for i in 0..n {
-                    let z = (t / (13 + i * 4) as f64 + [0.16, 0.5, 0.84, 0.64, 0.28][i]) % 2.;
-                    let flip = (i % 2 == 1) ^ (z > 1.);
-                    let u = if i % 2 == 1 {
-                        (z - 1.).abs()
-                    } else {
-                        1. - (z - 1.).abs()
-                    };
-                    let left = (u * (w - 42) as f64).round() as i32 + 2;
-                    let top = (h as f64 * [0.23, 0.68, 0.28, 0.55, 0.73][i]
-                        + 3. * (i as f64 + t * 1.8).sin())
-                    .round() as i32
-                        - 12;
-                    let sx = ((i % 3) as i32 * 4 + (t * 6.) as i32 % 4) * 38;
-                    for y in 0..24 {
-                        for x in 0..38 {
+                    let start_left = i % 2 == 1;
+                    let fraction = (i as f64 + 0.5) / n as f64;
+                    let initial = if start_left { 1. - fraction } else { fraction };
+                    let (u, flip, _) =
+                        bar::swim(initial + t / (19. + (i * 7 % 5) as f64), start_left);
+                    let left = (u * (w - sw - 12) as f64).round() as i32 + 6;
+                    let base = if start_left { 0.69 } else { 0.27 };
+                    let top =
+                        (h as f64 * base + 3. * (i as f64 + t * 1.8).sin()).round() as i32 - sh / 2;
+                    let sx = ((i % 3) * 4 + ((t * 6.) as i32 + i) % 4) * 38;
+                    for y in 0..sh {
+                        for x in 0..sw {
+                            let px = x * 38 / sw;
                             put(
                                 left + x,
                                 top + y,
-                                img.at(sx + if flip { 37 - x } else { x }, 78 + y),
+                                img.at(sx + if flip { 37 - px } else { px }, 78 + y * 24 / sh),
                             )
                         }
                     }
                 }
             } else {
                 // A centred sample keeps each bevel readable even on long docks.
-                let count = if sample {
+                let count = if catalog {
                     5
                 } else {
                     setting("VisibleCount", 12).clamp(1, 7) as i32
                 };
-                let tile = if sample {
-                    (w - 12) / count
+                let tile = if catalog {
+                    ((w - 12) / count).min(96)
                 } else {
                     (78 * bar::size_percent(setting("DockSize", 2)) / 100).min((w - 12) / count)
                 };
@@ -2318,7 +2495,11 @@ impl Ui {
             .collect()
     }
     fn can_add_theme(&self) -> bool {
-        self.page == 3 && !self.store && self.scene != 0 && !self.owned[self.scene as usize]
+        self.page == 3
+            && self.preview_row.is_some()
+            && !self.store
+            && self.scene != 0
+            && !self.owned[self.scene as usize]
     }
     fn refresh_ownership(&mut self) {
         if self.page == 3 {
@@ -2330,6 +2511,9 @@ impl Ui {
     fn set_owned(&mut self, owned: [bool; themes::CATALOG.len()]) {
         if self.owned != owned {
             self.owned = owned;
+            if !self.store && self.preview_row.is_none() && !owned[self.scene as usize] {
+                self.pick_theme(self.active());
+            }
             self.preview = None;
             self.samples.clear();
             self.reef_demo = None;
@@ -2489,7 +2673,10 @@ impl Ui {
                 false,
             );
             let (badge, tint) = if id == active {
-                (self.t("Active", "مفعّل"), 0x80e5bd)
+                (
+                    self.t("Active", "مفعّل"),
+                    if self.light { 0x06744c } else { 0x80e5bd },
+                )
             } else if self.owned[id] {
                 (self.t("Owned", "مملوك"), self.accent)
             } else {
@@ -2531,36 +2718,66 @@ impl Ui {
         self.dock_slider(dc, 26);
         self.box_at(dc, X, 205, W, 172, 16, self.card());
         self.preview(dc);
+        let c = if self.light { 0x06744c } else { 0x80e5bd };
+        self.text(
+            dc,
+            [224, 335, 278, 32],
+            self.theme_name(self.scene as usize),
+            18,
+            true,
+            self.fg(),
+            false,
+        );
+        self.box_at(dc, 716, 338, 88, 26, 13, mix(self.card(), c, 12));
+        self.text(dc, [724, 338, 16, 26], "\u{e73e}", 12, true, c, true);
+        self.text(
+            dc,
+            [740, 338, 58, 26],
+            self.t("Active", "مفعّل"),
+            13,
+            true,
+            c,
+            true,
+        );
+    }
+    fn store_detail(&mut self, dc: HDC) {
+        self.theme_nav(dc);
+        self.box_at(dc, X, 123, W, 252, 16, self.card());
+        self.preview(dc);
         let i = self.scene as usize;
         let owned = self.owned[i];
         let current = self.active() == self.scene;
         let name = self.theme_name(i);
         let tone = self.appearance_accent(self.scene);
-        let y = 335;
-        self.text(dc, [224, y, 119, 32], name, 18, true, self.fg(), false);
-        let bx = 333;
+        let y = 295;
+        self.text(dc, [228, y, 346, 32], name, 20, true, self.fg(), false);
+        self.text(
+            dc,
+            [228, y + 34, 360, 26],
+            themes::CATALOG[i].description[usize::from(!self.en)],
+            14,
+            false,
+            self.muted(),
+            false,
+        );
+        let bx = 647;
         if current {
-            let c = if self.light { 0x06744c } else { 0x80e5bd };
-            self.box_at(dc, bx, y + 3, 88, 26, 13, mix(self.card(), c, 12));
-            self.text(dc, [bx + 8, y + 3, 16, 26], "\u{e73e}", 12, true, c, true);
-            self.text(
+            self.btn(
                 dc,
-                [bx + 24, y + 3, 58, 26],
-                self.t("Active", "مفعّل"),
-                13,
-                true,
-                c,
-                true,
+                56,
+                [bx, y + 10, 156, 40],
+                self.t("Customize", "تخصيص"),
+                false,
             );
         } else {
-            let w = if owned { 96 } else { 123 };
+            let w = 156;
             self.tile(
                 dc,
                 89,
-                [bx, y, w, 32],
+                [bx, y, w, 40],
                 false,
-                if self.hot == 89 {
-                    mix(tone, 0xffffff, 18)
+                if self.hot == 89 || self.focus == 89 {
+                    mix(tone, if self.light { 0x000000 } else { 0xffffff }, 12)
                 } else {
                     tone
                 },
@@ -2568,7 +2785,7 @@ impl Ui {
             let ink = if self.light { 0xffffff } else { 0x10131a };
             self.text(
                 dc,
-                [bx + 9, y, 20, 32],
+                [bx + 12, y, 24, 40],
                 if owned { "\u{e73e}" } else { "\u{e7bf}" },
                 15,
                 true,
@@ -2578,7 +2795,7 @@ impl Ui {
             if owned {
                 self.text(
                     dc,
-                    [bx + 29, y, 60, 32],
+                    [bx + 36, y, 102, 40],
                     self.t("Apply", "تطبيق"),
                     14,
                     true,
@@ -2588,7 +2805,7 @@ impl Ui {
             } else {
                 self.text(
                     dc,
-                    [bx + 29, y, 34, 32],
+                    [bx + 37, y, 40, 40],
                     self.t("Buy", "شراء"),
                     13,
                     true,
@@ -2597,26 +2814,40 @@ impl Ui {
                 );
                 self.text(
                     dc,
-                    [bx + 62, y, 56, 32],
+                    [bx + 79, y, 64, 40],
                     themes::CATALOG[i].price,
                     17,
                     true,
                     ink,
                     true,
                 );
-                self.text(
-                    dc,
-                    [bx + 127, y, 93, 32],
-                    self.t("One-time", "دفعة واحدة"),
-                    12,
-                    false,
-                    self.muted(),
-                    true,
-                );
             }
+            self.text(
+                dc,
+                [bx - 6, y + 42, w + 12, 22],
+                if owned {
+                    self.t("Owned", "مملوك")
+                } else {
+                    self.t("One-time · itch.io", "دفعة واحدة · itch.io")
+                },
+                12,
+                false,
+                self.muted(),
+                true,
+            );
         }
         if self.can_add_theme() {
-            self.theme_actions(dc, y, tone);
+            self.box_at(dc, X, 387, W, 60, 14, self.card());
+            self.text(
+                dc,
+                [228, 387, 302, 60],
+                self.t("Already have this theme?", "لديك هذا المظهر؟"),
+                14,
+                false,
+                self.fg(),
+                false,
+            );
+            self.theme_actions(dc, 401, tone);
         }
     }
     fn theme_actions(&mut self, dc: HDC, y: i32, tone: u32) {
@@ -2700,6 +2931,9 @@ impl Ui {
         )
     }
     fn slide_to(&self, id: u32, x: i32) {
+        if self.page == 3 && (self.store || self.preview_row.is_some()) {
+            return;
+        }
         let (key, v, min, max) = self.slide_info(id);
         let (start, span) = Self::track(id);
         let dx = (self.x(x, 0) - start).clamp(0, span) as u32;
@@ -3042,17 +3276,10 @@ impl Ui {
             let ix = (id - 1000) as usize;
             match menu {
                 164 => {
-                    let count = (self.hud_games.len() - self.hud_start).min(6);
-                    if ix < count {
-                        self.hud_profile = self.hud_games[self.hud_start + ix].key.clone()
-                    } else {
-                        self.hud_start += count;
-                        if self.hud_start >= self.hud_games.len() {
-                            self.hud_start = 0
-                        }
-                        self.menu = 164;
-                        self.focus = 1000;
+                    if let Some(game) = self.hud_games.get(self.hud_start + ix) {
+                        self.hud_profile = game.key.clone();
                     }
+                    self.focus = 164;
                     return;
                 }
                 24 => {
@@ -3089,8 +3316,14 @@ impl Ui {
             return;
         }
         match id {
-            1..=5 => {
+            1..=6 => {
                 self.page = id - 1;
+                if id == 6 {
+                    self.displays = brightness::list();
+                    brightness::refresh()
+                } else {
+                    self.displays.clear()
+                }
                 self.refresh_ownership();
                 self.pick_theme(self.active());
                 self.look_more = false;
@@ -3099,6 +3332,10 @@ impl Ui {
                 self.preview = None;
                 self.focus = 0;
                 self.hot = 0;
+                return;
+            }
+            170 if self.page == 5 => {
+                brightness::refresh();
                 return;
             }
             10..=13 => set("DockEdge", id - 10),
@@ -3210,15 +3447,7 @@ impl Ui {
                 let key = &self.hud_profile;
                 let ok = match id {
                     164 => {
-                        self.hud_start = self
-                            .hud_games
-                            .iter()
-                            .position(|g| &g.key == key)
-                            .unwrap_or(0)
-                            / 6
-                            * 6;
-                        self.menu = id;
-                        self.focus = 1000 + self.options(id).1 as u32;
+                        self.open_choices();
                         return;
                     }
                     165 => {
@@ -3329,6 +3558,11 @@ impl Ui {
             54 | 55 => {
                 set("LastMinecraftProfile", id - 54);
                 post(RELOAD);
+                return;
+            }
+            26 | 27 | 60..=85 | 110..=113
+                if self.page == 3 && (self.store || self.preview_row.is_some()) =>
+            {
                 return;
             }
             110..=113 => {
@@ -3474,17 +3708,29 @@ impl Ui {
                     }
                 }
             }
-            89 => {
-                if self.owned[self.scene as usize] {
+            89 if self.page == 3 && !self.store && self.preview_row.is_some() => {
+                // A click on Apply must never become a purchase when a timed grant expires.
+                let was_owned = self.owned[self.scene as usize];
+                self.refresh_ownership();
+                if self.owned[self.scene as usize] != was_owned {
+                    return;
+                }
+                if was_owned {
                     if self.active() == self.scene {
                         return;
                     }
                     set("DockScene", self.scene);
-                    self.preview_row = None;
-                    self.focus = 0;
-                    self.hot = 0;
+                    self.pick_theme(self.scene);
                 } else {
-                    url(themes::CATALOG[self.scene as usize].url);
+                    if let Some(link) = themes::purchase_url(self.scene)
+                        && !try_url(link)
+                    {
+                        let message = self.t(
+                            "Could not open your browser. Visit the theme page directly.",
+                            "تعذّر فتح المتصفح. افتح رابط المظهر مباشرة.",
+                        );
+                        alert(h, &format!("{message}\n\n{link}"));
+                    }
                     return;
                 }
             }
@@ -3833,7 +4079,7 @@ fn sync_timer(h: HWND, u: &Ui) {
             && bar::animations()
             && IsIconic(h) == 0
         {
-            SetTimer(h, 7, 80, None);
+            SetTimer(h, 7, 40, None);
         }
     }
 }
@@ -3914,23 +4160,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                 }
                                 if let Some(s) = slot {
                                     let rect = ps.rcPaint;
-                                    let x = u.dim(u.x(222, 586));
-                                    let top = u.dim(PREVIEW_Y);
+                                    let preview = u.preview_rect();
                                     let small = !fresh
                                         && u.page == 3
                                         && !u.store
                                         && u.scene == 1
                                         && u.menu == 0
-                                        && rect.left >= x
-                                        && rect.top >= top
-                                        && rect.right <= x + u.dim(586)
-                                        && rect.bottom <= top + u.dim(116);
-                                    let dirty = small.then_some(RECT {
-                                        left: x,
-                                        top,
-                                        right: x + u.dim(586),
-                                        bottom: top + u.dim(116),
-                                    });
+                                        && rect.left >= preview.left
+                                        && rect.top >= preview.top
+                                        && rect.right <= preview.right
+                                        && rect.bottom <= preview.bottom;
+                                    let dirty = small.then_some(preview);
                                     s.paint(u, dirty);
                                     s.show(h, dirty);
                                 }
@@ -3941,9 +4181,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 EndPaint(h, &ps);
                 return 0;
             }
-            WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDOWN
-            | WM_KEYDOWN | WM_TIMER | WM_THEMECHANGED | WM_SETTINGCHANGE | WM_DISPLAYCHANGE
-            | WM_SIZE | SELECT | REFRESH_THEMES => {}
+            0x02a3 | WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_LBUTTONUP | WM_MOUSEMOVE
+            | WM_LBUTTONDOWN | WM_KEYDOWN | WM_TIMER | WM_THEMECHANGED | WM_SETTINGCHANGE
+            | WM_DISPLAYCHANGE | WM_SIZE | SELECT | REFRESH_THEMES => {}
             x if x == WM_APP + 70 => {}
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -3953,13 +4193,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_APP + 70 && ui.subpage == Subpage::Performance && ui.menu == 0 {
             ui.reload_choices()
         }
+        if m == WM_APP + 70 && ui.page == 5 && !display_ui::slider(ui.down) {
+            ui.displays = brightness::list()
+        }
         let x = (l as i16 as i32) * 96 / ui.scale;
         let y = ((l >> 16) as i16 as i32) * 96 / ui.scale;
         let hit = ui
             .spots
             .iter()
             .rev()
-            .find(|b| (ui.menu == 0 || b.id >= 1000) && b.contains(x, y))
+            .find(|b| (ui.menu == 0 || b.id >= 999) && b.contains(x, y))
             .map_or(0, |b| b.id);
         let mut redraw = true;
         match m {
@@ -3976,20 +4219,47 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.menu = 0
                 }
                 ui.drag_y = y;
-                ui.drag_offset = ui.offset;
+                ui.drag_offset = if hit == 999 {
+                    ui.hud_start as i32
+                } else {
+                    ui.offset
+                };
+                if ui.page == 5 && display_ui::slider(hit) {
+                    ui.adjust_light(hit, x);
+                    ui.focus = hit
+                }
                 if matches!(hit, 26 | 27 | 81..=83) {
                     ui.slide_to(hit, x)
                 }
                 SetCapture(h);
             }
-            WM_CAPTURECHANGED => ui.down = 0,
+            0x02a3 => ui.warm(h, 0),
+            WM_CAPTURECHANGED => {
+                if ui.page == 5 && display_ui::slider(ui.down) {
+                    ui.displays = brightness::list()
+                }
+                ui.down = 0
+            }
             WM_LBUTTONUP => {
                 let old = std::mem::take(&mut ui.down);
                 ReleaseCapture();
-                if hit == old && hit != 0 {
-                    ui.act(h, hit)
+                if ui.page == 5 && display_ui::slider(old) {
+                    ui.adjust_light(old, x);
+                    ui.displays = brightness::list()
+                } else if hit == old && hit != 0 && hit != 999 {
+                    ui.act(h, hit);
+                    if matches!(hit, 20 | 21 | 35 | 40 | 41 | 90) && bar::animations() {
+                        ui.switch = Some((hit, Instant::now()));
+                        ui.switch_level = 0;
+                        SetTimer(h, MOTION_TIMER, 16, None);
+                    }
                 }
                 sync_timer(h, &ui);
+            }
+            WM_MOUSEWHEEL if ui.menu == 164 => {
+                if ui.down == 0 {
+                    ui.scroll_choices((w >> 16) as i16 as i32)
+                }
             }
             WM_MOUSEWHEEL => {
                 ui.menu = 0;
@@ -3998,7 +4268,28 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_MOUSEMOVE => {
                 redraw = ui.hot != hit;
-                ui.hot = hit;
+                if ui.hot == 0 && hit != 0 {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: h,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut track);
+                }
+                ui.warm(h, hit);
+                if ui.page == 5 && display_ui::slider(ui.down) {
+                    ui.adjust_light(ui.down, x);
+                    redraw = true
+                }
+                if ui.menu == 164 && ui.down == 999 {
+                    let (_, room) = ui.choice_thumb();
+                    let max = ui.last_start() as i32;
+                    ui.hud_start = (ui.drag_offset + (y - ui.drag_y) * max / room.max(1))
+                        .clamp(0, max) as usize;
+                    ui.focus = 0;
+                    redraw = true;
+                }
                 if matches!(ui.down, 26 | 27 | 81..=83) {
                     ui.slide_to(ui.down, x);
                     redraw = true
@@ -4014,6 +4305,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 }
             }
+            WM_TIMER if w == MOTION_TIMER => ui.animate(h),
             WM_TIMER if w == EXPIRY_TIMER => {
                 KillTimer(h, EXPIRY_TIMER);
                 ui.refresh_ownership();
@@ -4022,20 +4314,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_TIMER => {
                 if ui.page == 3 && !ui.store && ui.scene == 1 {
                     ui.tick = (ui.tick + 1) % 2_000_000;
-                    let left = ui.dim(ui.x(222, 586));
-                    let top = ui.dim(PREVIEW_Y);
-                    let r = RECT {
-                        left,
-                        top,
-                        right: left + ui.dim(586),
-                        bottom: top + ui.dim(116),
-                    };
+                    let r = ui.preview_rect();
                     InvalidateRect(h, &r, 0);
                     redraw = false;
                 }
             }
             WM_KEYDOWN => match w as u16 {
-                VK_ESCAPE if ui.menu != 0 => ui.menu = 0,
+                VK_ESCAPE if ui.menu != 0 => {
+                    ui.focus = ui.menu;
+                    ui.menu = 0
+                }
+                VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_UP | VK_DOWN if ui.menu == 164 => {
+                    ui.navigate_choices(w as u16)
+                }
+                VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_UP | VK_DOWN
+                    if ui.page == 5 && display_ui::slider(ui.focus) =>
+                {
+                    ui.step_light(ui.focus, w as u16)
+                }
                 VK_ESCAPE if ui.subpage != Subpage::Home => {
                     ui.open_subpage(Subpage::Home);
                     ui.info.clear()
@@ -4348,14 +4644,14 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for shot in 0..24 {
+            for shot in 0..27 {
                 let i = match shot {
-                    18..=20 | 22..=23 => 0,
+                    18..=20 | 22..=26 => 0,
                     21 => 2,
                     _ => shot,
                 };
                 ui.open_subpage(match shot {
-                    18..=20 | 22..=23 => Subpage::Performance,
+                    18..=20 | 22..=23 | 26 => Subpage::Performance,
                     21 => Subpage::Minecraft,
                     _ => Subpage::Home,
                 });
@@ -4376,7 +4672,36 @@ pub fn check() {
                     },
                 ));
                 ui.advanced_hud = shot == 20;
+                ui.hud_games = vec![position::Choice::default()];
+                if shot == 26 {
+                    for n in 0..10 {
+                        let name = format!("Game {}", n + 1);
+                        let mut g = position::Choice::default();
+                        g.key = name.clone();
+                        g.name = name;
+                        g.icon = bridge::initial(&g.name);
+                        ui.hud_games.push(g);
+                    }
+                    ui.open_choices();
+                    ui.scroll_choices(-120);
+                }
                 ui.page = [0, 1, 2, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3][i];
+                if matches!(shot, 24 | 25) {
+                    ui.page = 5;
+                    ui.displays = vec![];
+                    for (i, pct) in [Some(75), Some(38), None].into_iter().enumerate() {
+                        ui.displays.push(brightness::Display {
+                            id: i.to_string(),
+                            name: format!("Display {}", i + 1),
+                            percent: pct,
+                            busy: false,
+                            failed: false,
+                        });
+                    }
+                    if shot == 25 {
+                        ui.displays.truncate(1)
+                    }
+                }
                 ui.scene = [0, 0, 0, 0, 1, 2, 0, 1, 1, 2, 1, 2, 0, 1, 0, 0, 0, 0][i];
                 ui.owned = std::array::from_fn(|idx| match idx {
                     0 => true,
@@ -4386,7 +4711,7 @@ pub fn check() {
                 });
                 ui.store = (12..=13).contains(&i) || i >= 15;
                 ui.hot = if i >= 15 { 50 + (i - 15) as u32 } else { 0 };
-                ui.preview_row = if ui.page == 3 && !ui.store && i != 14 && i != 3 {
+                ui.preview_row = if ui.page == 3 && matches!(i, 4 | 5 | 10 | 11) {
                     Some(50)
                 } else {
                     None
@@ -4429,8 +4754,13 @@ pub fn check() {
                         assert_eq!(ui.limit, 0, "basic theme settings should fit");
                         assert!(!ui.spots.iter().any(|s| matches!(s.id, 74..=78)))
                     }
-                    for id in [26, 27, 53] {
-                        assert!(ui.spots.iter().any(|s| s.id == id));
+                    let detail = ui.preview_row.is_some();
+                    assert!(ui.spots.iter().any(|s| s.id == 53));
+                    for id in [26, 27, 110, 111, 112, 113] {
+                        assert_eq!(ui.spots.iter().any(|s| s.id == id), !detail);
+                    }
+                    if detail {
+                        assert!(!ui.spots.iter().any(|s| matches!(s.id, 60..=85)));
                     }
                     for id in [87, 88] {
                         assert_eq!(
@@ -4438,7 +4768,10 @@ pub fn check() {
                             !ui.owned[ui.scene as usize]
                         );
                     }
-                    assert_eq!(ui.spots.iter().any(|s| s.id == 89), ui.scene != ui.active());
+                    assert_eq!(
+                        ui.spots.iter().any(|s| s.id == 89),
+                        detail && ui.scene != ui.active()
+                    );
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 50..=52)));
                 }
                 let mut buf = std::slice::from_raw_parts(
@@ -4479,6 +4812,35 @@ pub fn check() {
 mod surface_tests {
     use super::*;
 
+    #[test]
+    fn hud_menu_scrolls_continuously_and_chooses_the_visible_game() {
+        let mut ui = Ui::new(0);
+        ui.subpage = Subpage::Performance;
+        ui.hud_games = (0..18)
+            .map(|i| position::Choice::test(&i.to_string()))
+            .collect();
+        ui.open_choices();
+        assert_eq!(ui.options(164).0.len(), CHOICE_ROWS);
+        ui.scroll_choices(-120);
+        assert_eq!(ui.hud_start, 2);
+        assert_eq!(ui.menu, 164);
+        assert_eq!(ui.options(164).0[0], "2");
+        ui.scroll_choices(-1200);
+        assert_eq!(ui.hud_start, 11);
+        ui.act(null_mut(), 1006);
+        assert_eq!(ui.hud_profile, "17");
+        ui.open_choices();
+        assert_eq!(ui.focus, 1006);
+        ui.navigate_choices(VK_HOME);
+        assert_eq!(ui.hud_start, 0);
+        ui.navigate_choices(VK_END);
+        assert_eq!(ui.focus, 1006);
+        ui.scroll_choices(1200);
+        assert_eq!(ui.hud_start, 0);
+        ui.scroll_choices(-30);
+        ui.scroll_choices(-30);
+        assert_eq!(ui.hud_start, 1);
+    }
     #[test]
     fn general_and_games_route_to_their_own_settings_in_both_languages() {
         let _token = GraphicsToken::new();
@@ -4580,6 +4942,7 @@ mod surface_tests {
             let has = |u: &Ui, id| u.spots.iter().any(|s| s.id == id);
             for id in 1..themes::CATALOG.len() {
                 ui.pick_theme(id as u32);
+                ui.preview_row = Some(50);
                 let mut missing = all;
                 missing[id] = false;
                 // Ownership can change before Apply, including when a temporary grant expires.
@@ -4590,6 +4953,11 @@ mod surface_tests {
                     assert_eq!(has(&ui, 87), !owned[id]);
                     assert_eq!(has(&ui, 88), !owned[id]);
                     assert_eq!(has(&ui, 89), ui.scene != ui.active());
+                    assert!(
+                        !ui.spots
+                            .iter()
+                            .any(|s| matches!(s.id,26|27|60..=85|110..=113))
+                    );
                     if !owned[id] {
                         ui.focus = 87;
                         ui.down = 88;
@@ -4656,6 +5024,21 @@ mod surface_tests {
             ui.act(h, 50);
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 53));
+            assert!(
+                !ui.spots
+                    .iter()
+                    .any(|s| matches!(s.id,26|27|60..=85|110..=113))
+            );
+            assert_eq!(ui.preview_rect().top, 136);
+            ui.act(h, 53);
+            ui.act(h, 52);
+            s.paint(&mut ui, None);
+            assert_eq!(ui.scene, 0);
+            assert!(
+                !ui.spots
+                    .iter()
+                    .any(|s| matches!(s.id,26|27|60..=85|87|88|110..=113))
+            );
             ui.act(h, 53);
             s.paint(&mut ui, None);
             assert!(ui.store && ui.owned_only);

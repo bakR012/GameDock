@@ -743,6 +743,7 @@ impl Drop for Overlay {
 pub struct Counter {
     layout: Layout,
     place: position::Placement,
+    session: position::Session,
     profile: Option<String>,
     custom_monitor: Option<RECT>,
     overlay: Overlay,
@@ -854,9 +855,10 @@ impl Counter {
             }
             return;
         }
-        if self.profile.as_deref() != Some(focus.profile.as_str()) {
-            self.profile = Some(focus.profile.clone());
-            self.place = position::load(&focus.profile);
+        let key = self.session.current(focus);
+        if self.profile.as_deref() != Some(key) {
+            self.profile = Some(key.to_owned());
+            self.place = position::load(key);
             self.custom_monitor = self.place.monitor();
             self.overlay.last = None;
         }

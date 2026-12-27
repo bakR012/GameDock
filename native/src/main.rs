@@ -3,6 +3,7 @@ mod artwork;
 mod bar;
 
 mod bridge;
+mod brightness;
 mod counter;
 mod dialog_style;
 #[cfg(feature = "frameview")]
@@ -173,7 +174,9 @@ impl GameFocus {
                     "explorer.exe" | "shellexperiencehost.exe" | "dwm.exe"
                 );
                 self.java = matches!(name.as_str(), "java.exe" | "javaw.exe");
-                library::known_game(&path, games) || name.ends_with("-win64-shipping.exe")
+                library::known_game(&path, games)
+                    || name.ends_with("-win64-shipping.exe")
+                    || self.profile == "aion2.exe"
             } else {
                 let mut class = [0u16; 80];
                 let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) };
@@ -353,6 +356,7 @@ const ALT: usize = 202;
 const HOVER: usize = 203;
 const LEAVE: usize = 204;
 const DROP: usize = 205;
+const CANCEL_DRAG: usize = 206;
 
 const LOADED: usize = 207;
 
@@ -369,8 +373,18 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 DOWN
             }
             WM_LBUTTONUP => {
+                // Releasing capture synchronously sends WM_CAPTURECHANGED.
+                // Queue the completed drop before the cancellation signal.
+                PostMessageW(h, EVENT, UP, l);
                 ReleaseCapture();
-                UP
+                return 0;
+            }
+            WM_CAPTURECHANGED => CANCEL_DRAG,
+            WM_CANCELMODE => {
+                if GetCapture() == h {
+                    ReleaseCapture();
+                }
+                CANCEL_DRAG
             }
             WM_RBUTTONUP => ALT,
             WM_MOUSEWHEEL => {
@@ -382,7 +396,18 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             WM_DROPFILES => DROP,
             WM_CLOSE => EXIT,
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED => REFIT,
+            WM_POWERBROADCAST if matches!(w, 7 | 18) => {
+                if h == dock() {
+                    brightness::resume();
+                }
+                return 1;
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED => {
+                if h == dock() && msg == WM_DISPLAYCHANGE {
+                    brightness::resume();
+                }
+                REFIT
+            }
             TRAY => match l as u32 {
                 WM_LBUTTONUP => OPEN,
                 WM_RBUTTONUP => MENU,
@@ -486,6 +511,7 @@ const HUD_CONFIG: usize = 303;
 const HUD_READING: usize = 304;
 fn file_drop(handle: HDROP) {
     unsafe {
+        let mut failed = false;
         for i in 0..DragQueryFileW(handle, u32::MAX, null_mut(), 0).min(100) {
             let n = DragQueryFileW(handle, i, null_mut(), 0);
             let mut b = vec![0u16; n as usize + 1];
@@ -501,10 +527,20 @@ fn file_drop(handle: HDROP) {
                     panel::alert(dock(), "This theme is damaged or unsigned.")
                 }
             } else {
-                let _ = bridge::pin(&p);
+                failed |= bridge::pin(&p).is_err();
             }
         }
         DragFinish(handle);
+        if failed {
+            panel::alert(
+                dock(),
+                if preference("English", false) {
+                    "Some items could not be added. The originals are unchanged."
+                } else {
+                    "تعذّرت إضافة بعض العناصر. الملفات الأصلية لم تتغير."
+                },
+            )
+        }
         post(RESCAN);
     }
 }
@@ -609,10 +645,8 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
         }
     }
 }
-fn over_desktop() -> bool {
+fn over_desktop(pt: POINT) -> bool {
     unsafe {
-        let mut pt = POINT::default();
-        GetCursorPos(&mut pt);
         let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
         let mut buf = [0u16; 64];
         let n = GetClassNameW(root, buf.as_mut_ptr(), 64);
@@ -895,6 +929,7 @@ fn main() {
         let mut focus = GameFocus::default();
         let mut performance = counter::Counter::default();
         if !probe {
+            brightness::start();
             performance.configure(h);
         }
         let mut watching = vec![];
@@ -980,10 +1015,18 @@ fn main() {
                         }
                         8 => {
                             let mut running = false;
+                            if dragging && GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+                                pressed = None;
+                                dragging = false;
+                                for bar in &mut bars {
+                                    bar.drag(None);
+                                }
+                                ReleaseCapture();
+                            }
                             for bar in &mut bars {
                                 running |= bar.tick(&data)
                             }
-                            if !running {
+                            if !running && !dragging {
                                 KillTimer(h, 8);
                             }
                             continue;
@@ -1054,6 +1097,9 @@ fn main() {
                     LOADED => {
                         pending = false;
                         if let Ok(Ok(mut new)) = rx.try_recv() {
+                            // A new scan can invalidate the source index.
+                            pressed = None;
+                            dragging = false;
                             new.update = data.update;
                             data = new;
                             counter::position::sync(&data);
@@ -1084,6 +1130,8 @@ fn main() {
                         continue;
                     }
                     APPLY | REFIT => {
+                        pressed = None;
+                        dragging = false;
                         if !probe && action == REFIT {
                             performance.reset_display();
                         }
@@ -1109,6 +1157,16 @@ fn main() {
                             b.paint(&data);
                         }
                     }
+                    CANCEL_DRAG => {
+                        if pressed.take().is_some() {
+                            dragging = false;
+                            b.drag(None);
+                            b.hover_at(-2);
+                            b.paint(&data);
+                            SetTimer(h, 8, 15, None);
+                        }
+                        continue;
+                    }
                     HOVER | LEAVE => {
                         if action == HOVER {
                             let mut tr = TRACKMOUSEEVENT {
@@ -1123,14 +1181,16 @@ fn main() {
                             && s >= 0
                             && idx < data.games.len()
                             && action == HOVER
-                            && ((p.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG)
+                            && (dragging
+                                || (p.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG)
                                 || (p.y - origin.y).abs() >= GetSystemMetrics(SM_CYDRAG))
                         {
                             dragging = true;
-                            b.drag(Some(b.gap(p, data.games.len())));
+                            b.drag_at(p, data.games.len());
+                            SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
                             SetTimer(h, 8, 15, None);
                         }
-                        let hover = if action == HOVER { at } else { -2 };
+                        let hover = if action == HOVER && !dragging { at } else { -2 };
                         if hover != b.hover && ready {
                             b.hover_at(hover);
                             b.paint(&data);
@@ -1154,7 +1214,10 @@ fn main() {
                             SetTimer(h, 8, 15, None);
                             if dragging && start >= 0 {
                                 dragging = false;
-                                if at != -2 {
+                                if GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
+                                    continue;
+                                }
+                                if b.inside(p) {
                                     let gap = b.gap(p, data.games.len());
                                     let target = gap.saturating_sub((gap > from) as usize);
                                     if target != from {
@@ -1162,9 +1225,26 @@ fn main() {
                                         counter::position::sync(&data);
                                         place(&mut bars, &data, probe);
                                     }
-                                } else if over_desktop() {
-                                    data.hide(from);
-                                    post(RELOAD)
+                                } else {
+                                    let mut screen = p;
+                                    if ClientToScreen(msg.hwnd, &mut screen) != 0
+                                        && over_desktop(screen)
+                                        && let Some(entry) = data.games.get(from)
+                                    {
+                                        if bridge::restore_to_desktop(entry, screen).is_ok() {
+                                            data.hide(from);
+                                            post(RELOAD);
+                                        } else {
+                                            panel::alert(
+                                                h,
+                                                if en {
+                                                    "Could not create a desktop shortcut. The item is still on the dock."
+                                                } else {
+                                                    "تعذّر إنشاء اختصار على سطح المكتب. بقي العنصر على الشريط."
+                                                },
+                                            );
+                                        }
+                                    }
                                 }
                             } else if start == at && at >= -1 {
                                 if at >= 0 && data.games.is_empty() {
@@ -1324,6 +1404,9 @@ fn main() {
             tray(brand, NIM_DELETE);
         }
         drop(performance);
+        if !probe {
+            brightness::stop();
+        }
         counter::finish();
         for b in bars {
             DestroyWindow(b.hwnd);

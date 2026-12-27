@@ -18,8 +18,12 @@ pub struct Bar {
     scroll_last: Option<Instant>,
     lift: [f32; 24],
     old_lift: [f32; 24],
+    menu_lift: f32,
+    old_menu_lift: f32,
     lift_start: Option<Instant>,
     gap: Option<usize>,
+    pointer: Option<POINT>,
+    edge_scroll: Option<(i32, Instant)>,
     marks: [f32; 24],
     old_marks: [f32; 24],
     mark_start: Option<Instant>,
@@ -143,6 +147,54 @@ impl Canvas {
 }
 // The old signed metal and accent swatches are the source material for both
 // the small catalog previews and the live tiles. Build two stamps once per draw.
+// Keep the retail stamp and the catalogue thumbnail under the same light.
+// All detailing is in the source pixel grid, before DPI scaling.
+pub(crate) fn polish_stamp(pixel: u32, x: i32, y: i32, finish: usize, on: bool) -> u32 {
+    if pixel >> 24 != 255 {
+        return pixel;
+    }
+    let dx = x.min(43 - x);
+    let dy = y.min(43 - y);
+    let edge = dx.min(dy);
+    let highlight = [0xd5edff, 0xffd0a4, 0xd7c5ff][finish];
+    let shade = [0x101d2d, 0x241615, 0x161126][finish];
+    let gloss = |rgb, amount| 0xff000000 | panel::mix(pixel, rgb, amount);
+    if edge == 0 || dx + dy <= 4 {
+        return gloss(shade, 42);
+    }
+    // A pair of brushed corner rivets, a bevel and a reflected band.
+    if dx == 5 && dy == 5 {
+        return gloss(highlight, if on { 78 } else { 56 });
+    }
+    if edge <= 3 {
+        let streak = (x * 2 + y - 32).abs();
+        if streak < 6 && (y < 4 || x < 4) {
+            return gloss(highlight, if on { 48 } else { 33 });
+        }
+        if y > 38 && (17..=25).contains(&x) {
+            return pixel;
+        }
+        return if x + y < 43 {
+            gloss(highlight, 10)
+        } else {
+            gloss(shade, 14)
+        };
+    }
+    if edge == 4 || edge == 5 {
+        return if on {
+            gloss(highlight, 10)
+        } else {
+            gloss(shade, 18)
+        };
+    }
+    let band = x + 2 * y;
+    let grain = match finish {
+        0 => u32::from(y % 4 == 0) * 2,
+        1 => u32::from((x + 3 * y) % 7 < 2) * 2,
+        _ => u32::from((26..36).contains(&band) || (41..45).contains(&band)) * 4,
+    };
+    gloss(highlight, grain + if band < 48 { 3 } else { 0 })
+}
 fn forge_tile(cols: &[u32; 15], finish: usize, accent: usize, on: bool) -> [u32; 44 * 44] {
     let tint = |a, b, k| 0xff000000 | panel::mix(a, b, k);
     let m = finish * 2;
@@ -203,7 +255,7 @@ fn forge_tile(cols: &[u32; 15], finish: usize, accent: usize, on: bool) -> [u32;
                 inside
             };
             let notch = (x - 21).abs() + (y - 40).abs();
-            out[(y * 44 + x) as usize] = if notch <= 3 {
+            let pixel = if notch <= 3 {
                 match (on, notch) {
                     (_, 3) => 0xff0c101a,
                     (true, 0 | 1) => glint,
@@ -216,6 +268,7 @@ fn forge_tile(cols: &[u32; 15], finish: usize, accent: usize, on: bool) -> [u32;
             } else {
                 p
             };
+            out[(y * 44 + x) as usize] = polish_stamp(pixel, x, y, finish, on);
         }
     }
     out
@@ -274,6 +327,9 @@ impl Bar {
     fn shift(&self) -> i32 {
         self.first as i32 * self.step - self.offset.round() as i32
     }
+    pub fn inside(&self, p: POINT) -> bool {
+        (0..self.width).contains(&p.x) && (0..self.height).contains(&p.y)
+    }
     pub fn hit(&self, point: POINT) -> i32 {
         if point.x < 0
             || point.y < 0
@@ -302,7 +358,39 @@ impl Bar {
                 .div_euclid(self.step.max(1));
         idx.clamp(0, n as i32) as usize
     }
+    fn scroll_direction(&self, p: POINT, n: usize) -> i32 {
+        let axis = self.along(p) - self.pad() - self.access;
+        let end = self.count as i32 * self.step;
+        let zone = self.step / 3;
+        if axis < zone && self.target > 0. {
+            -1
+        } else if axis >= end - zone
+            && self.target < (n.saturating_sub(self.count) as i32 * self.step) as f64
+        {
+            1
+        } else {
+            0
+        }
+    }
+    pub fn drag_at(&mut self, p: POINT, n: usize) {
+        if !self.inside(p) {
+            self.drag(None);
+            return;
+        }
+        self.pointer = Some(p);
+        let dir = self.scroll_direction(p, n);
+        if dir == 0 {
+            self.edge_scroll = None
+        } else if self.edge_scroll.is_none_or(|(old, _)| old != dir) {
+            self.edge_scroll = Some((dir, Instant::now() + Duration::from_millis(350)));
+        }
+        self.drag(Some(self.gap(p, n)));
+    }
     pub fn drag(&mut self, to: Option<usize>) {
+        if to.is_none() {
+            self.pointer = None;
+            self.edge_scroll = None
+        }
         if self.gap != to {
             self.gap = to;
             self.mark_start = Some(Instant::now());
@@ -314,8 +402,9 @@ impl Bar {
         if i >= 0 {
             self.selected = self.first + i as usize
         }
-        if self.anim && !self.forge() {
+        if self.anim {
             self.lift_start = Some(Instant::now());
+            self.old_menu_lift = self.menu_lift;
             self.old_lift = self.lift
         }
     }
@@ -335,6 +424,9 @@ impl Bar {
         self.hover = -2;
         self.selected = self.first;
         self.lift = [0.; 24];
+        self.menu_lift = 0.;
+        self.pointer = None;
+        self.edge_scroll = None;
         self.marks = [0.; 24];
         self.gap = None;
         self.lift_start = None;
@@ -369,6 +461,19 @@ impl Bar {
     pub fn tick(&mut self, data: &bridge::Library) -> bool {
         let now = Instant::now();
         let mut draw = false;
+        if let Some((dir, next)) = self.edge_scroll
+            && now >= next
+            && let Some(p) = self.pointer
+        {
+            if self.scroll_direction(p, data.games.len()) == dir {
+                let max = data.games.len().saturating_sub(self.count) as i32 * self.step;
+                self.target = (self.target + f64::from(dir * self.step)).clamp(0., max as f64);
+                self.scroll_last.get_or_insert(now);
+                self.edge_scroll = Some((dir, now + Duration::from_millis(165)));
+            } else {
+                self.edge_scroll = None
+            }
+        }
         if let Some(prev) = self.scroll_last {
             let elapsed = now.duration_since(prev).as_secs_f64();
             self.offset += (self.target - self.offset) * (1. - (-24. * elapsed).exp());
@@ -380,6 +485,9 @@ impl Bar {
             }
             self.first = (self.offset / self.step as f64).floor() as usize;
             self.first = self.first.min(data.games.len().saturating_sub(self.count));
+            if let Some(p) = self.pointer {
+                self.drag(Some(self.gap(p, data.games.len())));
+            }
             if self.scroll_last.is_none() {
                 self.tooltips(data)
             }
@@ -387,6 +495,8 @@ impl Bar {
         }
         if let Some(start) = self.lift_start {
             let p = (now.duration_since(start).as_secs_f32() / 0.115).min(1.);
+            let menu_target = if self.hover == -1 { 1. } else { 0. };
+            self.menu_lift = menu_target + (self.old_menu_lift - menu_target) * (1. - p).powi(3);
             for i in 0..self.count {
                 let e = if self.hover == i as i32 { 3. } else { 0. };
                 self.lift[i] = e + (self.old_lift[i] - e) * (1. - p).powi(3);
@@ -411,7 +521,7 @@ impl Bar {
                 } else {
                     0.
                 };
-                self.marks[i] = self.old_marks[i] + p * (e - self.old_marks[i])
+                self.marks[i] = e + (self.old_marks[i] - e) * (1. - p).powi(3)
             }
             if p >= 1. {
                 self.mark_start = None
@@ -421,7 +531,10 @@ impl Bar {
         if draw {
             self.paint(data)
         }
-        self.lift_start.is_some() || self.scroll_last.is_some() || self.mark_start.is_some()
+        self.lift_start.is_some()
+            || self.scroll_last.is_some()
+            || self.mark_start.is_some()
+            || self.pointer.is_some()
     }
 
     pub fn fit(&mut self, data: &bridge::Library, offscreen: bool) {
@@ -601,7 +714,12 @@ impl Bar {
                 };
                 c.box_at(border, border, mw, mh, 0, 0x01000000);
             }
-            if self.hover == -1 {
+            let menu = if self.anim {
+                self.menu_lift
+            } else {
+                (self.hover == -1) as u8 as f32
+            };
+            if menu > 0. {
                 let (a, b) = if self.vertical() { (52, 33) } else { (33, 49) };
                 c.box_at(
                     x - self.dim(a) / 2,
@@ -609,12 +727,12 @@ impl Bar {
                     self.dim(a),
                     self.dim(b),
                     self.dim(11),
-                    0x32323232,
+                    rgba(0xffffff, (menu * 50.).round() as u32),
                 );
             }
             for i in -1..=1 {
                 c.box_at(
-                    x + self.dim(i * 6 - 2),
+                    x + self.dim(i * (6 + (menu * 2.).round() as i32) - 2),
                     y - self.dim(4),
                     self.dim(4),
                     self.dim(4),
@@ -697,18 +815,25 @@ impl Bar {
                         }
                     }
                 }
-            } else if i == self.hover {
-                strip.box_at(a, b, cell, high, self.dim(11), 0x32323232);
-                let lift = self.dim(self.lift.get(pos).copied().unwrap_or_default().round() as i32)
-                    * if self.edge < 2 { 1 } else { -1 };
-                if self.vertical() {
-                    x += lift
-                } else {
-                    y += lift
-                }
+            }
+            let lift = self.lift.get(pos).copied().unwrap_or_default();
+            let glow = if self.anim {
+                lift / 3.
             } else {
-                let lift = self.dim(self.lift.get(pos).copied().unwrap_or_default().round() as i32)
-                    * if self.edge < 2 { 1 } else { -1 };
+                (i == self.hover) as u8 as f32
+            };
+            if !forge && glow > 0. {
+                strip.box_at(
+                    a,
+                    b,
+                    cell,
+                    high,
+                    self.dim(11),
+                    rgba(0xffffff, (glow * 50.).round() as u32),
+                );
+            }
+            if lift > 0. {
+                let lift = self.dim(lift.round() as i32) * if self.edge < 2 { 1 } else { -1 };
                 if self.vertical() {
                     x += lift
                 } else {
@@ -776,6 +901,17 @@ impl Bar {
                 }
             }
         }
+        if let Some(gap) = self.gap {
+            let pos =
+                start + ((gap as i32 * self.step) - self.offset.round() as i32).clamp(0, span);
+            let half = self.dim(14);
+            let r = self.dim(2).max(1);
+            if self.vertical() {
+                c.box_at(w / 2 - half, pos - r, 2 * half, 2 * r, r, 0xff7ad5ff)
+            } else {
+                c.box_at(pos - r, h / 2 - half, 2 * r, 2 * half, r, 0xff7ad5ff)
+            }
+        }
         // Pixel Forge is made of independent stamps, with no shared dock rim.
         if forge {
             return c;
@@ -824,6 +960,45 @@ fn fish_count(w: f64, h: f64, density: u32) -> i32 {
     (density.clamp(1, 3) as i32 * 2).min((w.max(h) as i32 / 40).max(1))
 }
 
+// Slow down at the glass. Reflect the path before a fin leaves the tank.
+pub(crate) fn swim(phase: f64, start_left: bool) -> (f64, bool, i32) {
+    let leg = phase.floor() as i32;
+    let left = start_left ^ (leg % 2 == 1);
+    let u = phase.fract();
+    let turn = |s: f64| s * s * (20. - 100. * s);
+    let u = if u < 0.1 {
+        turn(u)
+    } else if u > 0.9 {
+        1. - turn(1. - u)
+    } else {
+        u
+    };
+    (if left { 1. - u } else { u }, left, leg)
+}
+
+pub(crate) fn bubbles(w: f64, h: f64, sc: f64, time: f64, mut put: impl FnMut(i32, i32, u32)) {
+    for i in 0..16.min(2 + w.max(h) as i32 / 54) {
+        let seed = i as f64;
+        let phase = (time * (9 + i % 4 * 2) as f64 / (h + 6.) + seed * 0.371 + 0.17).fract();
+        let wave = (0.11 + seed * 0.388).fract();
+        let x = ((6. + (w - 12.) * wave + 2. * (phase * 8. + seed).sin()) * sc).round() as i32;
+        let y = ((h - 3. - (h - 6.) * phase) * sc).round() as i32;
+        let r = ((1.2 + 0.72 * (i % 3) as f64) * sc).round().max(1.) as i32;
+        let inner = (r - (sc.round() as i32).max(1)).max(0);
+        let fade = ease(phase.min(1. - phase) * 10.);
+        let rim = rgba(0x91deeb, (fade * 126.) as u32);
+        let glint = rgba(0xf5ffff, (fade * 210.) as u32);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let dist = dx * dx + dy * dy;
+                if dist > inner * inner && dist <= r * r + r / 2 {
+                    put(x + dx, y + dy, if dx <= 0 && dy < 0 { glint } else { rim });
+                }
+            }
+        }
+    }
+}
+
 fn alpha(c: u32, a: u32) -> u32 {
     if a == 255 {
         return c;
@@ -869,45 +1044,33 @@ impl Tank {
         self.seed
     }
     fn locate(&self, w: f64, h: f64, n: i32, i: i32, t: f64, motion: bool) -> Fish {
-        let left = i % 2 == 1;
+        let starts_left = i % 2 == 1;
+        let fraction = (i as f64 + 0.5) / n as f64;
         let initial = if h > w && !motion {
             0.5
+        } else if starts_left {
+            1. - fraction
         } else {
-            (24. + (i as f64 + 0.5) * w / n as f64) / (w + 48.)
+            fraction
         };
-        let duration = if h > w {
-            9. + i as f64 * 0.78
-        } else {
-            ((w + 48.) / if left { 22. } else { 19. }).max(9.)
-        };
-        let turn = if left { 1. - initial } else { initial } + t / duration;
-        let lap = turn as i32;
-        let x = if left {
-            1. - turn.fract()
-        } else {
-            turn.fract()
-        } * (w + 48.)
-            - 24.;
+        let span = (w - 52.).max(0.);
+        let duration = (span / (17. + (i * 7 % 5) as f64)).max(6.5 + i as f64 * 0.6);
+        let phase = initial + if motion { t / duration } else { 0. };
+        let (u, left, lap) = swim(phase, starts_left);
+        let x = w / 2. + span * (u - 0.5);
         let lane = if h > w || n == 1 {
-            (i as f64 + 0.5) / n as f64
-        } else if left {
+            fraction
+        } else if starts_left {
             0.94
         } else {
             0.06
         };
-        let mut y = 15. + (h - 33.).max(0.) * lane;
+        let mut y = h / 2. + (h - 40.).max(0.) * (lane - 0.5);
         if motion {
             y += 1.9 * (1.55 * t + (i * 2) as f64).sin() + 1.2 * (0.63 * t + i as f64).sin()
         }
-        let species = (i + lap
-            * if n == 1 {
-                1
-            } else if left {
-                6
-            } else {
-                2
-            })
-            % 8;
+        // A turn must not swap the sprite. Replace a fish only after it was eaten.
+        let species = (i + self.eaten[i as usize] * 3) % 8;
         Fish {
             x,
             y,
@@ -1082,25 +1245,17 @@ impl Reef<'_> {
                 );
             }
             if self.bubbles {
-                for i in 0..16.min(2 + w.max(h) as i32 / 54) {
-                    let phase =
-                        (time * (9 + i % 4 * 2) as f64 / (h + 6.) + i as f64 * 0.371 + 0.17) % 1.;
-                    let x = px((w - 5.) * ((0.11 + i as f64 * 0.388) % 1.)
-                        + 2. * (phase * 8. + i as f64).sin());
-                    let y = px(h - (h + 6.) * phase);
-                    let size = px((1 + i % 3) as f64);
-                    let b = px(1.).max(1);
-                    let rim = rgba(0x91deeb, 144);
-                    c.box_at(x + b, y, size, b, 0, rgba(0xeaffff, 203));
-                    c.box_at(x, y + b, b, size, 0, rim);
-                    c.box_at(x + size + b, y + b, b, size, 0, rim);
-                    c.box_at(x + b, y + size + b, size, b, 0, rim);
-                }
+                bubbles(w, h, sc, time, |x, y, col| {
+                    if (0..cw).contains(&x) && (0..ch).contains(&y) {
+                        let idx = (y * cw + x) as usize;
+                        c.pixels[idx] = over(col, c.pixels[idx]);
+                    }
+                });
             }
         }
         for i in 0..self.n {
             let f = tank.locate(w, h, self.n, i, time, self.motion);
-            if ((i + f.lap) % 3 == 1) != front || self.motion && f.lap < tank.eaten[i as usize] {
+            if (i % 3 == 1) != front || self.motion && f.lap < tank.eaten[i as usize] {
                 continue;
             }
             let y = if let Some(t) = d
@@ -1263,6 +1418,43 @@ mod parity {
         }
     }
     #[test]
+    fn drag_edges_across_rotations_dpi_and_cancel() {
+        for edge in 0..4 {
+            for dpi in [96, 144, 192] {
+                let mut b = Bar {
+                    edge,
+                    dpi,
+                    ..Default::default()
+                };
+                b.layout(18, 6, 4096);
+                let pt = |axis: i32| {
+                    if matches!(edge, 0 | 2) {
+                        POINT { x: 12, y: axis }
+                    } else {
+                        POINT { x: axis, y: 12 }
+                    }
+                };
+                let first = b.pad() + b.access;
+                let end = first + 6 * b.step;
+                b.drag_at(pt(first + 1), 18);
+                assert_eq!(b.gap, Some(0));
+                assert!(b.edge_scroll.is_none());
+                b.drag_at(pt(end - 1), 18);
+                assert_eq!(b.gap, Some(6));
+                assert_eq!(b.edge_scroll.unwrap().0, 1);
+                b.target = f64::from(b.step * 12);
+                b.offset = b.target;
+                b.drag_at(pt(end - 1), 18);
+                assert_eq!(b.gap, Some(18));
+                assert!(b.edge_scroll.is_none());
+                b.drag_at(pt(first + 1), 18);
+                assert_eq!(b.edge_scroll.unwrap().0, -1);
+                b.drag_at(pt(-1), 18);
+                assert!(b.pointer.is_none() && b.gap.is_none() && b.edge_scroll.is_none());
+            }
+        }
+    }
+    #[test]
     fn scaled_hits_match_all_scenes() {
         for dpi in [96, 120, 144, 192] {
             for edge in 0..4 {
@@ -1297,6 +1489,34 @@ mod parity {
                 }
             }
         }
+    }
+    #[test]
+    fn fish_turn_inside_both_dock_orientations() {
+        let tank = Tank::default();
+        for (w, h) in [(430., 59.), (66., 430.), (82., 59.), (66., 79.)] {
+            for i in 0..6 {
+                let mut last = tank.locate(w, h, 6, i, 0., true);
+                for j in 1..1320 {
+                    let f = tank.locate(w, h, 6, i, j as f64 / 25., true);
+                    assert!(f.x >= 24. && f.x <= w - 24. && f.y >= 16. && f.y <= h - 16.);
+                    assert!((last.x - f.x).abs() < 1.25);
+                    assert_eq!(last.species, f.species);
+                    last = f;
+                }
+            }
+        }
+    }
+    #[test]
+    fn stamp_polish_preserves_transparency_and_separates_materials() {
+        for f in 0..3 {
+            for on in [false, true] {
+                assert_eq!(polish_stamp(0, 0, 0, f, on), 0);
+                assert_eq!(polish_stamp(0x41200809, 43, 43, f, on), 0x41200809);
+            }
+        }
+        let rim = |f| polish_stamp(0xff586070, 5, 5, f, true);
+        assert_ne!(rim(0), rim(1));
+        assert_ne!(rim(1), rim(2));
     }
     #[test]
     fn animation_limits() {

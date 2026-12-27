@@ -73,10 +73,13 @@ pub fn order_key() -> String {
 pub fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
-pub fn shortcut(target: &Path, dest: &Path) -> windows::core::Result<()> {
+fn shortcut(target: &Path, args: &str, dest: &Path) -> windows::core::Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(PCWSTR(wide(&path(target)).as_ptr()))?;
+        if !args.is_empty() {
+            l.SetArguments(PCWSTR(wide(args).as_ptr()))?;
+        }
         if let Some(dir) = target.parent() {
             l.SetWorkingDirectory(PCWSTR(wide(&path(dir)).as_ptr()))?;
         }
@@ -377,11 +380,162 @@ fn prism_args(exe: &Path) -> String {
     }
     args
 }
+fn link_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .take(100)
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if name.is_empty() {
+        return "GameDock".into();
+    }
+    if matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()))
+    {
+        format!("_{name}")
+    } else {
+        name.into()
+    }
+}
+fn same_link(a: &Link, b: &Link) -> bool {
+    !a.target.is_empty()
+        && a.args == b.args
+        && (a.target == b.target
+            || (local_path(Path::new(&a.target)) && a.target.eq_ignore_ascii_case(&b.target)))
+}
+
+// Never give an existing user file to IPersistFile::Save. Only the final,
+// complete shortcut is copied out, with Windows' fail-if-exists guarantee.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn make_link(
+    dest: &Path,
+    name: &str,
+    target: &str,
+    args: &str,
+    icon: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let src = Path::new(target);
+    let url = ["steam://", "com.epicgames.launcher://", "uplay://"]
+        .iter()
+        .any(|prefix| target.starts_with(prefix));
+    if !local_path(dest)
+        || !dest.is_dir()
+        || target.chars().any(char::is_control)
+        || (!url && (!local_path(src) || !src.exists()))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let copy = !url && src.is_file() && matches!(ext(src).as_str(), "lnk" | "url");
+    if copy && src.parent() == Some(dest) {
+        return Ok(src.to_owned());
+    }
+    if copy && src.metadata()?.len() > 1_048_576 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let extension = if url || (copy && ext(src) == "url") {
+        "url"
+    } else {
+        "lnk"
+    };
+    let stem = link_name(name);
+    let link = if copy {
+        link_data(src)
+    } else {
+        Link {
+            target: target.into(),
+            args: args.into(),
+            ..Default::default()
+        }
+    };
+    // Repeated drops reuse the same target, including parameterized launchers.
+    // Don't touch unrelated desktop files or search network destinations.
+    for f in files(dest).take(4096) {
+        if ext(&f) != extension
+            || !f
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 1_048_576)
+        {
+            continue;
+        }
+        if !title(&f).to_lowercase().starts_with(&stem.to_lowercase())
+            && dest.file_name().is_none_or(|s| s != "Pinned")
+        {
+            continue;
+        }
+        if same_link(&link, &link_data(&f))
+            || (copy && fs::read(src).is_ok_and(|b| fs::read(&f).is_ok_and(|other| b == other)))
+        {
+            return Ok(f);
+        }
+    }
+    let scratch;
+    let source = if copy {
+        src
+    } else {
+        let id =
+            unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(io::Error::other)?;
+        let temp = env::temp_dir().join(format!("GameDock-{id:?}.{extension}"));
+        if url {
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
+            scratch = Scratch(temp);
+            write!(out, "[InternetShortcut]\r\nURL={target}\r\n")?;
+            if let Some(icon) = icon.filter(|p| local_path(p) && p.is_file() && path(p).is_ascii())
+            {
+                write!(out, "IconFile={}\r\nIconIndex=0\r\n", icon.display())?;
+            }
+        } else {
+            scratch = Scratch(temp);
+            shortcut(src, args, &scratch.0).map_err(io::Error::other)?;
+        }
+        &scratch.0
+    };
+    let source = wide(&path(source));
+    for n in 0..1000 {
+        let suffix = if n == 0 {
+            String::new()
+        } else {
+            format!(" ({n})")
+        };
+        let out = dest.join(format!("{stem}{suffix}.{extension}"));
+        if unsafe { CopyFileW(source.as_ptr(), wide(&path(&out)).as_ptr(), 1) } != 0 {
+            return Ok(out);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(err);
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 pub fn pin(p: &Path) -> io::Result<()> {
     if !p.is_absolute() || !p.exists() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let dest = if preference("AutomaticGames", true) {
+    let auto = preference("AutomaticGames", true);
+    let dest = if auto {
         root().join("Pinned")
     } else {
         let dir = folder().ok_or(io::ErrorKind::NotFound)?;
@@ -392,31 +546,40 @@ pub fn pin(p: &Path) -> io::Result<()> {
         }
     };
     fs::create_dir_all(&dest)?;
-    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-    for i in 0..100 {
-        let suffix = if i == 0 {
-            String::new()
-        } else {
-            format!(" ({i})")
-        };
-        let extension = ext(p);
-        let copy = matches!(extension.as_str(), "lnk" | "url");
-        let f = dest.join(format!(
-            "{stem}{suffix}.{}",
-            if copy { extension.as_str() } else { "lnk" }
-        ));
-        if f.exists() {
-            continue;
-        }
-        if copy {
-            let mut src = fs::File::open(p)?;
-            let mut out = OpenOptions::new().write(true).create_new(true).open(f)?;
-            io::copy(&mut src, &mut out)?;
-            return Ok(());
-        }
-        return shortcut(p, &f).map_err(io::Error::other);
+    let name = if p.is_dir() {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        title(p)
+    };
+    let file = if !auto && p.parent() == Some(&dest) {
+        p.to_owned()
+    } else {
+        make_link(&dest, &name, &path(p), "", None)?
+    };
+    let name = file
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let id = if auto {
+        format!("pin:{name}")
+    } else {
+        name.into_owned()
+    };
+    let key = order_key();
+    let hidden = r"Software\GameDock\Hidden";
+    let mut entries = list(hidden, &key);
+    let previous = entries.len();
+    entries.retain(|s| !s.eq_ignore_ascii_case(&id));
+    if entries.len() != previous {
+        RegKey::predef(USER)
+            .create_subkey(hidden)?
+            .0
+            .set_value(&key, &entries)?
     }
-    Err(io::ErrorKind::AlreadyExists.into())
+    Ok(())
 }
 #[derive(Default, Clone)]
 pub struct Entry {
@@ -430,6 +593,107 @@ pub struct Entry {
     pub app_id: String,
     pub aliases: Vec<String>,
     pub icons: Vec<PathBuf>,
+}
+pub fn restore_to_desktop(entry: &Entry, point: POINT) -> io::Result<()> {
+    if entry.conflict.is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let icon = entry
+        .icons
+        .iter()
+        .find(|p| local_path(p) && p.is_file())
+        .map(PathBuf::as_path)
+        .unwrap_or_else(|| Path::new(&entry.proof));
+    let file = make_link(
+        &special(CSIDL_DESKTOPDIRECTORY),
+        &entry.name,
+        &entry.target,
+        &entry.args,
+        Some(icon),
+    )?;
+    // Explorer owns its layout. A slow or restarted shell must not stall the
+    // dock or remove the shortcut when it cannot position a new item.
+    let _ = thread::Builder::new()
+        .name("dock-desktop".into())
+        .spawn(move || unsafe {
+            if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0 {
+                let _ = place_on_desktop(&file, point);
+                CoUninitialize();
+            }
+        });
+    Ok(())
+}
+fn place_on_desktop(file: &Path, mut point: POINT) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::POINT as ShellPoint,
+        System::{
+            Com::{CLSCTX_LOCAL_SERVER, IServiceProvider},
+            Variant::VARIANT,
+        },
+        UI::Shell::{
+            FWF_AUTOARRANGE, IFolderView2, ILFindLastID, IShellBrowser, IShellWindows,
+            SHParseDisplayName, SID_STopLevelBrowser, SVSI_POSITIONITEM, SWC_DESKTOP,
+            SWFO_NEEDDISPATCH, ShellWindows,
+        },
+    };
+    unsafe {
+        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let loc = VARIANT::from(CSIDL_DESKTOP as i32);
+        let mut hwnd = 0;
+        let dispatch = shell.FindWindowSW(
+            &loc,
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut hwnd,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let browser: IShellBrowser = dispatch
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let folder: IFolderView2 = view.cast()?;
+        if folder.GetCurrentFolderFlags()? & FWF_AUTOARRANGE.0 as u32 != 0 {
+            return Ok(());
+        }
+        let host = view.GetWindow()?.0;
+        let icons = FindWindowExW(host, null_mut(), wide("SysListView32").as_ptr(), null());
+        if ScreenToClient(if icons.is_null() { host } else { icons }, &mut point) == 0 {
+            return Ok(());
+        }
+        let mut spacing = ShellPoint::default();
+        let _ = folder.GetSpacing(&mut spacing);
+        let p = ShellPoint {
+            x: (point.x - spacing.x / 2).max(0),
+            y: (point.y - spacing.y / 3).max(0),
+        };
+        let mut absolute = null_mut();
+        SHParseDisplayName(
+            PCWSTR(wide(&path(file)).as_ptr()),
+            None,
+            &mut absolute,
+            0,
+            None,
+        )?;
+        if !absolute.is_null() {
+            let item = ILFindLastID(absolute).cast_const();
+            // The filesystem notification and the actual list-view insertion
+            // can arrive on different Explorer threads.
+            for delay in [0, 50, 120, 250, 420] {
+                thread::sleep(Duration::from_millis(delay));
+                if folder.GetItemPosition(item).is_ok() {
+                    let _ = folder.SelectAndPositionItems(
+                        1,
+                        &item,
+                        Some(&p),
+                        SVSI_POSITIONITEM.0 as u32,
+                    );
+                    break;
+                }
+            }
+            CoTaskMemFree(absolute.cast());
+        }
+        Ok(())
+    }
 }
 #[derive(Default)]
 pub struct Library {
@@ -1276,6 +1540,40 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn safe_shortcut_names_preserve_localized_titles() {
+        assert_eq!(
+            link_name("ARK: Survival/Ascended."),
+            "ARK_ Survival_Ascended"
+        );
+        assert_eq!(link_name("  ألعابي  "), "ألعابي");
+        assert_eq!(link_name(".."), "GameDock");
+        assert_eq!(link_name("NUL.txt"), "_NUL.txt");
+        assert_eq!(link_name("com1"), "_com1");
+        assert!(!link_name("../escape").contains('/'));
+    }
+    #[test]
+    fn pin_identity_keeps_launcher_arguments_and_distinguishes_urls() {
+        let link = |target: &str, args: &str| Link {
+            target: target.into(),
+            args: args.into(),
+            ..Default::default()
+        };
+        let game = link(r"C:\Games\Client.exe", "--launch A");
+        assert!(same_link(
+            &game,
+            &link(r"c:\Games\client.exe", "--launch A")
+        ));
+        assert!(!same_link(
+            &game,
+            &link(r"C:\Games\Client.exe", "--launch B")
+        ));
+        assert!(!same_link(
+            &link("steam://rungameid/10", ""),
+            &link("steam://rungameid/11", "")
+        ));
+        assert!(!same_link(&Link::default(), &Link::default()));
+    }
     #[test]
     fn merges_old_pins_order_and_hidden() {
         let mut d = Library::default();

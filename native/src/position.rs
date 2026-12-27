@@ -126,26 +126,49 @@ pub fn games() -> Vec<Choice> {
     v.extend(DOCK.lock().unwrap().iter().cloned());
     v
 }
+fn mapping(e: &bridge::Entry, games: &[Game]) -> (String, Option<PathBuf>) {
+    let steam = e
+        .steam()
+        .or_else(|| e.aliases.iter().find_map(|s| s.strip_prefix("steam-")));
+    let dir = games
+        .iter()
+        .find(|g| {
+            g.directory.is_some()
+                && (g.target == e.target
+                    || steam
+                        .is_some_and(|id| g.target.strip_prefix("steam://rungameid/") == Some(id)))
+        })
+        .and_then(|g| g.directory.as_ref())
+        .map(|p| PathBuf::from(p.to_string_lossy().to_lowercase()));
+    let key = if e.minecraft() {
+        "minecraft-java".to_owned()
+    } else if let Some(id) = steam
+        && dir.is_some()
+    {
+        format!("steam-{id}")
+    } else if dir.is_some() {
+        e.id.clone()
+    } else if e.name.eq_ignore_ascii_case("League of Legends")
+        || e.id == "riot-league_of_legends"
+        || e.aliases.iter().any(|s| s == "riot-league_of_legends")
+    {
+        "league of legends.exe".into()
+    } else if e.name.replace(' ', "").eq_ignore_ascii_case("AION2") {
+        "aion2.exe".into()
+    } else {
+        [&e.proof, &e.target]
+            .into_iter()
+            .find(|s| s.to_lowercase().ends_with(".exe"))
+            .and_then(|s| Path::new(s).file_name())
+            .map(|s| profile(&s.to_string_lossy()))
+            .unwrap_or_else(|| e.id.clone())
+    };
+    (key, dir)
+}
 pub fn sync(data: &bridge::Library) {
     let mut entries = Vec::new();
     for e in &data.games {
-        let dir = data
-            .matches
-            .iter()
-            .find(|g| g.target == e.target && g.directory.is_some())
-            .and_then(|g| g.directory.clone());
-        let key = if e.minecraft() {
-            "minecraft-java".to_owned()
-        } else if dir.is_some() {
-            e.id.clone()
-        } else {
-            [&e.proof, &e.target]
-                .into_iter()
-                .find(|s| s.to_lowercase().ends_with(".exe"))
-                .and_then(|s| Path::new(s).file_name())
-                .map(|s| profile(&s.to_string_lossy()))
-                .unwrap_or_else(|| e.id.clone())
-        };
+        let (key, dir) = mapping(e, &data.matches);
         let icon = if e.image.len() == 4096 {
             e.image.clone()
         } else {
@@ -166,16 +189,54 @@ pub fn for_path(path: &Path, name: &str) -> String {
     let entries = DOCK.lock().unwrap();
     if let Some(e) = entries
         .iter()
-        .filter(|e| {
-            e.dir
-                .as_ref()
-                .is_some_and(|d| path.starts_with(d.to_string_lossy().to_lowercase()))
-        })
+        .filter(|e| e.dir.as_ref().is_some_and(|d| path.starts_with(d)))
         .max_by_key(|e| e.dir.as_ref().unwrap().as_os_str().len())
     {
         return e.key.clone();
     }
     profile(name)
+}
+// A foreground game owns its placement until the window closes or another
+// game takes over. This never redirects the FPS reader to a background PID.
+#[derive(Default)]
+pub(super) struct Session {
+    window: HWND,
+    pid: u32,
+    key: String,
+}
+impl Session {
+    pub(super) fn current<'a>(&'a mut self, focus: &'a GameFocus) -> &'a str {
+        let alive = if self.window.is_null() {
+            false
+        } else if focus.window == self.window && focus.pid == self.pid {
+            true
+        } else {
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(self.window, &mut pid);
+            }
+            pid != 0 && pid == self.pid
+        };
+        self.select(focus, alive)
+    }
+    fn select<'a>(&'a mut self, focus: &'a GameFocus, alive: bool) -> &'a str {
+        if focus.game && !focus.profile.is_empty() {
+            self.window = focus.window;
+            self.pid = focus.pid;
+            if self.key != focus.profile {
+                self.key.clone_from(&focus.profile);
+            }
+        } else if !alive || focus.window == self.window {
+            self.window = null_mut();
+            self.pid = 0;
+            self.key.clear()
+        }
+        if self.key.is_empty() {
+            &focus.profile
+        } else {
+            &self.key
+        }
+    }
 }
 // Capture each axis separately, then release with a wider threshold to avoid jitter.
 fn snap(value: i32, span: i32, dpi: i32, latch: &mut Option<i32>) -> i32 {
@@ -565,6 +626,46 @@ mod tests {
         ] {
             assert_eq!(snap(x, 1000, 96, &mut l), y)
         }
+    }
+    #[test]
+    fn session_switches_on_play_and_reverts_on_close() {
+        let mut current = Session::default();
+        let mut f = GameFocus {
+            game: true,
+            profile: "league of legends.exe".into(),
+            window: std::ptr::without_provenance_mut(1),
+            pid: 55,
+            ..Default::default()
+        };
+        assert_eq!(current.select(&f, false), "league of legends.exe");
+        let other = GameFocus::default();
+        assert_eq!(current.select(&other, true), "league of legends.exe");
+        f.window = std::ptr::without_provenance_mut(2);
+        f.profile = "steam-2399830".into();
+        assert_eq!(current.select(&f, true), "steam-2399830");
+        assert_eq!(current.select(&other, false), "");
+    }
+    #[test]
+    fn pinned_launchers_match_runtime() {
+        let pinned = bridge::Entry {
+            id: "pin:123".into(),
+            aliases: vec!["steam-2399830".into()],
+            ..Default::default()
+        };
+        let games = [Game {
+            name: "ARK".into(),
+            target: "steam://rungameid/2399830".into(),
+            directory: Some(PathBuf::from(r"C:\Games\Ark")),
+        }];
+        let mapping_result = mapping(&pinned, &games);
+        assert_eq!(mapping_result.0, "steam-2399830");
+        assert_eq!(mapping_result.1.unwrap(), PathBuf::from(r"c:\games\ark"));
+        let riot = bridge::Entry {
+            name: "League of Legends".into(),
+            target: "RiotClientServices.exe".into(),
+            ..Default::default()
+        };
+        assert_eq!(mapping(&riot, &[]).0, "league of legends.exe");
     }
     #[test]
     fn games_are_independent() {

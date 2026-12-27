@@ -7,7 +7,7 @@ pub struct Listing {
     pub title: &'static str,
     pub description: [&'static str; 2],
     pub price: &'static str,
-    pub url: &'static str,
+    url: &'static str,
 }
 // Index is the stable theme ID used by settings, previews and signed licences.
 pub const CATALOG: &[Listing] = &[
@@ -39,6 +39,16 @@ pub const CATALOG: &[Listing] = &[
         url: "https://bakr012.itch.io/gamedock-pixel-forge",
     },
 ];
+pub fn purchase_url(id: u32) -> Option<&'static str> {
+    let entry = CATALOG.get(id as usize)?;
+    let slug = entry.url.strip_prefix("https://bakr012.itch.io/")?;
+    (!entry.price.is_empty()
+        && !slug.is_empty()
+        && slug
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c == b'-' || c.is_ascii_digit()))
+    .then_some(entry.url)
+}
 pub fn ownership() -> ([bool; CATALOG.len()], Option<u64>) {
     let mut next_expiry = None;
     let flags = std::array::from_fn(|i| {
@@ -211,11 +221,33 @@ pub fn preview(id: u32, v: u32, p: u32) -> Option<Image> {
         (2, 2, 2) => include_bytes!("../../GameDock/Catalog/sample-2-2-2.png"),
         _ => return None,
     };
-    Image::decode(png)
+    let mut preview = Image::decode(png)?;
+    if id == 2 {
+        for (i, pixel) in preview.pixels.iter_mut().enumerate() {
+            let x = i as i32 % preview.w;
+            *pixel = bar::polish_stamp(*pixel, x % 44, i as i32 / preview.w, v as usize, x >= 44);
+        }
+    }
+    Some(preview)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn purchase_targets_and_prices() {
+        assert!(purchase_url(0).is_none());
+        assert!(purchase_url(u32::MAX).is_none());
+        for (id, slug, price) in [
+            (1, "gamedock-aquadrift", "$1.99"),
+            (2, "gamedock-pixel-forge", "$1.00"),
+        ] {
+            assert_eq!(
+                purchase_url(id).unwrap(),
+                format!("https://bakr012.itch.io/{slug}")
+            );
+            assert_eq!(CATALOG[id as usize].price, price);
+        }
+    }
     #[test]
     fn previews() {
         for id in 1..=2 {

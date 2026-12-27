@@ -2,7 +2,7 @@
 param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.14.8'
+$version='1.14.9'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"148"}
+$suffix=if($Preview){"dev"}else{"149"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -52,7 +52,7 @@ $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml","RELEASE-$version.md",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
  'native/build.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
-foreach($module in 'main','counter','trace','metrics','performance_access','position','bar','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','brightness','display_ui','counter','trace','metrics','performance_access','position','bar','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"
@@ -78,14 +78,14 @@ function Invoke-GameDockTest([string]$path,[string]$option){
  $p=Start-Process -FilePath $path -ArgumentList $option -WorkingDirectory $case -WindowStyle Hidden -PassThru
  if(!$p.WaitForExit(55000)){$p.Kill();throw "$option timed out"}
  if($p.ExitCode){throw "$option failed ($($p.ExitCode))"}
- if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 48){throw 'Settings rendering failed'}
+ if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 54){throw 'Settings rendering failed'}
  Write-Host "PASS $option"
 }
 Push-Location -LiteralPath "$stage\native"
 try{
  cargo test --release --locked @features
  if($LASTEXITCODE){throw 'Native tests failed'}
- cargo rustc --release --locked @features --bin gamedock-native -- -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
+ cargo rustc --release --locked @features --bin gamedock-native -- -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:dxva2.dll" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
  if($LASTEXITCODE){throw 'Dock build failed'}
  $hostFile="$work\GameDock.exe"
  Copy-Item -LiteralPath "$target\release\gamedock-native.exe" -Destination $hostFile
