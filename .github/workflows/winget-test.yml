@@ -57,7 +57,9 @@ jobs:
           winget validate --manifest $root
           if ($LASTEXITCODE) { throw 'Manifest rejected' }
           $dest = "$env:RUNNER_TEMP\packages"
-          winget download --manifest $root --download-directory $dest --disable-interactivity
+          winget show --id Microsoft.VCRedist.2015+.x64 --exact --source winget --disable-interactivity
+          if ($LASTEXITCODE -or !(Test-Path "$env:WINDIR\System32\vcruntime140.dll")) { throw 'Required runtime not found' }
+          winget download --manifest $root --download-directory $dest --disable-interactivity --skip-dependencies
           if ($LASTEXITCODE) { throw "WinGet download failed $LASTEXITCODE" }
           $test = Get-ChildItem $dest -Filter '*.exe' -Recurse | Where-Object { (Get-FileHash $_.FullName).Hash -eq '485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7' } | Select-Object -First 1
           if (!$test) { throw 'No matching installer' }
