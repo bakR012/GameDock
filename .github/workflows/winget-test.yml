@@ -17,9 +17,10 @@ jobs:
           New-Item -ItemType Directory $root | Out-Null
           foreach ($name in 'bakR.GameDock.yaml','bakR.GameDock.locale.en-US.yaml') {
             Invoke-WebRequest "https://raw.githubusercontent.com/bakR012/winget-pkgs/100324412ae1e12228767acbf1dcf88ef3db3e13/manifests/b/bakR/GameDock/1.15.0/$name" -OutFile "$root\$name"
+            (Get-Content "$root\$name" -Raw).Replace('1.28.0','1.10.0') | Set-Content "$root\$name" -NoNewline
           }
           @'
-          # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+          # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
           
           PackageIdentifier: bakR.GameDock
           PackageVersion: 1.15.0
@@ -41,7 +42,7 @@ jobs:
             InstallerUrl: https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe
             InstallerSha256: 485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7
           ManifestType: installer
-          ManifestVersion: 1.28.0
+          ManifestVersion: 1.10.0
           '@ | Set-Content "$root\bakR.GameDock.installer.yaml"
           if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
             Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
@@ -63,7 +64,7 @@ jobs:
             if (!$finished -or $p.ExitCode -ne 0) { throw "Install failed ($mode) $($p.ExitCode)" }
             $app = Get-ItemProperty $key
             if ($app.DisplayVersion -ne '1.15.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
-            winget uninstall --id GameDock --exact --silent --disable-interactivity
+            winget uninstall --name GameDock --exact --silent --disable-interactivity
             if ($LASTEXITCODE -or (Test-Path $key)) { throw 'Uninstall failed' }
             Write-Host "Passed $mode install and silent removal"
           }
