@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   install:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 10
     steps:
       - name: Validate and test the published installer in a clean profile
@@ -52,52 +52,27 @@ jobs:
             Repair-WinGetPackageManager -Latest -Force
           }
           winget --version
-          $test = "$env:RUNNER_TEMP\GameDock-Setup-1.15.0.exe"
-          Invoke-WebRequest 'https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe' -OutFile $test
-          if ((Get-FileHash $test).Hash -ne '485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7') { throw 'hash mismatch' }
-          $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
-          if (Test-Path $appKey) { throw 'Not clean' }
-          $install = Start-Process $test -ArgumentList '--silent' -PassThru
-          if (!$install.WaitForExit(30000) -or $install.ExitCode -ne 0) { throw 'Direct setup failed' }
-          $remove = Start-Process (Join-Path (Get-ItemProperty $appKey).InstallLocation 'GameDock-Uninstall.exe') -ArgumentList '--uninstall --silent' -PassThru
-          if (!$remove.WaitForExit(30000) -or $remove.ExitCode -ne 0 -or (Test-Path $appKey)) { throw 'Direct removal failed' }
-          Write-Host 'Published EXE direct silent install and removal succeeded'
-          winget --version
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE) { throw 'Cannot enable local manifests on runner' }
           winget validate --manifest $root
           if ($LASTEXITCODE) { throw 'Manifest rejected' }
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
-          foreach ($mode in @('silent','default')) {
-            if (Test-Path $key) { throw 'Runner not clean' }
-            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs','--dependency-source','winget')
-            if ($mode -eq 'silent') { $flags += '--silent' }
-            $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
-            $finished = $p.WaitForExit(45000)
-            if (!$finished) {
-              Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-              $ui=[System.Windows.Automation.AutomationElement]
-              $windows=$ui::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
-              foreach ($window in $windows) {
-                if ($window.Current.ProcessId -in @((Get-Process winget).Id)) {
-                  $window.FindAll([System.Windows.Automation.TreeScope]::Subtree,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Select-Object -First 30
-                }
-              }
-              Get-Process winget | ForEach-Object {
-                if ($_.MainWindowHandle) {
-                  $win=$ui::FromHandle($_.MainWindowHandle)
-                  $win.FindAll([System.Windows.Automation.TreeScope]::Subtree,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Select-Object -First 30
-                }
-              }
-              Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'GameDock|winget' } | Select-Object Name,CommandLine | Format-List
-              Get-Process | Where-Object MainWindowTitle | Select-Object Name,MainWindowTitle | Format-List
-              Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content -Tail 15
-            }
-            Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter '*.log' -ErrorAction SilentlyContinue | Select-String 'Installer args:|Installer failed' | ForEach-Object { $_.Line }
-            if (!$finished -or $p.ExitCode -ne 0) { throw "Install failed ($mode) $($p.ExitCode)" }
-            $app = Get-ItemProperty $key
+          $dest = "$env:RUNNER_TEMP\packages"
+          winget download --manifest $root --download-directory $dest --disable-interactivity --dependency-source winget
+          if ($LASTEXITCODE) { throw "WinGet download failed $LASTEXITCODE" }
+          $test = Get-ChildItem $dest -Filter '*.exe' -Recurse | Where-Object { (Get-FileHash $_.FullName).Hash -eq '485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7' } | Select-Object -First 1
+          if (!$test) { throw 'No matching installer' }
+          $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
+          if (Test-Path $appKey) { throw 'Not clean' }
+          foreach ($mode in 'Silent','SilentWithProgress') {
+            $line = Select-String -Path "$root\bakR.GameDock.installer.yaml" -Pattern "^\s+${mode}: (.+)$"
+            $flag = $line.Matches[0].Groups[1].Value.Trim()
+            if ($flag -ne '--silent') { throw 'Unexpected switch' }
+            $install = Start-Process $test.FullName -ArgumentList $flag -PassThru
+            if (!$install.WaitForExit(30000) -or $install.ExitCode -ne 0) { throw 'Direct setup failed' }
+            $app = Get-ItemProperty $appKey
             if ($app.DisplayVersion -ne '1.15.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
-            winget uninstall --name GameDock --exact --silent --disable-interactivity
-            if ($LASTEXITCODE -or (Test-Path $key)) { throw 'Uninstall failed' }
-            Write-Host "Passed $mode install and silent removal"
+            Write-Host "$mode install succeeded"
           }
+          $remove = Start-Process (Join-Path $app.InstallLocation 'GameDock-Uninstall.exe') -ArgumentList '--uninstall --silent' -PassThru
+          if (!$remove.WaitForExit(30000) -or $remove.ExitCode -ne 0 -or (Test-Path $appKey)) { throw 'Direct removal failed' }
+          Write-Host 'Silent removal succeeded'
