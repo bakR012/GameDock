@@ -1,0 +1,69 @@
+name: Check GameDock via WinGet
+on:
+  push:
+    branches: ['test/winget-518868']
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Validate and test the published installer in a clean profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "$env:RUNNER_TEMP\manifest"
+          New-Item -ItemType Directory $root | Out-Null
+          foreach ($name in 'bakR.GameDock.yaml','bakR.GameDock.locale.en-US.yaml') {
+            Invoke-WebRequest "https://raw.githubusercontent.com/bakR012/winget-pkgs/100324412ae1e12228767acbf1dcf88ef3db3e13/manifests/b/bakR/GameDock/1.15.0/$name" -OutFile "$root\$name"
+          }
+          @'
+          # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+          
+          PackageIdentifier: bakR.GameDock
+          PackageVersion: 1.15.0
+          InstallerType: exe
+          UpgradeBehavior: install
+          AppsAndFeaturesEntries:
+          - DisplayName: GameDock
+            Publisher: bakR
+            ProductCode: GameDock
+          Installers:
+          - Architecture: x64
+            Scope: user
+            InstallModes:
+            - silent
+            - silentWithProgress
+            InstallerSwitches:
+              Silent: --silent
+              SilentWithProgress: --silent
+            InstallerUrl: https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe
+            InstallerSha256: 485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7
+          ManifestType: installer
+          ManifestVersion: 1.28.0
+          '@ | Set-Content "$root\bakR.GameDock.installer.yaml"
+          if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
+            Repair-WinGetPackageManager -Latest -Force
+          }
+          winget --version
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw 'Cannot enable local manifests on runner' }
+          winget validate --manifest $root
+          if ($LASTEXITCODE) { throw 'Manifest rejected' }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
+          foreach ($mode in @('silent','default')) {
+            if (Test-Path $key) { throw 'Runner not clean' }
+            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs')
+            if ($mode -eq 'silent') { $flags += '--silent' }
+            $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
+            $finished = $p.WaitForExit(120000)
+            Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter '*.log' -ErrorAction SilentlyContinue | Select-String 'Installer args:|Installer failed' | ForEach-Object { $_.Line }
+            if (!$finished -or $p.ExitCode -ne 0) { throw "Install failed ($mode) $($p.ExitCode)" }
+            $app = Get-ItemProperty $key
+            if ($app.DisplayVersion -ne '1.15.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
+            winget uninstall --id GameDock --exact --silent --disable-interactivity
+            if ($LASTEXITCODE -or (Test-Path $key)) { throw 'Uninstall failed' }
+            Write-Host "Passed $mode install and silent removal"
+          }
