@@ -15,7 +15,7 @@ impl Drop for Internet {
 pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.14.7").as_ptr(),
+            wide("GameDock/1.14.8").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -249,6 +249,81 @@ pub fn notify() -> bool {
             && reg_string(bridge::PREFS, "DeferredUpdate").as_deref() != Some(tag.as_str());
     }
     false
+}
+const APP_ID: &str = "bakR012.GameDock";
+fn notification(
+    tag: &str,
+    en: bool,
+) -> windows::core::Result<windows::UI::Notifications::ToastNotification> {
+    use windows::{
+        Data::Xml::Dom::XmlDocument, UI::Notifications::ToastNotification, core::HSTRING,
+    };
+    let (title, body) = if en {
+        ("New version available", "Open GameDock → About to update.")
+    } else {
+        ("إصدار جديد متاح", "افتح GameDock ثم «حول» للتحديث.")
+    };
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(format!("<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>GameDock {tag}</text><text>{body}</text></binding></visual></toast>")))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    toast.SetTag(&HSTRING::from("update"))?;
+    Ok(toast)
+}
+pub fn announce() {
+    let State::Available(tag) = status() else {
+        return;
+    };
+    if version(&tag).is_none()
+        || !notify()
+        || reg_string(bridge::PREFS, "LastToastVersion").as_deref() == Some(&tag)
+    {
+        return;
+    }
+    let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Classes\AppUserModelId\bakR012.GameDock")
+    else {
+        return;
+    };
+    if key.set_value("DisplayName", &"GameDock").is_err() {
+        return;
+    }
+    let Ok(toast) = notification(&tag, preference("English", false)) else {
+        return;
+    };
+    let Ok(sender) =
+        windows::UI::Notifications::ToastNotificationManager::CreateToastNotifierWithId(
+            &windows::core::HSTRING::from(APP_ID),
+        )
+    else {
+        return;
+    };
+    if sender.Setting().ok() == Some(windows::UI::Notifications::NotificationSetting::Enabled)
+        && sender.Show(&toast).is_ok()
+    {
+        bridge::string("LastToastVersion", &tag)
+    }
+}
+// Exercise WinRT on a dedicated STA outside the parallel GDI test harness.
+// Do not register an app ID or dispatch test notifications to the user.
+pub fn check_toasts() -> bool {
+    unsafe {
+        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return false;
+        }
+        let ok = [(true, "New version available"), (false, "إصدار جديد متاح")]
+            .into_iter()
+            .all(|(en, expected)| {
+                notification(env!("CARGO_PKG_VERSION"), en)
+                    .and_then(|n| n.Content())
+                    .and_then(|c| c.GetXml())
+                    .is_ok_and(|xml| {
+                        let s = xml.to_string();
+                        s.contains(expected) && s.contains(env!("CARGO_PKG_VERSION"))
+                    })
+            });
+        CoUninitialize();
+        ok
+    }
 }
 pub fn later() {
     if let State::Available(tag) = status() {

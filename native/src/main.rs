@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 mod artwork;
 mod bar;
-mod borderless;
+
 mod bridge;
 mod counter;
 mod dialog_style;
+#[cfg(feature = "frameview")]
+mod frameview;
 mod grant_public;
 mod issuer;
 mod library;
@@ -134,6 +136,7 @@ struct GameFocus {
     window: HWND,
     pid: u32,
     java: bool,
+    profile: String,
     shell: bool,
     game: bool,
 }
@@ -156,6 +159,7 @@ impl GameFocus {
             self.window = h;
             self.pid = pid;
             self.java = false;
+            self.profile.clear();
             self.shell = false;
             self.game = if let Some(path) = process_path(h) {
                 let name = path
@@ -163,6 +167,7 @@ impl GameFocus {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_ascii_lowercase();
+                self.profile = counter::position::for_path(&path, &name);
                 self.shell = matches!(
                     name.as_str(),
                     "explorer.exe" | "shellexperiencehost.exe" | "dwm.exe"
@@ -181,6 +186,14 @@ impl GameFocus {
         }
         if self.java {
             self.game = window_title(h).starts_with("Minecraft");
+            if self.game && self.profile != "minecraft-java" {
+                self.profile = "minecraft-java".into()
+            }
+            if !self.game && self.profile == "minecraft-java" {
+                self.profile.clear()
+            }
+        } else if self.game && self.profile.is_empty() {
+            self.profile = "league of legends.exe".into();
         }
         self.game
     }
@@ -754,11 +767,21 @@ fn main() {
     if arg == performance_access::ARG && args.len() == 2 {
         std::process::exit(performance_access::grant());
     }
+    // No elevation or membership changes. Probe event access for this process only.
+    if arg == "--check-frame-access" {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let slot = counter::Sample::default();
+        let result = trace::run(std::process::id(), &stop, &slot);
+        std::process::exit(result.err().unwrap_or(0) as i32);
+    }
     if arg == "--check-performance" {
         unsafe {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         std::process::exit(if counter::check() { 0 } else { 35 })
+    }
+    if arg == "--check-notifications" {
+        std::process::exit(if update::check_toasts() { 0 } else { 36 })
     }
     if arg == "--check-update" {
         std::process::exit(if update::check() { 0 } else { 18 })
@@ -895,7 +918,7 @@ fn main() {
         if probe {
             SetTimer(h, 6, 30000, None);
         } else {
-            SetTimer(h, 4, 86400000, None);
+            SetTimer(h, 4, 30000, None);
             if arg == "--settings" {
                 post(OPEN)
             }
@@ -903,7 +926,7 @@ fn main() {
                 panel::alert(h, "The previous build was restored.")
             }
         }
-        let mut check = !probe;
+        let mut check = false;
         post(RESCAN);
         'events: loop {
             let index = MsgWaitForMultipleObjectsEx(
@@ -966,6 +989,7 @@ fn main() {
                             continue;
                         }
                         4 => {
+                            SetTimer(h, 4, 300000, None);
                             check = true;
                             TRIGGER
                         }
@@ -993,10 +1017,7 @@ fn main() {
                         6 if probe => std::process::exit(9),
                         _ => continue,
                     },
-                    WM_HOTKEY if msg.hwnd == h && msg.wParam == borderless::KEY as usize => {
-                        performance.shortcut();
-                        TRIGGER
-                    }
+
                     EVENT => msg.wParam,
                     FOCUS if msg.hwnd == h => TRIGGER,
                     x if x == taskbar && msg.hwnd == h => {
@@ -1035,6 +1056,7 @@ fn main() {
                         if let Ok(Ok(mut new)) = rx.try_recv() {
                             new.update = data.update;
                             data = new;
+                            counter::position::sync(&data);
                             if !probe && !game {
                                 artwork::fill_missing(&data.games);
                             }
@@ -1077,6 +1099,9 @@ fn main() {
                     }
                     NEW_VERSION => {
                         data.update = update::notify();
+                        if data.update {
+                            update::announce()
+                        }
                         if active_tray {
                             tray(brand, NIM_MODIFY);
                         }
@@ -1134,6 +1159,7 @@ fn main() {
                                     let target = gap.saturating_sub((gap > from) as usize);
                                     if target != from {
                                         data.reorder(from, target);
+                                        counter::position::sync(&data);
                                         place(&mut bars, &data, probe);
                                     }
                                 } else if over_desktop() {
@@ -1209,6 +1235,7 @@ fn main() {
                                 }
                             } else if start >= 0 && at >= 0 {
                                 data.reorder(from, item);
+                                counter::position::sync(&data);
                                 place(&mut bars, &data, probe);
                             }
                         }
@@ -1272,7 +1299,7 @@ fn main() {
                             KillTimer(h, 3);
                         }
                     }
-                    if check && !game {
+                    if check {
                         check = false;
                         if !probe {
                             update::auto();

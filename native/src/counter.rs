@@ -1,3 +1,5 @@
+#[path = "position.rs"]
+pub mod position;
 use super::*;
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
@@ -29,8 +31,13 @@ pub fn finish() {
         thread::sleep(Duration::from_millis(20));
     }
 }
+static RETRY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static DENIED: AtomicBool = AtomicBool::new(false);
 pub fn denied() -> bool {
+    #[cfg(feature = "frameview")]
+    if frameview::AVAILABLE.load(Ordering::Acquire) {
+        return false;
+    }
     DENIED.load(Ordering::Acquire)
 }
 
@@ -49,12 +56,22 @@ impl Capture {
             let _active = Running;
             let mut retries = 0;
             while !stopped(&s) {
-                if let Err(ERROR_ACCESS_DENIED) = trace::run(pid, &s, &v) {
+                let generation = RETRY.load(Ordering::Acquire);
+                let rc = trace::run(pid, &s, &v);
+                if stopped(&s) {
+                    return;
+                }
+                let blocked = matches!(rc, Err(ERROR_ACCESS_DENIED));
+                if blocked {
                     DENIED.store(true, Ordering::Release);
-                    break;
                 }
                 retries = (retries + 1).min(5);
-                for _ in 0..(1 << retries) {
+                // Back off for this capture only. A foreground change creates its own
+                // capture and a user-requested access recheck wakes this one.
+                for _ in 0..if blocked { 120 } else { 1 << retries } {
+                    if RETRY.load(Ordering::Acquire) != generation {
+                        break;
+                    }
                     if stopped(&s) {
                         return;
                     }
@@ -68,7 +85,10 @@ impl Capture {
         let reading = *self.value.lock().unwrap();
         reading
             .filter(|(t, _)| t.elapsed() < Duration::from_millis(600))
-            .map(|(_, v)| v.round().max(1.) as u32)
+            .map(|(_, v)| {
+                DENIED.store(false, Ordering::Release);
+                v.round().max(1.) as u32
+            })
     }
 }
 impl Drop for Capture {
@@ -167,9 +187,15 @@ impl Frames {
                 ..Default::default()
             };
         }
+        if self.output.is_none() {
+            self.output = adapter(device);
+        }
         let (luid, source) = self.output?;
         unsafe {
-            let process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+            let mut process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+            if process.is_null() {
+                process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            }
             if process.is_null() {
                 self.primary = Series::default();
                 self.fallback = Series::default();
@@ -231,6 +257,7 @@ impl Series {
 }
 use metrics::{ALL, CPU, FPS, GPU, RAM, TEMP, VRAM, Values};
 pub fn retry_events() {
+    RETRY.fetch_add(1, Ordering::AcqRel);
     DENIED.store(false, Ordering::Release)
 }
 // Keep the legacy value on upgrades. Reading the default never creates or writes a preference.
@@ -285,7 +312,7 @@ impl Layout {
 struct Dashboard {
     backdrop: Backdrop,
     fields: u32,
-    game: bool,
+
     fps: Option<u32>,
     readings: Values,
 }
@@ -301,8 +328,8 @@ impl Dashboard {
                     n.to_string(),
                     if single { 54 } else { 88 },
                 )),
-                None if self.game => items.push(("FPS", "N/A".into(), 88)),
-                None => items.push(("", "Desktop".into(), 88)),
+
+                None => items.push(("FPS", "—".into(), if single { 64 } else { 88 })),
             }
         }
         for (flag, name, value, width) in [
@@ -334,21 +361,16 @@ pub struct Preview {
     cached: Option<(Dashboard, i32, Canvas)>,
 }
 impl Preview {
-    pub fn draw(&mut self, dc: HDC, area: [i32; 3], dpi: i32, layout: Layout) {
-        let [x, y, width] = area;
-        let sample = Dashboard {
-            fields: layout.fields,
-            backdrop: layout.backdrop,
-            game: true,
-            fps: Some(144),
-            readings: Values {
-                cpu: Some(32),
-                gpu: Some(74),
-                temp: Some(61),
-                vram: Some(48),
-                ram: Some(36),
-            },
-        };
+    pub fn draw(
+        &mut self,
+        dc: HDC,
+        area: [i32; 4],
+        dpi: i32,
+        layout: Layout,
+        anchor: position::Anchor,
+    ) {
+        let [x, y, width, height] = area;
+        let sample = position::sample(layout);
         if self
             .cached
             .as_ref()
@@ -359,13 +381,13 @@ impl Preview {
         let Some((_, _, canvas)) = self.cached.as_ref() else {
             return;
         };
-        let right = layout.right;
-        let inset = (12 * dpi + 48) / 96;
-        let left = if right {
-            x + width - inset - canvas.w
-        } else {
-            x + inset
+        let strip = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
         };
+        let at = anchor.at(strip, canvas.w, canvas.h, dpi);
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -374,17 +396,7 @@ impl Preview {
         };
         unsafe {
             GdiAlphaBlend(
-                dc,
-                left,
-                y + inset,
-                canvas.w,
-                canvas.h,
-                canvas.dc,
-                0,
-                0,
-                canvas.w,
-                canvas.h,
-                blend,
+                dc, at.x, at.y, canvas.w, canvas.h, canvas.dc, 0, 0, canvas.w, canvas.h, blend,
             );
         }
     }
@@ -577,7 +589,7 @@ impl Drop for Canvas {
 #[derive(Default)]
 struct Overlay {
     hwnd: HWND,
-    last: Option<(Dashboard, i32, i32, i32, bool)>,
+    last: Option<(Dashboard, i32, [i32; 4], position::Anchor)>,
     last_raise: Option<Instant>,
 }
 unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -588,8 +600,39 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         _ => unsafe { DefWindowProcW(h, msg, w, l) },
     }
 }
+// A game's render window can differ from the foreground/input window.
+// Reassert only our own z-order. Leave the game, display mode and focus alone.
+fn fullscreen_above(h: HWND, area: RECT) -> bool {
+    unsafe {
+        let mut w = GetWindow(h, GW_HWNDPREV);
+        for _ in 0..64 {
+            if w.is_null() {
+                break;
+            }
+            if IsWindowVisible(w) != 0 && IsIconic(w) == 0 {
+                let mut bounds = RECT::default();
+                if GetWindowRect(w, &mut bounds) != 0
+                    && bounds.left <= area.left
+                    && bounds.right >= area.right
+                    && bounds.top <= area.top
+                    && bounds.bottom >= area.bottom
+                {
+                    return true;
+                }
+            }
+            w = GetWindow(w, GW_HWNDPREV);
+        }
+    }
+    false
+}
 impl Overlay {
-    fn show(&mut self, monitor: RECT, dpi: i32, right: bool, data: Dashboard) {
+    fn show(
+        &mut self,
+        monitor: RECT,
+        dpi: i32,
+        anchor: impl Into<position::Anchor>,
+        data: Dashboard,
+    ) {
         unsafe {
             if self.hwnd.is_null() || IsWindow(self.hwnd) == 0 {
                 let class = wide("GameDock.Performance.147");
@@ -625,22 +668,18 @@ impl Overlay {
                 }
             }
             let h = self.hwnd;
-            let pad = 10 * dpi / 96;
-            let x = if right {
-                monitor.right - pad
-            } else {
-                monitor.left + pad
-            };
-            let y = monitor.top + 7 * dpi / 96;
-            let key = (data, dpi, x, y, right);
+            let anchor = anchor.into();
+            let key = (
+                data,
+                dpi,
+                [monitor.left, monitor.top, monitor.right, monitor.bottom],
+                anchor,
+            );
             let visible = IsWindowVisible(h) != 0;
             if (self.last != Some(key) || !visible)
                 && let Some(canvas) = Canvas::paint(data, dpi)
             {
-                let dest = POINT {
-                    x: if right { x - canvas.w } else { x },
-                    y,
-                };
+                let dest = anchor.at(monitor, canvas.w, canvas.h, dpi);
                 let size = SIZE {
                     cx: canvas.w,
                     cy: canvas.h,
@@ -669,7 +708,9 @@ impl Overlay {
                     return;
                 }
             }
+            let covered = visible && fullscreen_above(h, monitor);
             if !visible
+                || covered
                 || self
                     .last_raise
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
@@ -701,14 +742,18 @@ impl Drop for Overlay {
 #[derive(Default)]
 pub struct Counter {
     layout: Layout,
-    borderless: bool,
+    place: position::Placement,
+    profile: Option<String>,
+    custom_monitor: Option<RECT>,
     overlay: Overlay,
     reader: Option<metrics::Reader>,
-    shortcut: borderless::Toggle,
+
     target: u32,
     active: HWND,
     frames: Frames,
     capture: Option<Capture>,
+    #[cfg(feature = "frameview")]
+    vendor: Option<frameview::Reader>,
     since: Option<Instant>,
     last_read: Option<Instant>,
     fps: Option<u32>,
@@ -765,25 +810,56 @@ impl Counter {
             }
         }
         self.layout = layout;
-        self.borderless = preference("MinecraftBorderlessF11", false);
+        self.profile = None;
     }
     pub fn reset_display(&mut self) {
+        self.profile = None;
         self.overlay.last = None;
         self.frames = Frames::default();
         self.last_read = None;
+        self.fps = None;
     }
-    pub fn shortcut(&mut self) {
-        self.shortcut.toggle();
-        self.overlay.last_raise = None;
-        self.overlay.last = None;
-        self.frames = Frames::default();
-        self.last_read = None;
+
+    fn measure(&mut self, target: u32, device: &[u16; 32]) {
+        if target != 0
+            && self
+                .last_read
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(190))
+        {
+            self.last_read = Some(Instant::now());
+            let direct = self.frames.read(target, device);
+            let age = self.since.map(|t| t.elapsed()).unwrap_or_default();
+            if self.capture.is_none() && age >= Duration::from_millis(650) && direct.is_none() {
+                self.capture = Some(Capture::new(target));
+            }
+            self.fps = self.capture.as_ref().and_then(Capture::rate).or(direct);
+            #[cfg(feature = "frameview")]
+            if self.fps.is_none() && age >= Duration::from_millis(900) {
+                if self.vendor.is_none() {
+                    self.vendor = frameview::Reader::start(target);
+                }
+                self.fps = self.vendor.as_mut().and_then(|reader| reader.read(target));
+            }
+        }
     }
     pub fn tick(&mut self, focus: &GameFocus) {
         if self.layout.fields == 0 {
             return;
         }
-        self.shortcut.update(focus, self.borderless);
+        if position::EDITING.load(Ordering::Acquire) {
+            if !self.overlay.hwnd.is_null() {
+                unsafe {
+                    ShowWindow(self.overlay.hwnd, SW_HIDE);
+                }
+            }
+            return;
+        }
+        if self.profile.as_deref() != Some(focus.profile.as_str()) {
+            self.profile = Some(focus.profile.clone());
+            self.place = position::load(&focus.profile);
+            self.custom_monitor = self.place.monitor();
+            self.overlay.last = None;
+        }
         let h = focus.window;
         let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) };
         let mut info = MONITORINFOEXW::default();
@@ -802,7 +878,13 @@ impl Counter {
             focus.pid
         };
         if self.target != target || self.active != h {
-            self.capture = None;
+            if self.target != target {
+                self.capture = None;
+                #[cfg(feature = "frameview")]
+                {
+                    self.vendor = None;
+                }
+            }
             self.frames = Frames::default();
             self.target = target;
             self.active = h;
@@ -812,32 +894,20 @@ impl Counter {
             self.overlay.last_raise = None;
             self.overlay.last = None;
         }
-        if target != 0
-            && self
-                .last_read
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(190))
-        {
-            self.last_read = Some(Instant::now());
-            let direct = self.frames.read(target, &info.szDevice);
-            let age = self.since.map(|t| t.elapsed()).unwrap_or_default();
-            if self.capture.is_none()
-                && !denied()
-                && age >= Duration::from_millis(650)
-                && direct.is_none()
-            {
-                self.capture = Some(Capture::new(target));
-            }
-            self.fps = self.capture.as_ref().and_then(Capture::rate).or(direct);
-        }
+        self.measure(target, &info.szDevice);
         let mut dx = 96;
         let mut dy = 96;
         unsafe {
-            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let output = self
+                .custom_monitor
+                .as_ref()
+                .map_or(monitor, |r| MonitorFromRect(r, MONITOR_DEFAULTTONEAREST));
+            GetDpiForMonitor(output, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         }
         let data = Dashboard {
             fields: self.layout.fields,
             backdrop: self.layout.backdrop,
-            game: focus.game,
+
             fps: self.fps,
             readings: self
                 .reader
@@ -846,9 +916,9 @@ impl Counter {
                 .unwrap_or_default(),
         };
         self.overlay.show(
-            info.monitorInfo.rcMonitor,
+            self.custom_monitor.unwrap_or(info.monitorInfo.rcMonitor),
             dx.clamp(96, 384) as i32,
-            self.layout.right,
+            self.place.anchor,
             data,
         );
     }
@@ -861,7 +931,7 @@ pub fn check() -> bool {
         right: -10100,
         bottom: -10900,
     };
-    let before = unsafe { GetForegroundWindow() };
+
     let mut overlay = Overlay::default();
     let Some(reader) = metrics::Reader::start(ALL) else {
         return false;
@@ -886,7 +956,7 @@ pub fn check() -> bool {
     {
         let d = Dashboard {
             fields: ALL,
-            game: n != 0,
+
             backdrop: [Backdrop::Text, Backdrop::Black, Backdrop::Glass][n % 3],
             fps,
             readings,
@@ -910,7 +980,8 @@ pub fn check() -> bool {
                 } else {
                     rc.left != area.left + 10
                 })
-                || GetForegroundWindow() != before
+                // An unrelated foreground switch during sampling is fine. The HUD must never take focus.
+                || GetForegroundWindow() == h || GetActiveWindow() == h
             {
                 return false;
             }
@@ -945,6 +1016,55 @@ pub fn check() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restores_position_above_a_separate_fullscreen_render_window() {
+        let area = RECT {
+            left: -12000,
+            top: -12000,
+            right: -10080,
+            bottom: -10920,
+        };
+        let mut hud = Overlay::default();
+        let d = Dashboard {
+            fields: FPS,
+            fps: Some(60),
+            ..Default::default()
+        };
+        hud.show(area, 96, false, d);
+        unsafe {
+            let w = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                area.left,
+                area.top,
+                1920,
+                1080,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!w.is_null());
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                w,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let hidden = fullscreen_above(hud.hwnd, area);
+            hud.show(area, 96, false, d);
+            let restored = !fullscreen_above(hud.hwnd, area);
+            DestroyWindow(w);
+            assert!(hidden && restored);
+            assert_ne!(GetForegroundWindow(), hud.hwnd);
+        }
+    }
     #[test]
     fn real_frames_only() {
         let mut d = Series::default();
@@ -1024,8 +1144,11 @@ mod tests {
             fields: FPS,
             ..Default::default()
         };
-        assert_eq!(d.cells()[0].1, "Desktop");
-        assert_eq!(Dashboard { game: true, ..d }.cells()[0].1, "N/A");
+        assert_eq!(d.cells()[0], ("FPS", "—".to_owned(), 64));
+        assert_eq!(
+            Dashboard { fields: ALL, ..d }.cells()[0],
+            ("FPS", "—".to_owned(), 88)
+        );
         assert_eq!(
             Dashboard {
                 fps: Some(144),

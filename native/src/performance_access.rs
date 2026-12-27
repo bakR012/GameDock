@@ -144,9 +144,7 @@ fn ask(h: HWND) -> Outcome {
     if trace::permitted() {
         return Outcome::Ready;
     }
-    if preference("FrameAccessAdded", false) {
-        return Outcome::Restart;
-    }
+
     if Account::shell().is_some_and(|a| a.member() == Some(true)) {
         bridge::set("FrameAccessAdded", 1);
         return Outcome::Restart;

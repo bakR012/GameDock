@@ -94,7 +94,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.14.7").as_ptr(),
+            wide("GameDock 1.14.8").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -386,6 +386,7 @@ fn uninstall(dir: &Path) -> Result<()> {
         let _ = user().create_subkey(RUN)?.0.delete_value("GameDock");
     }
     user().create_subkey(INSTALL)?.0.delete_value("Path")?;
+    let _ = user().delete_subkey(r"Software\Classes\AppUserModelId\bakR012.GameDock");
     user().delete_subkey(ARP)?;
     retire(&helper)?;
     let _ = fs::remove_dir(dir);
@@ -450,8 +451,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.14.7 for this user?",
-                        "تثبيت وتشغيل GameDock 1.14.7 لهذا المستخدم؟"
+                        "Install and start GameDock 1.14.8 for this user?",
+                        "تثبيت وتشغيل GameDock 1.14.8 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),
