@@ -25,6 +25,9 @@ jobs:
           PackageIdentifier: bakR.GameDock
           PackageVersion: 1.15.0
           InstallerType: exe
+          Dependencies:
+            PackageDependencies:
+            - PackageIdentifier: Microsoft.VCRedist.2015+.x64
           UpgradeBehavior: install
           AppsAndFeaturesEntries:
           - DisplayName: GameDock
@@ -56,17 +59,23 @@ jobs:
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
           foreach ($mode in @('silent','default')) {
             if (Test-Path $key) { throw 'Runner not clean' }
-            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs')
+            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs','--source','winget')
             if ($mode -eq 'silent') { $flags += '--silent' }
             $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
-            $finished = $p.WaitForExit(14000)
+            $finished = $p.WaitForExit(30000)
             if (!$finished) {
               Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
               $ui=[System.Windows.Automation.AutomationElement]
               $windows=$ui::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
               foreach ($window in $windows) {
-                if ($window.Current.ProcessId -eq $p.Id) {
+                if ($window.Current.ProcessId -in @((Get-Process winget).Id)) {
                   $window.FindAll([System.Windows.Automation.TreeScope]::Subtree,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Select-Object -First 30
+                }
+              }
+              Get-Process winget | ForEach-Object {
+                if ($_.MainWindowHandle) {
+                  $win=$ui::FromHandle($_.MainWindowHandle)
+                  $win.FindAll([System.Windows.Automation.TreeScope]::Subtree,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Select-Object -First 30
                 }
               }
               Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'GameDock|winget' } | Select-Object Name,CommandLine | Format-List
