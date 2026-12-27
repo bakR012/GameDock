@@ -9,6 +9,7 @@
 !/docs/releases/RELEASE-*.md
 !/docs/images/
 !/docs/images/*.png
+!/docs/images/dock.gif
 !/.github/
 !/.github/*.md
 !/.github/ISSUE_TEMPLATE/
@@ -39,3 +40,4 @@
 
 !/native/build.rs
 !/native/src/frameview.cpp
+!/docs/releases/README.md

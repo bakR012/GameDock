@@ -94,7 +94,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.14.9").as_ptr(),
+            wide("GameDock 1.15.0").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -228,6 +228,10 @@ impl Transaction {
         let app = dir.join(APP);
         self.value(INSTALL, "Path", &path(dir))?;
         for (k, s) in [
+            (
+                "QuietUninstallString",
+                format!("\"{}\" --uninstall --silent", dir.join(UN).display()),
+            ),
             ("DisplayName", "GameDock".into()),
             ("DisplayVersion", VERSION.into()),
             ("Publisher", "bakR".into()),
@@ -292,7 +296,7 @@ fn loaded(dir: &Path, token: &str, event: &Handle) -> Result<()> {
     ensure(false)
 }
 fn deploy(dir: &Path, args: &[String], fresh: bool) -> Result<()> {
-    let auto = args.len() == 5;
+    let auto = args.len() == 5 && args[1] == "--update";
     let token = if auto { args[4].clone() } else { uid() };
     let setup = env::current_exe()?;
     ensure(setup != dir.join(UN))?;
@@ -335,7 +339,11 @@ fn deploy(dir: &Path, args: &[String], fresh: bool) -> Result<()> {
     tx.replace(&dir.join(APP), BIN)?;
     tx.replace(&dir.join(UN), &helper)?;
     tx.register(dir, fresh)?;
-    loaded(dir, &token, &event)?;
+    if silent(args) {
+        ensure(fs::read(dir.join(APP))? == BIN)?;
+    } else {
+        loaded(dir, &token, &event)?;
+    }
     tx.done = true;
     let legacy = dir.join("GameDock.Desktop.exe");
     if legacy.metadata().is_ok_and(|m| m.len() == 1027584)
@@ -357,20 +365,25 @@ fn retire(p: &Path) -> Result<()> {
     // The OS can clear the retired image with other temporary files.
     Ok(())
 }
-fn uninstall(dir: &Path) -> Result<()> {
+fn silent(args: &[String]) -> bool {
+    matches!(args.get(1..),Some([flag]) if flag == "--silent")
+        || matches!(args.get(1..),Some([cmd, flag]) if cmd == "--uninstall" && flag == "--silent")
+}
+fn uninstall(dir: &Path, quiet: bool) -> Result<()> {
     let app = dir.join(APP);
     let helper = dir.join(UN);
     ensure(
         env::current_exe()? == helper
             && get(ARP, "InstallLocation").map(PathBuf::from).as_deref() == Some(dir),
     )?;
-    if msg(
-        t(
-            "Uninstall GameDock? Your games, settings and themes will be kept.",
-            "إزالة GameDock مع الاحتفاظ بالألعاب والإعدادات والمظاهر؟",
-        ),
-        MB_YESNO | MB_DEFBUTTON2,
-    ) != IDYES
+    if !quiet
+        && msg(
+            t(
+                "Uninstall GameDock? Your games, settings and themes will be kept.",
+                "إزالة GameDock مع الاحتفاظ بالألعاب والإعدادات والمظاهر؟",
+            ),
+            MB_YESNO | MB_DEFBUTTON2,
+        ) != IDYES
     {
         return Ok(());
     }
@@ -393,6 +406,16 @@ fn uninstall(dir: &Path) -> Result<()> {
     Ok(())
 }
 fn check() -> Result<()> {
+    for (flags, expected) in [
+        (vec!["setup"], false),
+        (vec!["setup", "--silent"], true),
+        (vec!["setup", "--uninstall"], false),
+        (vec!["setup", "--uninstall", "--silent"], true),
+        (vec!["setup", "--silent", "unexpected"], false),
+        (vec!["setup", "--update", "--silent"], false),
+    ] {
+        ensure(silent(&flags.into_iter().map(String::from).collect::<Vec<_>>()) == expected)?;
+    }
     let dir = env::current_dir()?.join(uid());
     fs::create_dir(&dir)?;
     let p = dir.join(APP);
@@ -424,6 +447,7 @@ fn run(args: &[String]) -> Result<()> {
         g
     };
     if arg != "--update" && running() {
+        ensure(!silent(args))?;
         msg(
             t(
                 "Exit GameDock from the tray or dock menu, then run Setup again.",
@@ -442,7 +466,10 @@ fn run(args: &[String]) -> Result<()> {
     });
     ensure(dir.is_absolute() && dir.parent().is_some())?;
     match arg {
-        "--uninstall" if !fresh => return uninstall(&dir),
+        "--uninstall" if !fresh && (args.len() == 2 || silent(args)) => {
+            return uninstall(&dir, silent(args));
+        }
+        "--silent" if silent(args) => {}
         "--update" if !fresh && args.len() == 5 => {
             let _ = parent(args, &dir)?;
         }
@@ -451,8 +478,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.14.9 for this user?",
-                        "تثبيت وتشغيل GameDock 1.14.9 لهذا المستخدم؟"
+                        "Install and start GameDock 1.15.0 for this user?",
+                        "تثبيت وتشغيل GameDock 1.15.0 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),
@@ -483,6 +510,9 @@ fn main() {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
     }
     if let Err(e) = run(&args) {
+        if silent(&args) {
+            std::process::exit(1);
+        }
         msg(
             &format!(
                 "{}\n\n{}",

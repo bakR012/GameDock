@@ -1,0 +1,17 @@
+# Release history · سجل الإصدارات
+
+[Download the latest installer](https://github.com/bakR012/GameDock/releases/latest) · [All releases and checksums](https://github.com/bakR012/GameDock/releases)
+
+| Version | Highlights | أبرز التغييرات |
+| --- | --- | ---: |
+| [1.15.0](RELEASE-1.15.0.md) | Silent setup for package managers | التثبيت الصامت لمديري الحزم |
+| [1.14.9](RELEASE-1.14.9.md) | Brightness and scrolling game profiles | السطوع وتمرير قائمة الألعاب |
+| [1.14.8](RELEASE-1.14.8.md) | Overlay placement and update notifications | مواضع شريط الأداء وتنبيهات التحديث |
+| [1.14.7](RELEASE-1.14.7.md) | Performance overlay and build verification | مؤشرات الأداء وإثبات البناء |
+| [1.14.6](RELEASE-1.14.6.md) | Owned theme controls | أزرار المظاهر المملوكة |
+| [1.14.5](RELEASE-1.14.5.md) | Theme store and dock sizing | متجر المظاهر وحجم الشريط |
+| [1.14.4](RELEASE-1.14.4.md) | Taskbar visibility | إخفاء الشريط من شريط المهام |
+| [1.14.3](RELEASE-1.14.3.md) | Theme keys | تفعيل المظاهر بالمفاتيح |
+| [1.14.2](RELEASE-1.14.2.md) | Settings edges and text | حواف الإعدادات ووضوح النص |
+
+[GameDock](../../README.md) · [العربية](../README.ar.md)

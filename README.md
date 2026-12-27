@@ -5,9 +5,9 @@
 <h3 align="center">Your games, one dock.</h3>
 <p align="center">Launch games from different libraries and your own shortcuts in one place.<br>Free and open source. Built in Rust for Windows x64.</p>
 
-<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.14.9/GameDock-Setup-1.14.9.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
+<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
 
-<p align="center"><sub>v1.14.9　 /　 2.3 MiB installer　 /　 English &amp; Arabic　 /　 GPL-3.0-only</sub></p>
+<p align="center"><a href="https://github.com/bakR012/GameDock/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/bakR012/GameDock?label=release&amp;color=69cbe8"></a> <a href="https://github.com/bakR012/GameDock/releases"><img alt="Release asset downloads" src="https://img.shields.io/github/downloads/bakR012/GameDock/total?label=downloads&amp;color=70d9bb"></a> <a href="https://github.com/bakR012/GameDock/actions/workflows/release.yml"><img alt="Windows build" src="https://img.shields.io/github/actions/workflow/status/bakR012/GameDock/release.yml?label=windows"></a> <a href="https://github.com/bakR012/GameDock/blob/main/LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-aeb7ef"></a></p>
 
 > [!NOTE]
 > The Windows installer is unsigned. Windows may show “Unknown publisher”. [Check the download and GitHub build proof](.github/SECURITY.md#verify-a-download).
@@ -19,6 +19,10 @@
 3. **Make it fit.** Choose a screen and edge in **General**. Adjust dock size and the number of visible icons in **Appearance**.
 
 Click the dock menu or tray icon for settings. Right-click for **Restart** or **Exit**.
+
+<p align="center"><img src="docs/images/dock.gif" alt="Dragging to rearrange shortcuts on GameDock"></p>
+
+[Frequently asked questions](docs/faq.md) · [CPU and memory measurements](docs/measurements.md)
 
 ## While you play
 
