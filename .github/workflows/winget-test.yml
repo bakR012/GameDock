@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   install:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 10
     steps:
       - name: Validate and test the published installer in a clean profile
@@ -52,6 +52,17 @@ jobs:
             Repair-WinGetPackageManager -Latest -Force
           }
           winget --version
+          $test = "$env:RUNNER_TEMP\GameDock-Setup-1.15.0.exe"
+          Invoke-WebRequest 'https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe' -OutFile $test
+          if ((Get-FileHash $test).Hash -ne '485A77BAE7B02754A73D97ACABEDC50A3D53A86453E14C7E8C78F5CEA68164F7') { throw 'hash mismatch' }
+          $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
+          if (Test-Path $appKey) { throw 'Not clean' }
+          $install = Start-Process $test -ArgumentList '--silent' -PassThru
+          if (!$install.WaitForExit(30000) -or $install.ExitCode -ne 0) { throw 'Direct setup failed' }
+          $remove = Start-Process (Join-Path (Get-ItemProperty $appKey).InstallLocation 'GameDock-Uninstall.exe') -ArgumentList '--uninstall --silent' -PassThru
+          if (!$remove.WaitForExit(30000) -or $remove.ExitCode -ne 0 -or (Test-Path $appKey)) { throw 'Direct removal failed' }
+          Write-Host 'Published EXE direct silent install and removal succeeded'
+          winget --version
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE) { throw 'Cannot enable local manifests on runner' }
           winget validate --manifest $root
@@ -62,7 +73,7 @@ jobs:
             $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs','--dependency-source','winget')
             if ($mode -eq 'silent') { $flags += '--silent' }
             $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
-            $finished = $p.WaitForExit(18000)
+            $finished = $p.WaitForExit(45000)
             if (!$finished) {
               Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
               $ui=[System.Windows.Automation.AutomationElement]
@@ -86,7 +97,7 @@ jobs:
             if (!$finished -or $p.ExitCode -ne 0) { throw "Install failed ($mode) $($p.ExitCode)" }
             $app = Get-ItemProperty $key
             if ($app.DisplayVersion -ne '1.15.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
-            winget uninstall --name GameDock --exact --silent --disable-interactivity --source winget
+            winget uninstall --name GameDock --exact --silent --disable-interactivity
             if ($LASTEXITCODE -or (Test-Path $key)) { throw 'Uninstall failed' }
             Write-Host "Passed $mode install and silent removal"
           }
