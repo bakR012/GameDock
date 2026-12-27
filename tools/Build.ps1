@@ -49,9 +49,19 @@ $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
 $out=if($Preview){[IO.Directory]::CreateDirectory("$work/dist").FullName}else{[IO.Directory]::CreateDirectory("$root/dist/$version").FullName}
 $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
-$paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml","RELEASE-$version.md",
+$paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
  'native/build.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
+$paths+=@('docs/build.md','docs/guide.md','docs/performance.md')
+$paths+=@('docs/privacy.md','docs/README.ar.md','docs/images/aquadrift-ar.png')
+$paths+=@('docs/images/aquadrift-en.png','docs/images/brightness-ar.png','docs/images/brightness-en.png')
+$paths+=@('docs/images/gamedock.png','docs/images/performance-ar.png','docs/images/performance-en.png')
+$paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
+$paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
+$paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','.github/CODE_OF_CONDUCT.md')
+$paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
+$paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
 foreach($module in 'main','brightness','display_ui','counter','trace','metrics','performance_access','position','bar','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){

@@ -1,0 +1,15 @@
+name: Feature request · اقتراح
+description: Suggest a change to the dock or settings.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do? · ماذا تريد أن تفعل؟
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How should it work? · كيف تتوقع أن تعمل الميزة؟
+    validations:
+      required: true

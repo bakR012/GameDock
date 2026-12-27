@@ -1,0 +1,30 @@
+name: Bug report · بلاغ عن مشكلة
+description: Tell us what went wrong in GameDock.
+body:
+  - type: markdown
+    attributes:
+      value: "Public report. Omit keys, receipts and personal paths. For sensitive reports see [Security](https://github.com/bakR012/GameDock/security/policy)."
+  - type: input
+    id: version
+    attributes:
+      label: GameDock and Windows versions · إصدار التطبيق وويندوز
+      placeholder: GameDock 1.14.9, Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · خطوات تكرار المشكلة
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result · المتوقع وما حدث
+    validations:
+      required: true
+  - type: textarea
+    id: display
+    attributes:
+      label: Display setup or cropped screenshot · إعدادات العرض أو لقطة مقصوصة
+      description: For overlay issues include the game and display mode if relevant.

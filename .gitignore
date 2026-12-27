@@ -3,8 +3,16 @@
 !/.gitignore
 !/README.md
 !/LICENSE
-!/RELEASE-1.14.7.md
+!/docs/
+!/docs/*.md
+!/docs/releases/
+!/docs/releases/RELEASE-*.md
+!/docs/images/
+!/docs/images/*.png
 !/.github/
+!/.github/*.md
+!/.github/ISSUE_TEMPLATE/
+!/.github/ISSUE_TEMPLATE/*.yml
 !/.github/workflows/
 !/.github/workflows/release.yml
 !/tools/
@@ -28,3 +36,6 @@
 !/GameDock/Catalog/
 !/GameDock/Catalog/sample-*.png
 !/GameDock/Minecraft.png
+
+!/native/build.rs
+!/native/src/frameview.cpp

@@ -2,7 +2,7 @@ name: Build reviewed Windows release
 on:
   push:
     branches: [main]
-    paths: ['RELEASE-1.14.9.md']
+    paths: ['docs/releases/RELEASE-1.14.9.md']
   workflow_dispatch:
     inputs:
       confirm:
@@ -63,7 +63,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:CONFIGURED_PUBLISHER -or (Test-Path Env:GAMEDOCK_SIGNER)) { throw 'Use the signed release process for a configured publisher.' }
           if ((Get-Content native/Cargo.toml -Raw) -notmatch '(?m)^version = "1\.14\.9"\s*$') { throw 'Approval is limited to 1.14.9' }
-          if ((Get-Content RELEASE-1.14.9.md -Raw) -notmatch 'Unsigned Windows build') { throw 'Missing distribution notice' }
+          if ((Get-Content docs/releases/RELEASE-1.14.9.md -Raw) -notmatch 'Unsigned Windows build') { throw 'Missing distribution notice' }
           ./tools/Build.ps1
           $dir = Split-Path (Get-Content .local/stage149.txt)
           Copy-Item "$dir/GameDock.exe" -Destination ./GameDock.exe
@@ -103,5 +103,5 @@ jobs:
         run: |
           $names = gh release list --limit 1000 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -or $names -contains 'v1.14.9') { throw 'Cannot create a new release for this version' }
-          gh release create v1.14.9 --latest --target $env:GITHUB_SHA --title 'GameDock 1.14.9' --notes-file RELEASE-1.14.9.md dist/1.14.9/GameDock-Setup-1.14.9.exe dist/1.14.9/GameDock-1.14.9-source.zip dist/1.14.9/SHA256SUMS.txt
+          gh release create v1.14.9 --latest --target $env:GITHUB_SHA --title 'GameDock 1.14.9' --notes-file docs/releases/RELEASE-1.14.9.md dist/1.14.9/GameDock-Setup-1.14.9.exe dist/1.14.9/GameDock-1.14.9-source.zip dist/1.14.9/SHA256SUMS.txt
           if ($LASTEXITCODE) { throw 'Release failed' }
