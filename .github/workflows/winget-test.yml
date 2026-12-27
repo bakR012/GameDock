@@ -59,10 +59,10 @@ jobs:
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
           foreach ($mode in @('silent','default')) {
             if (Test-Path $key) { throw 'Runner not clean' }
-            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs','--source','winget')
+            $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs','--dependency-source','winget')
             if ($mode -eq 'silent') { $flags += '--silent' }
             $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
-            $finished = $p.WaitForExit(30000)
+            $finished = $p.WaitForExit(18000)
             if (!$finished) {
               Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
               $ui=[System.Windows.Automation.AutomationElement]
