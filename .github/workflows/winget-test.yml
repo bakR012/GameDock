@@ -59,12 +59,17 @@ jobs:
             $flags = @('install','--manifest',$root,'--disable-interactivity','--verbose-logs')
             if ($mode -eq 'silent') { $flags += '--silent' }
             $p = Start-Process winget -ArgumentList $flags -NoNewWindow -PassThru
-            $finished = $p.WaitForExit(120000)
+            $finished = $p.WaitForExit(25000)
+            if (!$finished) {
+              Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'GameDock|winget' } | Select-Object Name,CommandLine | Format-List
+              Get-Process | Where-Object MainWindowTitle | Select-Object Name,MainWindowTitle | Format-List
+              Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content -Tail 15
+            }
             Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter '*.log' -ErrorAction SilentlyContinue | Select-String 'Installer args:|Installer failed' | ForEach-Object { $_.Line }
             if (!$finished -or $p.ExitCode -ne 0) { throw "Install failed ($mode) $($p.ExitCode)" }
             $app = Get-ItemProperty $key
             if ($app.DisplayVersion -ne '1.15.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
-            winget uninstall --name GameDock --exact --silent --disable-interactivity
+            winget uninstall --name GameDock --exact --silent --disable-interactivity --source winget
             if ($LASTEXITCODE -or (Test-Path $key)) { throw 'Uninstall failed' }
             Write-Host "Passed $mode install and silent removal"
           }
