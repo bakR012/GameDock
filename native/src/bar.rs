@@ -1,4 +1,6 @@
 use super::*;
+#[path = "orbit.rs"]
+pub(crate) mod orbit;
 use windows_sys::Win32::UI::Controls::*;
 
 #[derive(Default)]
@@ -12,6 +14,7 @@ pub struct Bar {
     anim: bool,
     motion: bool,
     tank: Tank,
+    orbit: Option<Box<orbit::Live>>,
     selected: usize,
     offset: f64,
     target: f64,
@@ -339,6 +342,9 @@ impl Bar {
         {
             return -2;
         }
+        if let Some(o) = &self.orbit {
+            return o.hit(point);
+        }
         let pos = self.along(point) - self.pad() - self.access;
         if pos < 0 {
             return if self.tray { -2 } else { -1 };
@@ -353,6 +359,9 @@ impl Bar {
         i
     }
     pub fn gap(&self, p: POINT, n: usize) -> usize {
+        if let Some(o) = &self.orbit {
+            return o.gap(p).min(n);
+        }
         let idx =
             (self.along(p) - self.access - self.pad() + self.offset.round() as i32 + self.step / 2)
                 .div_euclid(self.step.max(1));
@@ -378,6 +387,10 @@ impl Bar {
             return;
         }
         self.pointer = Some(p);
+        if self.orbital() {
+            self.gap = Some(self.gap(p, n));
+            return;
+        }
         let dir = self.scroll_direction(p, n);
         if dir == 0 {
             self.edge_scroll = None
@@ -399,6 +412,9 @@ impl Bar {
     }
     pub fn hover_at(&mut self, i: i32) {
         self.hover = i;
+        if self.orbital() {
+            return;
+        }
         if i >= 0 {
             self.selected = self.first + i as usize
         }
@@ -451,6 +467,10 @@ impl Bar {
         );
     }
     pub fn scroll(&mut self, data: &bridge::Library, delta: i32) {
+        if let Some(o) = &mut self.orbit {
+            o.spin(-(delta as f64) / 120.);
+            return;
+        }
         let max = (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
         self.target = (self.target - self.step as f64 * delta as f64 / 120.).clamp(0., max);
         if self.offset != self.target {
@@ -459,6 +479,9 @@ impl Bar {
         }
     }
     pub fn tick(&mut self, data: &bridge::Library) -> bool {
+        if self.orbital() {
+            return self.orbit_step(data);
+        }
         let now = Instant::now();
         let mut draw = false;
         if let Some((dir, next)) = self.edge_scroll
@@ -561,6 +584,10 @@ impl Bar {
 
             self.dpi = dock_dpi(GetDpiForWindow(self.hwnd) as i32, setting("DockSize", 2));
             self.anim = animations();
+            if let themes::Skin::Orbit(pack) = self.skin.as_ref() {
+                return self.fit_orbit(data, area, *pack, offscreen);
+            }
+            self.orbit = None;
             self.motion = self.anim && preference("ReefMotion", true);
             self.colour = paint_for(self.light, panel::accent());
             self.light = self.light && setting("Theme", 3) == 3;
@@ -658,6 +685,9 @@ impl Bar {
     pub fn paint(&self, data: &bridge::Library) {
         if self.width <= 0 || self.height <= 0 {
             return;
+        }
+        if let Some(o) = &self.orbit {
+            return o.show(self.hwnd);
         }
         self.render(data).upload(self.hwnd);
     }

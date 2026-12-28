@@ -5,7 +5,7 @@
 <h3 align="center" dir="rtl">كل ألعابك في شريط واحد</h3>
 <p align="center" dir="rtl">افتح ألعابك من مكتبات مختلفة واجمع معها اختصاراتك المفضلة.<br>تطبيق مجاني ومفتوح المصدر، مبني بلغة Rust لويندوز 64 بت.</p>
 
-<p align="center" dir="rtl"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe">تحميل لويندوز 64 بت ↓</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">أحدث إصدار</a>　·　<a href="guide.md#العربية">دليل الاستخدام</a></p>
+<p align="center" dir="rtl"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.1/GameDock-Setup-1.15.1.exe">تحميل لويندوز 64 بت ↓</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">أحدث إصدار</a>　·　<a href="guide.md#العربية">دليل الاستخدام</a></p>
 
 <p align="center"><a href="https://github.com/bakR012/GameDock/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/bakR012/GameDock?label=release&amp;color=69cbe8"></a> <a href="https://github.com/bakR012/GameDock/releases"><img alt="Release asset downloads" src="https://img.shields.io/github/downloads/bakR012/GameDock/total?label=downloads&amp;color=70d9bb"></a> <a href="https://github.com/bakR012/GameDock/actions/workflows/release.yml"><img alt="Windows build" src="https://img.shields.io/github/actions/workflow/status/bakR012/GameDock/release.yml?label=windows"></a> <a href="https://github.com/bakR012/GameDock/blob/main/LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-aeb7ef"></a></p>
 
@@ -36,6 +36,9 @@
 ## اختر مظهرك
 
 المظهر الأساسي مجاني ويتبع لون ويندوز إذا اخترت ذلك. عاين المظاهر المدفوعة الاختيارية من «المظهر» ثم «متجر المظاهر».
+
+**[Black Hole](https://bakr012.itch.io/gamedock-black-hole) · $4.99**  
+حرّك ألعابك على مدار مضيء بعجلة الفأرة. اختر لون القرص وخيوط الضوء، وحدّد إن كان القرص يدور وحده أو مع الأيقونات عند الخمول.
 
 | [Pixel Forge](https://bakr012.itch.io/gamedock-pixel-forge) · $1.00 | [AquaDrift](https://bakr012.itch.io/gamedock-aquadrift) · $1.99 |
 | ---: | ---: |

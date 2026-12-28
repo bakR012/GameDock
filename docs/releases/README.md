@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.15.1](RELEASE-1.15.1.md) | Black Hole and an orbital dock | مظهر Black Hole وشريط الألعاب المداري |
 | [1.15.0](RELEASE-1.15.0.md) | Silent setup for package managers | التثبيت الصامت لمديري الحزم |
 | [1.14.9](RELEASE-1.14.9.md) | Brightness and scrolling game profiles | السطوع وتمرير قائمة الألعاب |
 | [1.14.8](RELEASE-1.14.8.md) | Overlay placement and update notifications | مواضع شريط الأداء وتنبيهات التحديث |

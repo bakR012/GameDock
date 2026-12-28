@@ -38,6 +38,15 @@ pub const CATALOG: &[Listing] = &[
         price: "$1.00",
         url: "https://bakr012.itch.io/gamedock-pixel-forge",
     },
+    Listing {
+        title: "Black Hole",
+        description: [
+            "Orbit your games around a glowing pixel disk",
+            "ألعابك في مدار من البكسلات المتوهّجة",
+        ],
+        price: "$4.99",
+        url: "https://bakr012.itch.io/gamedock-black-hole",
+    },
 ];
 pub fn purchase_url(id: u32) -> Option<&'static str> {
     let entry = CATALOG.get(id as usize)?;
@@ -111,6 +120,7 @@ pub enum Skin {
     Standard,
     Aqua(Image),
     Forge([u32; 15]),
+    Orbit(bar::orbit::Palette),
 }
 pub(crate) fn read_pack(bytes: &[u8]) -> Option<(u32, Skin)> {
     if bytes.len() <= 72 || bytes.len() > 2_000_000 || &bytes[..7] != b"GDTHM01" {
@@ -140,6 +150,7 @@ pub(crate) fn read_pack(bytes: &[u8]) -> Option<(u32, Skin)> {
             }
             Some((2, Skin::Forge(rgb)))
         }
+        3 => bar::orbit::Palette::decode(&body[8..]).map(|p| (3, Skin::Orbit(p))),
         _ => None,
     }
 }
@@ -240,6 +251,7 @@ mod tests {
         for (id, slug, price) in [
             (1, "gamedock-aquadrift", "$1.99"),
             (2, "gamedock-pixel-forge", "$1.00"),
+            (3, "gamedock-black-hole", "$4.99"),
         ] {
             assert_eq!(
                 purchase_url(id).unwrap(),

@@ -949,7 +949,8 @@ fn main() {
         if hook.is_null() {
             SetTimer(h, 1, 1500, None);
         }
-        let mut animating = false;
+        let mut animating = 0u32;
+        let mut orbit_x = 0;
         if probe {
             SetTimer(h, 6, 30000, None);
         } else {
@@ -1007,6 +1008,10 @@ fn main() {
                         3 => {
                             for b in &mut bars {
                                 if IsWindowVisible(b.hwnd) != 0 {
+                                    if b.orbital() {
+                                        b.orbit_step(&data);
+                                        continue;
+                                    }
                                     b.step_reef();
                                     b.paint(&data)
                                 }
@@ -1024,7 +1029,9 @@ fn main() {
                                 ReleaseCapture();
                             }
                             for bar in &mut bars {
-                                running |= bar.tick(&data)
+                                if !bar.orbital() || IsWindowVisible(bar.hwnd) != 0 {
+                                    running |= bar.tick(&data)
+                                }
                             }
                             if !running && !dragging {
                                 KillTimer(h, 8);
@@ -1177,6 +1184,19 @@ fn main() {
                             };
                             TrackMouseEvent(&mut tr);
                         }
+                        if let Some((start, _, origin)) = pressed
+                            && start < 0
+                            && action == HOVER
+                            && b.orbital()
+                            && (dragging || (p.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG))
+                        {
+                            dragging = true;
+                            b.spin_orbit(p.x - orbit_x);
+                            orbit_x = p.x;
+                            SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                            SetTimer(h, 8, 15, None);
+                            continue;
+                        }
                         if let Some((s, idx, origin)) = pressed
                             && s >= 0
                             && idx < data.games.len()
@@ -1205,6 +1225,7 @@ fn main() {
                     }
                     DOWN => {
                         dragging = false;
+                        orbit_x = p.x;
                         pressed = Some((at, item, p));
                         continue;
                     }
@@ -1212,6 +1233,11 @@ fn main() {
                         if let Some((start, from, _)) = pressed.take() {
                             b.drag(None);
                             SetTimer(h, 8, 15, None);
+                            if dragging && start < 0 && b.orbital() {
+                                dragging = false;
+                                b.align_orbit();
+                                continue;
+                            }
                             if dragging && start >= 0 {
                                 dragging = false;
                                 if GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
@@ -1256,7 +1282,7 @@ fn main() {
                                         panel::open(1)
                                     }
                                 } else if at == -1 {
-                                    panel::open(0)
+                                    panel::open(if b.orbital() { 3 } else { 0 })
                                 } else if let Some(entry) = data.games.get(item)
                                     && let Some(other) = entry.conflict.as_ref()
                                 {
@@ -1313,7 +1339,7 @@ fn main() {
                                         )
                                     }
                                 }
-                            } else if start >= 0 && at >= 0 {
+                            } else if start >= 0 && at >= 0 && !b.orbital() {
                                 data.reorder(from, item);
                                 counter::position::sync(&data);
                                 place(&mut bars, &data, probe);
@@ -1327,6 +1353,8 @@ fn main() {
                     ALT => {
                         if at >= 0 && item < data.games.len() {
                             item_menu(msg.hwnd, &data, item, en)
+                        } else if b.orbital() && at == -1 {
+                            panel::open(3)
                         } else {
                             menu(en)
                         }
@@ -1366,15 +1394,22 @@ fn main() {
                             active_tray = false;
                         }
                     }
-                    let animate = !game
-                        && visible
-                        && matches!(*bars[0].skin, themes::Skin::Aqua(_))
+                    let animate = if game || !visible {
+                        0
+                    } else if bars[0].idle_orbit() {
+                        32
+                    } else if matches!(*bars[0].skin, themes::Skin::Aqua(_))
                         && preference("ReefMotion", true)
-                        && bar::animations();
+                        && bar::animations()
+                    {
+                        40
+                    } else {
+                        0
+                    };
                     if animate != animating {
                         animating = animate;
-                        if animate {
-                            SetTimer(h, 3, 40, None);
+                        if animate > 0 {
+                            SetTimer(h, 3, animate, None);
                         } else {
                             KillTimer(h, 3);
                         }

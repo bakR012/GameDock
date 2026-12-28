@@ -5,7 +5,7 @@
 <h3 align="center">Your games, one dock.</h3>
 <p align="center">Launch games from different libraries and your own shortcuts in one place.<br>Free and open source. Built in Rust for Windows x64.</p>
 
-<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.0/GameDock-Setup-1.15.0.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
+<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.1/GameDock-Setup-1.15.1.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
 
 <p align="center"><a href="https://github.com/bakR012/GameDock/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/bakR012/GameDock?label=release&amp;color=69cbe8"></a> <a href="https://github.com/bakR012/GameDock/releases"><img alt="Release asset downloads" src="https://img.shields.io/github/downloads/bakR012/GameDock/total?label=downloads&amp;color=70d9bb"></a> <a href="https://github.com/bakR012/GameDock/actions/workflows/release.yml"><img alt="Windows build" src="https://img.shields.io/github/actions/workflow/status/bakR012/GameDock/release.yml?label=windows"></a> <a href="https://github.com/bakR012/GameDock/blob/main/LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-aeb7ef"></a></p>
 
@@ -36,6 +36,9 @@ The overlay starts off. Preview readings and display levels above are examples. 
 ## Choose a look
 
 **Standard** comes free with GameDock and can follow your Windows accent colour. Preview the optional paid themes in **Appearance → Theme store**.
+
+**[Black Hole](https://bakr012.itch.io/gamedock-black-hole) · $4.99**  
+Spin a ring of games with the mouse wheel. Choose a glowing disk, colour the light trails and decide whether just the disk or the entire orbit turns while idle.
 
 | [AquaDrift](https://bakr012.itch.io/gamedock-aquadrift) · $1.99 | [Pixel Forge](https://bakr012.itch.io/gamedock-pixel-forge) · $1.00 |
 | :--- | :--- |

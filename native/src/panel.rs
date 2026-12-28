@@ -5,7 +5,8 @@ use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 580;
-const STORE_ROWS: usize = 3;
+const STORE_ROWS: usize = 4;
+const CARD_IDS: [u32; 4] = [50, 51, 52, 57];
 const PREVIEW_Y: i32 = 213;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
@@ -233,6 +234,8 @@ struct Ui {
     next_expiry: Option<u64>,
     store: bool,
     preview_row: Option<u32>,
+    orbit_tab: Option<usize>,
+    orbit_view: Option<Box<orbit_ui::View>>,
     owned_only: bool,
     store_page: usize,
     samples: Vec<StoreSample>,
@@ -1045,13 +1048,13 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.15.0  ·  bakR",
+            "v1.15.1  ·  bakR",
             12,
             false,
             self.muted(),
             false,
         );
-        let nested = self.subpage != Subpage::Home;
+        let nested = self.subpage != Subpage::Home || self.orbit_editor();
         if nested {
             let bg = if self.hot == 46 {
                 self.surface(46, false)
@@ -1077,7 +1080,9 @@ impl Ui {
                 if nested { 340 } else { 390 },
                 76,
             ],
-            if self.page == 3 && (self.store || self.preview_row.is_some()) {
+            if self.orbit_editor() {
+                "Black Hole"
+            } else if self.page == 3 && (self.store || self.preview_row.is_some()) {
                 self.t("Theme store", "متجر المظاهر")
             } else if nested && self.subpage == Subpage::Minecraft {
                 "Minecraft"
@@ -1127,6 +1132,10 @@ impl Ui {
             self.fg(),
             true,
         );
+        if self.orbit_editor() {
+            self.orbit_custom(dc);
+            return;
+        }
         if self.page == 3 && (self.store || self.preview_row.is_some()) {
             self.start = 74;
             self.limit = 0;
@@ -1993,7 +2002,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.15.0");
+        self.label(dc, y + 1, "GameDock  1.15.1");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -2100,6 +2109,9 @@ impl Ui {
         }
     }
     fn preview_rect(&self) -> RECT {
+        if self.orbit_open() {
+            return self.orbit_rect();
+        }
         let (y, h) = self.preview_layout();
         let left = self.dim(self.x(222, 586));
         let top = self.dim(y);
@@ -2111,6 +2123,9 @@ impl Ui {
         }
     }
     fn preview_layout(&self) -> (i32, i32) {
+        if self.orbit_editor() {
+            return (77, 169);
+        }
         if self.preview_row.is_some() {
             (136, 146)
         } else {
@@ -2134,6 +2149,9 @@ impl Ui {
         );
     }
     fn preview_pixels(&mut self, w: i32, h: i32) -> Vec<u32> {
+        if self.scene == 3 {
+            return self.orbit_pixels(w, h);
+        }
         let (v, p) = self.look_values();
         let key = self.scene * 100 + v * 10 + p;
         if self.preview.as_ref().is_none_or(|item| item.0 != key) {
@@ -2279,6 +2297,7 @@ impl Ui {
 
     fn appearance_accent(&self, scene: u32) -> u32 {
         match scene {
+            3 => 0xffb260,
             1 => {
                 if self.light {
                     0x006e8a
@@ -2490,6 +2509,7 @@ impl Ui {
     }
     fn store_ids(&self) -> Vec<usize> {
         (1..themes::CATALOG.len())
+            .rev()
             .chain([0])
             .filter(|&id| !self.owned_only || self.owned[id])
             .collect()
@@ -2511,6 +2531,10 @@ impl Ui {
     fn set_owned(&mut self, owned: [bool; themes::CATALOG.len()]) {
         if self.owned != owned {
             self.owned = owned;
+            self.orbit_view = None;
+            if !owned[3] {
+                self.orbit_tab = None
+            }
             if !self.store && self.preview_row.is_none() && !owned[self.scene as usize] {
                 self.pick_theme(self.active());
             }
@@ -2525,6 +2549,8 @@ impl Ui {
         }
     }
     fn pick_theme(&mut self, scene: u32) {
+        self.orbit_tab = None;
+        self.orbit_view = None;
         self.store = false;
         self.preview_row = None;
         self.samples.clear();
@@ -2537,6 +2563,8 @@ impl Ui {
         self.focus = 0;
     }
     fn browse(&mut self) {
+        self.orbit_tab = None;
+        self.orbit_view = None;
         self.store = true;
         let row = self.preview_row.take();
         self.look_more = false;
@@ -2569,7 +2597,7 @@ impl Ui {
         }
         let x = self.dim(self.x(221, SW));
         let y = self.dim(y);
-        let (w, h) = (self.dim(SW), self.dim(SH));
+        let (w, h) = (self.dim(SW), self.dim(82));
         if let Some(image) = self.samples.iter_mut().find(|s| s.id == id) {
             bitmap(dc, x, y, w, h, SW, SH, image.on(background));
         }
@@ -2644,19 +2672,19 @@ impl Ui {
             .take(STORE_ROWS)
             .enumerate()
         {
-            let y = 166 + pos as i32 * 131;
-            let cmd = 50 + pos as u32;
+            let y = 162 + pos as i32 * 102;
+            let cmd = CARD_IDS[pos];
             let item = &themes::CATALOG[id];
             let c = if self.hot == cmd {
                 self.surface(cmd, false)
             } else {
                 self.card()
             };
-            self.tile(dc, cmd, [X, y, W, 120], false, c);
-            self.sample(dc, id, y + 14, self.tile_fill(cmd, c));
+            self.tile(dc, cmd, [X, y, W, 96], false, c);
+            self.sample(dc, id, y + 7, self.tile_fill(cmd, c));
             self.text(
                 dc,
-                [505, y + 12, 270, 29],
+                [505, y + 4, 270, 28],
                 self.theme_name(id),
                 18,
                 true,
@@ -2665,7 +2693,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [505, y + 43, 283, 22],
+                [505, y + 31, 295, 21],
                 item.description[usize::from(!self.en)],
                 13,
                 false,
@@ -2682,10 +2710,10 @@ impl Ui {
             } else {
                 (item.price, self.appearance_accent(id as u32))
             };
-            self.box_at(dc, 505, y + 76, 83, 29, 12, mix(c, tint, 14));
+            self.box_at(dc, 505, y + 57, 83, 29, 12, mix(c, tint, 14));
             self.text(
                 dc,
-                [505, y + 76, 83, 29],
+                [505, y + 57, 83, 29],
                 badge,
                 if self.owned[id] { 13 } else { 16 },
                 true,
@@ -2694,7 +2722,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [687, y + 74, 89, 33],
+                [687, y + 55, 89, 33],
                 self.t("Preview", "معاينة"),
                 13,
                 false,
@@ -2703,7 +2731,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [776, y + 74, 22, 33],
+                [776, y + 55, 22, 33],
                 if self.en { "\u{e76c}" } else { "\u{e76b}" },
                 12,
                 false,
@@ -2861,6 +2889,9 @@ impl Ui {
             ),
             (88, 703, 104, "\u{e8b5}", self.t("Import", "استيراد")),
         ] {
+            if self.scene == 3 && id == 87 {
+                continue;
+            }
             self.tile(dc, id, [x, y, w, 32], false, self.surface(id, false));
             self.text(
                 dc,
@@ -2930,7 +2961,7 @@ impl Ui {
             },
         )
     }
-    fn slide_to(&self, id: u32, x: i32) {
+    fn slide_to(&mut self, id: u32, x: i32) {
         if self.page == 3 && (self.store || self.preview_row.is_some()) {
             return;
         }
@@ -2939,6 +2970,9 @@ impl Ui {
         let dx = (self.x(x, 0) - start).clamp(0, span) as u32;
         let n = min + (dx * (max - min) + span as u32 / 2) / span as u32;
         if v != n {
+            if matches!(id, 26 | 27) {
+                self.orbit_view = None;
+            }
             bridge::set(&key, n);
             post(APPLY)
         }
@@ -3070,6 +3104,45 @@ impl Ui {
         let y = 387 - self.offset;
         let (v, p) = self.look_values();
         let mut end = match self.scene {
+            3 => {
+                self.tile(dc, 601, [X, y, W, 56], false, self.surface(601, false));
+                self.text(
+                    dc,
+                    [X + 14, y, 26, 56],
+                    "\u{e713}",
+                    18,
+                    false,
+                    self.appearance_accent(3),
+                    true,
+                );
+                self.text(
+                    dc,
+                    [X + 50, y, 410, 56],
+                    self.t("Customize Black Hole", "تخصيص Black Hole"),
+                    16,
+                    true,
+                    self.fg(),
+                    false,
+                );
+                self.text(
+                    dc,
+                    [X + W - 42, y, 26, 56],
+                    if self.en { "\u{e76c}" } else { "\u{e76b}" },
+                    14,
+                    false,
+                    self.muted(),
+                    true,
+                );
+                self.label(
+                    dc,
+                    y + 64,
+                    self.t(
+                        "Spin with the wheel or drag the disk. Drag an icon to reorder it.",
+                        "مرّر العجلة أو اسحب القرص لتدويره. اسحب الأيقونة لتغيير ترتيبها.",
+                    ),
+                );
+                y + 90
+            }
             0 => {
                 let ix = (setting("Theme", 3).min(3) + 1) % 4;
                 self.choices(
@@ -3518,7 +3591,12 @@ impl Ui {
                 self.scan();
                 return;
             }
+            601..=770 if self.orbit_open() => {
+                self.orbit_actions(id);
+                return;
+            }
             46 => {
+                self.orbit_tab = None;
                 self.open_subpage(Subpage::Home);
                 self.offset = 0;
                 return;
@@ -3566,6 +3644,7 @@ impl Ui {
                 return;
             }
             110..=113 => {
+                self.orbit_view = None;
                 let slider = if id <= 111 { 27 } else { 26 };
                 let (key, n, min, max) = self.slide_info(slider);
                 let next = if id.is_multiple_of(2) {
@@ -3578,8 +3657,9 @@ impl Ui {
                 }
                 set(&key, next)
             }
-            50..=52 if self.store => {
-                let pos = self.store_page * STORE_ROWS + (id - 50) as usize;
+            50..=52 | 57 if self.store => {
+                let pos =
+                    self.store_page * STORE_ROWS + CARD_IDS.iter().position(|v| *v == id).unwrap();
                 if let Some(scene) = self.store_ids().get(pos).copied() {
                     let keyboard = self.focus != 0;
                     self.pick_theme(scene as u32);
@@ -3671,7 +3751,7 @@ impl Ui {
                 self.colour = id - 84;
                 return;
             }
-            87 if self.can_add_theme() => {
+            87 if self.can_add_theme() && self.scene != 3 => {
                 let Some(scene) = license::show(h, self.en) else {
                     return;
                 };
@@ -4074,12 +4154,10 @@ fn sync_timer(h: HWND, u: &Ui) {
         KillTimer(h, 7);
         if u.page == 3
             && !u.store
-            && u.scene == 1
-            && u.reef_controls().1
-            && bar::animations()
+            && (u.scene == 3 || (u.scene == 1 && u.reef_controls().1 && bar::animations()))
             && IsIconic(h) == 0
         {
-            SetTimer(h, 7, 40, None);
+            SetTimer(h, 7, if u.scene == 3 { 24 } else { 40 }, None);
         }
     }
 }
@@ -4164,7 +4242,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                     let small = !fresh
                                         && u.page == 3
                                         && !u.store
-                                        && u.scene == 1
+                                        && matches!(u.scene, 1 | 3)
                                         && u.menu == 0
                                         && rect.left >= preview.left
                                         && rect.top >= preview.top
@@ -4193,6 +4271,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_APP + 70 && ui.subpage == Subpage::Performance && ui.menu == 0 {
             ui.reload_choices()
         }
+        if m == WM_APP + 70 && ui.page == 3 {
+            ui.orbit_view = None;
+            ui.samples.clear();
+        }
         if m == WM_APP + 70 && ui.page == 5 && !display_ui::slider(ui.down) {
             ui.displays = brightness::list()
         }
@@ -4204,6 +4286,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             .rev()
             .find(|b| (ui.menu == 0 || b.id >= 999) && b.contains(x, y))
             .map_or(0, |b| b.id);
+        if m == WM_LBUTTONUP
+            && ui.down == 606
+            && let Some(v) = ui.orbit_view.as_mut()
+        {
+            v.renderer.settle();
+        }
+        if ui.orbit_open() && matches!(m, WM_MOUSEMOVE | WM_LBUTTONDOWN | 0x02a3) {
+            if m == 0x02a3 {
+                ui.orbit_pointer(-1, -1)
+            } else {
+                ui.orbit_pointer(x, y)
+            }
+        }
         let mut redraw = true;
         match m {
             WM_LBUTTONDOWN if y < 76 && hit == 0 && ui.menu == 0 => {
@@ -4261,6 +4356,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.scroll_choices((w >> 16) as i16 as i32)
                 }
             }
+            WM_MOUSEWHEEL if ui.orbit_open() => {
+                ui.orbit_spin(-((w >> 16) as i16 as f64) / 120.);
+            }
             WM_MOUSEWHEEL => {
                 ui.menu = 0;
                 let d = (w >> 16) as i16 as i32;
@@ -4312,7 +4410,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 sync_timer(h, &ui);
             }
             WM_TIMER => {
-                if ui.page == 3 && !ui.store && ui.scene == 1 {
+                if ui.page == 3 && !ui.store && matches!(ui.scene, 1 | 3) {
                     ui.tick = (ui.tick + 1) % 2_000_000;
                     let r = ui.preview_rect();
                     InvalidateRect(h, &r, 0);
@@ -4331,6 +4429,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     if ui.page == 5 && display_ui::slider(ui.focus) =>
                 {
                     ui.step_light(ui.focus, w as u16)
+                }
+                VK_ESCAPE if ui.orbit_editor() => {
+                    ui.orbit_tab = None;
+                    ui.focus = 0;
                 }
                 VK_ESCAPE if ui.subpage != Subpage::Home => {
                     ui.open_subpage(Subpage::Home);
@@ -4644,10 +4746,11 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for shot in 0..27 {
+            for shot in 0..33 {
                 let i = match shot {
                     18..=20 | 22..=26 => 0,
                     21 => 2,
+                    27..=32 => 3,
                     _ => shot,
                 };
                 ui.open_subpage(match shot {
@@ -4730,10 +4833,23 @@ pub fn check() {
                     11 => [0, 0, 1, 1],
                     _ => [0; 4],
                 };
+                ui.orbit_tab = None;
+                ui.orbit_view = None;
+                if shot >= 27 {
+                    ui.scene = 3;
+                    ui.owned[3] = shot != 27;
+                    ui.preview_row = (shot == 27).then_some(50);
+                    ui.orbit_tab = (shot >= 29).then(|| shot - 29);
+                }
                 ui.light = false;
                 ui.recolor();
                 surface.paint(&mut ui, None);
-                if ui.store {
+                if ui.orbit_editor() {
+                    for id in 610..=613 {
+                        assert!(ui.spots.iter().any(|s| s.id == id));
+                    }
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 87..=89)));
+                } else if ui.store {
                     assert_eq!(ui.limit, 0);
                     assert_eq!(ui.samples.len(), ui.store_ids().len().min(STORE_ROWS));
                     for id in [56, 120, 121] {
@@ -4765,7 +4881,7 @@ pub fn check() {
                     for id in [87, 88] {
                         assert_eq!(
                             ui.spots.iter().any(|s| s.id == id),
-                            !ui.owned[ui.scene as usize]
+                            !ui.owned[ui.scene as usize] && (id != 87 || ui.scene != 3)
                         );
                     }
                     assert_eq!(
@@ -4950,7 +5066,7 @@ mod surface_tests {
                     ui.set_owned(owned);
                     assert_eq!((ui.focus, ui.down, ui.hot), (0, 0, 0));
                     surface.paint(&mut ui, None);
-                    assert_eq!(has(&ui, 87), !owned[id]);
+                    assert_eq!(has(&ui, 87), !owned[id] && id != 3);
                     assert_eq!(has(&ui, 88), !owned[id]);
                     assert_eq!(has(&ui, 89), ui.scene != ui.active());
                     assert!(
@@ -5004,17 +5120,17 @@ mod surface_tests {
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 56));
             for i in 0..STORE_ROWS {
-                let id = 50 + i as u32;
+                let id = CARD_IDS[i];
                 for (hover, down, focus) in [(id, 0, 0), (id, id, 0), (0, 0, id), (0, 0, 0)] {
                     ui.hot = hover;
                     ui.down = down;
                     ui.focus = focus;
                     s.paint(&mut ui, None);
                     let x = ui.x(221, 266);
-                    let y = 180 + 131 * i as i32;
+                    let y = 169 + 102 * i as i32;
                     let pixel = |a: i32, b: i32| unsafe { *s.pixels.add((b * WIDTH + a) as usize) };
                     for px in [x, x + 265] {
-                        for py in [y, y + 91] {
+                        for py in [y, y + 81] {
                             assert_eq!(pixel(px, py), pixel(px, y - 3), "row {i}");
                         }
                     }
@@ -5031,7 +5147,7 @@ mod surface_tests {
             );
             assert_eq!(ui.preview_rect().top, 136);
             ui.act(h, 53);
-            ui.act(h, 52);
+            ui.act(h, 57);
             s.paint(&mut ui, None);
             assert_eq!(ui.scene, 0);
             assert!(
@@ -5069,7 +5185,7 @@ mod surface_tests {
         ui.act(h, 53);
         ui.act(h, 120);
         ui.act(h, 50);
-        assert_eq!(ui.scene, 1);
+        assert_eq!(ui.scene, 3);
         ui.act(h, 56);
         assert_eq!(ui.scene, active);
         assert!(!ui.store);
@@ -5163,3 +5279,5 @@ mod surface_tests {
         }
     }
 }
+#[path = "orbit_ui.rs"]
+pub(crate) mod orbit_ui;

@@ -25,6 +25,7 @@
 !/native/setup/
 !/native/setup/main.rs
 !/native/src/*.rs
+/native/src/orbit_host.rs
 !/native/src/license/
 !/native/src/license/keys.rs
 !/native/src/license/prompt.rs
