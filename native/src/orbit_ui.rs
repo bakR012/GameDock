@@ -11,46 +11,15 @@ pub(super) struct View {
     last_x: i32,
     animate: bool,
 }
-fn games() -> bridge::Library {
+fn preview_games(choices: Vec<position::Choice>) -> bridge::Library {
     let mut d = bridge::Library::default();
-    for g in position::games().into_iter().skip(1) {
+    // The first choice is the default placement. An empty dock shows the disk alone.
+    for g in choices.into_iter().skip(1) {
         d.games.push(bridge::Entry {
             image: g.icon,
             name: g.name,
             ..Default::default()
         })
-    }
-    if d.games.is_empty() {
-        // Small original pixel glyphs keep an empty library's store useful.
-        for (id, shape) in [
-            [0x18, 0x3c, 0x7e, 0xff, 0x18, 0x18, 0x3c, 0x7e],
-            [0x3c, 0x7e, 0xdb, 0xff, 0xff, 0xa5, 0x81, 0x00],
-            [0x66, 0xff, 0xff, 0xff, 0x7e, 0x3c, 0x18, 0x00],
-            [0x18, 0x3c, 0x7e, 0xff, 0xff, 0x7e, 0x3c, 0x18],
-            [0x00, 0x3c, 0x7e, 0x7c, 0x70, 0x7c, 0x3e, 0x00],
-            [0x18, 0x3c, 0x3c, 0x5a, 0x7e, 0xff, 0x42, 0x18],
-            [0x00, 0x7e, 0xdb, 0x81, 0x81, 0xdb, 0x7e, 0x00],
-            [0x08, 0x18, 0x38, 0x7e, 0x1c, 0x18, 0x10, 0x00],
-            [0x24, 0x24, 0x7e, 0xdb, 0xff, 0x3c, 0x24, 0x42],
-        ]
-        .iter()
-        .enumerate()
-        {
-            let mut image = vec![0; 4096];
-            for y in 0..32 {
-                for x in 0..32 {
-                    if shape[y / 4] & (128 >> (x / 4)) != 0 {
-                        let color = mix(COLORS[id % 5], 0xffffff, 50 - y as u32);
-                        let pos = (32 * y + x) * 4;
-                        image[pos..pos + 4].copy_from_slice(&(color | 0xff000000).to_le_bytes());
-                    }
-                }
-            }
-            d.games.push(bridge::Entry {
-                image,
-                ..Default::default()
-            });
-        }
     }
     d
 }
@@ -98,7 +67,7 @@ impl Ui {
                 } else {
                     Style::default()
                 };
-                let games = games();
+                let games = preview_games(position::games());
                 let renderer = Live::new(style, games.games.len(), width, pack);
                 View {
                     games,
@@ -596,4 +565,24 @@ impl DockSurface {
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), p.pixels, src.len()) }
         p.show(hwnd, None)
     }
+}
+
+#[test]
+fn preview_only_shows_real_dock_entries() {
+    let empty = preview_games(vec![position::Choice::default()]);
+    assert!(empty.games.is_empty());
+    let style = Style::default();
+    let mut live = Live::new(style, 0, 568, None);
+    live.spin(1.0);
+    live.step(&empty, None, true, false);
+    assert!(live.frame().0.iter().any(|&p| p >> 24 != 0));
+
+    let mut game = position::Choice::test("Game");
+    game.icon = [10, 40, 250, 255].repeat(1024);
+    let dock = preview_games(vec![position::Choice::default(), game.clone()]);
+    assert_eq!(dock.games.len(), 1);
+    assert_eq!(dock.games[0].name, game.name);
+    assert_eq!(dock.games[0].image, game.icon);
+    live.update(style, dock.games.len(), 568);
+    live.step(&dock, None, true, false);
 }
