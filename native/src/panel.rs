@@ -4954,7 +4954,13 @@ pub fn check() {
                     for (i, pct) in [Some(75), Some(38), None].into_iter().enumerate() {
                         ui.displays.push(brightness::Display {
                             id: i.to_string(),
-                            name: format!("Display {}", i + 1),
+                            number: (i + 1).to_string(),
+                            name: if en {
+                                ["Desk monitor", "Side monitor", "Projector"][i]
+                            } else {
+                                ["شاشة المكتب", "الشاشة الجانبية", "جهاز العرض"][i]
+                            }
+                            .into(),
                             percent: pct,
                             busy: false,
                             failed: false,

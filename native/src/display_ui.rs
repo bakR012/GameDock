@@ -153,13 +153,13 @@ impl Ui {
         {
             self.daylight = Some((shown, self.en, landscape(shown, self.en, self.bg())));
         }
+        let single;
         let heading = if total > 1 {
             self.t("All displays", "كل الشاشات")
         } else {
-            self.displays
-                .iter()
-                .find(|d| d.percent.is_some())
-                .map_or("", |d| d.name.as_str())
+            let display = self.displays.iter().find(|d| d.percent.is_some()).unwrap();
+            single = format!("{} · {}", display.number, display.name);
+            &single
         };
         bitmap(
             dc,
@@ -286,8 +286,8 @@ impl Ui {
         self.text(
             dc,
             [X + 18, y + 16, 32, 22],
-            &(id - ALL).to_string(),
-            12,
+            &m.number,
+            if m.number.len() >= 4 { 10 } else { 12 },
             true,
             ink,
             true,
@@ -549,6 +549,7 @@ mod tests {
         for (i, n) in [Some(40), None, Some(80)].into_iter().enumerate() {
             ui.displays.push(brightness::Display {
                 id: i.to_string(),
+                number: (i + 1).to_string(),
                 name: String::new(),
                 percent: n,
                 busy: false,

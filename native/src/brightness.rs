@@ -55,6 +55,8 @@ const THROTTLE: Duration = Duration::from_millis(45);
 #[derive(Clone)]
 pub struct Display {
     pub id: String,
+    // Presentation only. Device commands and saved levels use the stable id.
+    pub number: String,
     pub name: String,
     pub percent: Option<u32>,
     pub busy: bool,
@@ -569,17 +571,17 @@ fn discover(com: bool) -> Vec<Device> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Display");
             let model = edid_descriptor(&edid, 0xfc).unwrap_or_else(|| fallback.to_owned());
-            let name = if count > 1 {
-                format!("{number}.{} · {model}", i + 1)
+            let label = if count > 1 {
+                format!("{number}.{}", i + 1)
             } else {
-                format!("{number} · {model}")
+                number.to_owned()
             };
             // An ephemeral GDI number must never restore a different display's saved value.
             let persistent = !instance.is_empty();
             let id = if persistent {
                 identity(&instance, &edid)
             } else {
-                digest(&name)
+                digest(&format!("{label} · {model}"))
             };
             let measured = monitor.and_then(|(h, _)| probe(h));
             let (source, percent) =
@@ -587,7 +589,8 @@ fn discover(com: bool) -> Vec<Device> {
             out.push(Device {
                 row: Display {
                     id,
-                    name,
+                    number: label,
+                    name: model,
                     percent,
                     busy: false,
                     failed: false,
@@ -621,9 +624,17 @@ fn discover(com: bool) -> Vec<Device> {
     if com && out.iter().any(|d| d.row.percent.is_none() && d.persistent) {
         attach_wmi(&mut out)
     }
+    // EnumDisplayMonitors returns desktop order, which can be 2, 1.
+    out.sort_by_key(|d| display_order(&d.row.number));
     out
 }
-
+fn display_order(label: &str) -> (u32, u32) {
+    let (screen, panel) = label.split_once('.').unwrap_or((label, "0"));
+    (
+        screen.parse().unwrap_or(u32::MAX),
+        panel.parse().unwrap_or(0),
+    )
+}
 fn service() -> Option<IWbemServices> {
     unsafe {
         let locator: IWbemLocator =
@@ -859,6 +870,12 @@ mod tests {
         assert_ne!(identity(&path, &edid), before);
     }
     #[test]
+    fn screens_follow_windows_numbers_including_mirrored_panels() {
+        let mut ids = ["2.1", "10", "2.2", "1", "2.10"];
+        ids.sort_by_key(|s| display_order(s));
+        assert_eq!(ids, ["1", "2.1", "2.2", "2.10", "10"]);
+    }
+    #[test]
     #[ignore = "read-only diagnostic requiring physical display access"]
     fn probe_hardware() {
         let initialized = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) >= 0 };
@@ -870,8 +887,8 @@ mod tests {
                 Source::Unsupported => "unsupported",
             };
             println!(
-                "{} {source} level {:?}, stable identity {}",
-                d.row.name, d.row.percent, d.persistent
+                "{} · {} {source} level {:?}, stable identity {}",
+                d.row.number, d.row.name, d.row.percent, d.persistent
             );
         }
         drop(devices);

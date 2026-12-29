@@ -22,7 +22,7 @@ The script writes the installer, source archive and SHA-256 checksums under the 
 
 ## Release verification
 
-The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.15.4 build has no Windows publisher signature.
+The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.15.5 build has no Windows publisher signature.
 
 <details>
 <summary>Signing tests and publisher configuration</summary>
