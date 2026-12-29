@@ -2,8 +2,15 @@
 use super::*;
 
 const ALL: u32 = 500;
-const LEFT: i32 = X + 30;
-const TRACK: i32 = W - 60;
+const HERO: i32 = 142;
+const PRESETS: [u32; 4] = [25, 50, 75, 100];
+fn track(id: u32) -> (i32, i32) {
+    if id == ALL {
+        (X + 54, W - 108)
+    } else {
+        (X + 260, W - 352)
+    }
+}
 const FIRST: u32 = ALL + 1;
 const END: u32 = 899;
 
@@ -11,14 +18,15 @@ pub(super) fn slider(id: u32) -> bool {
     (ALL..=END).contains(&id)
 }
 
-fn value_at(en: bool, x: i32) -> u32 {
+fn value_at(id: u32, en: bool, x: i32) -> u32 {
     let p = if en { x } else { WIDTH - x };
-    (((p - LEFT).clamp(0, TRACK) * 100 + TRACK / 2) / TRACK) as u32
+    let (left, span) = track(id);
+    (((p - left).clamp(0, span) * 100 + span / 2) / span) as u32
 }
-
 impl Ui {
     pub(super) fn adjust_light(&mut self, id: u32, x: i32) {
-        self.apply_light(id, value_at(self.en, x))
+        self.stop_light();
+        self.apply_light(id, value_at(id, self.en, x))
     }
     pub(super) fn step_light(&mut self, id: u32, key: u16) {
         let Some((raw, _)) = self.read_level(id) else {
@@ -32,6 +40,7 @@ impl Ui {
             _ if (key == VK_RIGHT) == self.en => (raw + 1).min(100),
             _ => raw.saturating_sub(1),
         };
+        self.stop_light();
         self.apply_light(id, value);
     }
     fn read_level(&self, id: u32) -> Option<(u32, bool)> {
@@ -65,128 +74,286 @@ impl Ui {
             }
         }
     }
-    fn light_card(&mut self, dc: HDC, id: u32, y: i32) -> i32 {
-        let level = self.read_level(id);
-        let group = id == ALL;
-        let h = if level.is_some() { 92 } else { 70 };
+    pub(super) fn light_preset(&mut self, id: u32) {
+        let Some((current, _)) = self.read_level(ALL) else {
+            return;
+        };
+        let Some(&value) = PRESETS.get(id.wrapping_sub(171) as usize) else {
+            return;
+        };
+        self.glide_light(self.light_level(current), value);
+        // Only the final target goes to the worker. Interpolation is strictly visual.
+        self.apply_light(ALL, value);
+    }
+    fn brightness_track(&mut self, dc: HDC, id: u32, mid: i32, level: u32, tone: u32) {
+        let (left, span) = track(id);
         let focus = self.focus == id;
-        let bg = if group {
-            mix(self.card(), self.accent, 7)
+        let heat = if focus || self.down == id {
+            100
         } else {
-            self.card()
+            self.hover(id)
         };
-        if focus {
-            self.box_at(dc, X - 1, y - 1, W + 2, h + 2, 15, self.accent);
-        }
-        self.box_at(dc, X, y, W, h, 14, bg);
-        let screen = if group {
-            None
+        let n = (level.min(100) as i32 * span + 50) / 100;
+        self.spot(id, [left - 14, mid - 19, span + 28, 38]);
+        let thumb = left + n;
+        let r = if id == ALL { 4 } else { 3 };
+        self.box_at(
+            dc,
+            left,
+            mid - r,
+            span,
+            2 * r,
+            r,
+            if id == ALL { 0x46536d } else { 0x394252 },
+        );
+        self.box_at(dc, left, mid - r, n, 2 * r, r, tone);
+        let radius = if self.down == id {
+            8
         } else {
-            self.displays.get((id - FIRST) as usize)
+            (if id == ALL { 10 } else { 8 }) + (heat / 50) as i32
         };
-        let title = screen.map_or(self.t("All displays", "كل الشاشات"), |m| {
-            m.name.as_str()
-        });
-        let failed = screen.is_some_and(|m| m.failed);
-        let pending = screen.is_some_and(|m| m.busy);
-        let ink = if group { self.accent } else { self.fg() };
-        if group {
-            self.text(
+        if heat > 0 {
+            let a = radius + 4;
+            self.box_at(
                 dc,
-                [X + 16, y + 8, 30, 34],
-                "\u{e706}",
-                22,
-                false,
-                ink,
-                true,
-            )
-        } else {
-            self.box_at(dc, X + 18, y + 16, 25, 16, 3, self.muted());
-            self.box_at(dc, X + 19, y + 17, 23, 14, 2, bg);
-            self.box_at(dc, X + 26, y + 34, 9, 2, 1, self.muted());
-            self.text(
-                dc,
-                [X + 17, y + 15, 27, 17],
-                &(id - ALL).to_string(),
-                11,
-                true,
-                ink,
-                true,
+                thumb - a,
+                mid - a,
+                2 * a,
+                2 * a,
+                a,
+                mix(0x263244, tone, heat * 33 / 100),
             );
         }
+        self.box_at(
+            dc,
+            thumb - radius,
+            mid - radius,
+            2 * radius,
+            2 * radius,
+            radius,
+            0xf8faff,
+        );
+        let a = radius - 4;
+        self.box_at(
+            dc,
+            thumb - a,
+            mid - a,
+            2 * a,
+            2 * a,
+            a,
+            if focus { 0x245280 } else { tone },
+        );
+    }
+    fn master(&mut self, dc: HDC, y: i32, total: usize, pct: u32, mixed: bool) -> i32 {
+        let shown = self.light_level(pct);
+        if self
+            .daylight
+            .as_ref()
+            .is_none_or(|(v, en, _)| *v != shown || *en != self.en)
+        {
+            self.daylight = Some((shown, self.en, landscape(shown, self.en, self.bg())));
+        }
+        let heading = if total > 1 {
+            self.t("All displays", "كل الشاشات")
+        } else {
+            self.displays
+                .iter()
+                .find(|d| d.percent.is_some())
+                .map_or("", |d| d.name.as_str())
+        };
+        bitmap(
+            dc,
+            self.dim(self.x(X, W)),
+            self.dim(y),
+            self.dim(W),
+            self.dim(HERO),
+            W,
+            HERO,
+            &self.daylight.as_ref().unwrap().2,
+        );
         self.text(
             dc,
-            [X + 55, y + 8, 365, 34],
-            title,
+            [X + 21, y + 13, 279, 25],
+            heading,
             15,
             true,
-            self.fg(),
+            0xe6efff,
             false,
         );
-        if let Some((pct, mixed)) = level {
-            let meter = if mixed {
-                self.t("Mixed", "متفاوت").to_string()
-            } else {
-                format!("{pct}%")
-            };
-            if failed || pending {
-                self.text(
-                    dc,
-                    [X + 416, y + 8, 92, 34],
-                    if failed {
-                        self.t("Not saved", "لم يُحفظ")
-                    } else {
-                        self.t("Adjusting…", "جارٍ الضبط…")
-                    },
-                    12,
-                    false,
-                    if failed { 0xffb68d } else { self.muted() },
-                    true,
-                );
-            }
-            self.box_at(dc, X + W - 94, y + 11, 74, 28, 9, mix(bg, self.accent, 12));
+        let number = format!("{shown}%");
+        self.text(
+            dc,
+            [X + 19, y + 36, 119, 51],
+            &number,
+            38,
+            true,
+            0xffffff,
+            false,
+        );
+        let failed = self
+            .displays
+            .iter()
+            .any(|m| m.failed && m.percent.is_some());
+        let busy = self.displays.iter().any(|m| m.busy && m.percent.is_some());
+        let label = if failed {
+            self.t("Not saved", "لم يُحفظ")
+        } else if mixed {
+            self.t("Average", "المتوسط")
+        } else if busy {
+            self.t("Adjusting…", "جارٍ الضبط…")
+        } else {
+            ""
+        };
+        self.text(
+            dc,
+            [X + 136, y + 46, 148, 33],
+            label,
+            14,
+            false,
+            if failed { 0xffb69a } else { 0xccdefe },
+            false,
+        );
+        let mid = y + HERO - 28;
+        let tone = mix(0x94b2ff, 0xffda92, shown);
+        self.text(
+            dc,
+            [X + 13, mid - 17, 24, 34],
+            "\u{e708}",
+            15,
+            false,
+            0xdce8ff,
+            true,
+        );
+        self.text(
+            dc,
+            [X + W - 37, mid - 17, 24, 34],
+            "\u{e706}",
+            18,
+            false,
+            0xffde9d,
+            true,
+        );
+        self.brightness_track(dc, ALL, mid, shown, tone);
+        for (i, value) in PRESETS.iter().enumerate() {
+            let cmd = 171 + i as u32;
+            let x = X + i as i32 * 155;
+            let top = y + HERO + 10;
+            let color = [0xadb9ff, 0x91cfff, 0xffce85, 0xffaf77][i];
+            let on = !mixed && *value == pct && !failed;
+            let base = mix(
+                self.card(),
+                color,
+                if on { 17 } else { self.hover(cmd) * 9 / 100 },
+            );
+            self.tile(dc, cmd, [x, top, 147, 40], false, base);
             self.text(
                 dc,
-                [X + W - 94, y + 11, 74, 28],
-                &meter,
-                14,
-                true,
-                self.accent,
+                [x + 26, top, 25, 40],
+                ["\u{e708}", "\u{e793}", "\u{e706}", "\u{e706}"][i],
+                if i == 3 { 20 } else { 15 },
+                false,
+                color,
                 true,
             );
-            let mid = y + 62;
-            self.spot(id, [LEFT - 15, mid - 21, TRACK + 30, 42]);
-            let n = (pct.min(100) as i32 * TRACK + 50) / 100;
-            self.box_at(dc, LEFT, mid - 2, TRACK, 5, 3, mix(bg, self.fg(), 24));
-            if n > 0 {
-                self.box_at(dc, LEFT, mid - 2, n, 5, 3, self.accent)
+            self.text(
+                dc,
+                [x + 51, top, 73, 40],
+                &format!("{value}%"),
+                15,
+                true,
+                if on { color } else { self.fg() },
+                true,
+            );
+            if on {
+                self.box_at(dc, x + 56, top + 37, 35, 3, 1, color)
             }
-            let thumb = LEFT + n;
-            self.box_at(dc, thumb - 11, mid - 11, 22, 22, 11, mix(bg, self.fg(), 25));
-            self.box_at(dc, thumb - 10, mid - 10, 20, 20, 10, mix(bg, self.fg(), 7));
-            let r = if self.down == id {
-                5
-            } else {
-                6 + (self.hover(id) * 2 / 100) as i32
-            };
-            self.box_at(dc, thumb - r, mid - r, r * 2, r * 2, r, self.accent);
+        }
+        y + HERO + 50
+    }
+    fn light_card(&mut self, dc: HDC, id: u32, y: i32) -> i32 {
+        let m = &self.displays[(id - FIRST) as usize];
+        let h = 62;
+        let base = mix(self.card(), self.accent, self.hover(id) * 7 / 100);
+        self.box_at(dc, X, y, W, h, 12, base);
+        let ink = if m.percent.is_some() {
+            self.accent
         } else {
-            let help = if pending {
+            self.rail()
+        };
+        self.box_at(dc, X + 18, y + 17, 32, 22, 4, ink);
+        self.box_at(dc, X + 20, y + 19, 28, 18, 2, base);
+        self.box_at(dc, X + 28, y + 42, 12, 2, 1, ink);
+        self.text(
+            dc,
+            [X + 18, y + 16, 32, 22],
+            &(id - ALL).to_string(),
+            12,
+            true,
+            ink,
+            true,
+        );
+        if let Some(level) = m.percent {
+            let status = if m.failed {
+                self.t("Not saved", "لم يُحفظ")
+            } else if m.busy {
+                self.t("Adjusting…", "جارٍ الضبط…")
+            } else {
+                ""
+            };
+            self.text(
+                dc,
+                [X + 65, y + if status.is_empty() { 0 } else { -10 }, 176, h],
+                &m.name,
+                14,
+                true,
+                self.fg(),
+                false,
+            );
+            self.text(
+                dc,
+                [X + 65, y + 34, 170, 24],
+                status,
+                12,
+                false,
+                if m.failed { 0xffbd86 } else { self.muted() },
+                false,
+            );
+            self.text(
+                dc,
+                [X + W - 74, y, 68, h],
+                &format!("{level}%"),
+                15,
+                true,
+                self.fg(),
+                true,
+            );
+            self.brightness_track(dc, id, y + h / 2, level, self.accent);
+        } else {
+            self.text(
+                dc,
+                [X + 65, y + 8, W - 80, 24],
+                &m.name,
+                14,
+                true,
+                self.fg(),
+                false,
+            );
+            let help = if m.busy {
                 self.t("Reading brightness…", "جارٍ قراءة السطوع…")
-            } else if failed {
+            } else if m.failed {
                 self.t(
-                    "Couldn’t read brightness. Check the connection and refresh.",
-                    "تعذّرت قراءة السطوع. تحقّق من الاتصال ثم أعد الفحص.",
+                    "Check the connection and refresh.",
+                    "تحقّق من الاتصال ثم أعد الفحص.",
                 )
             } else {
                 self.t(
-                    "No brightness control detected. Check DDC/CI in your monitor menu.",
+                    "Unavailable. Check DDC/CI in the display menu.",
                     "التحكّم غير متاح. تحقّق من تفعيل DDC/CI في قائمة الشاشة.",
                 )
             };
             self.text(
                 dc,
-                [X + 55, y + 35, W - 72, 24],
+                [X + 65, y + 32, W - 80, 25],
                 help,
                 13,
                 false,
@@ -198,90 +365,83 @@ impl Ui {
     }
     pub(super) fn brightness_page(&mut self, dc: HDC) -> i32 {
         let mut y = 77 - self.offset;
-        self.text(
-            dc,
-            [X + 1, y, 406, 35],
-            self.t("Connected displays", "الشاشات المتصلة"),
-            16,
-            true,
-            self.fg(),
-            false,
-        );
-        self.tile(
-            dc,
-            170,
-            [X + W - 117, y, 117, 34],
-            false,
-            self.surface(170, false),
-        );
-        self.text(
-            dc,
-            [X + W - 108, y, 28, 34],
-            "\u{e72c}",
-            14,
-            false,
-            self.fg(),
-            true,
-        );
-        self.text(
-            dc,
-            [X + W - 81, y, 69, 34],
-            self.t("Refresh", "تحديث"),
-            14,
-            false,
-            self.fg(),
-            true,
-        );
-        y += 48;
         if self.displays.is_empty() {
-            self.box_at(dc, X, y, W, 130, 14, self.card());
+            let scan = brightness::scanning();
+            self.box_at(dc, X, y, W, 142, 14, self.card());
             self.text(
                 dc,
-                [X, y + 17, W, 45],
+                [X, y + 22, W, 42],
                 "\u{e7f4}",
-                28,
+                30,
                 false,
-                self.muted(),
+                self.accent,
                 true,
             );
             self.text(
                 dc,
-                [X, y + 67, W, 28],
-                self.t("Looking for displays…", "جارٍ البحث عن الشاشات…"),
+                [X, y + 72, W, 27],
+                if scan {
+                    self.t("Looking for displays…", "جارٍ البحث عن الشاشات…")
+                } else {
+                    self.t(
+                        "No displays found. Check your connection and refresh.",
+                        "لم يُعثر على شاشة. تحقّق من الاتصال ثم أعد الفحص.",
+                    )
+                },
                 15,
-                false,
-                self.muted(),
+                true,
+                self.fg(),
                 true,
             );
-            return y + 130;
+            return y + 142;
         }
-        if self.displays.iter().filter(|m| m.percent.is_some()).count() > 1 {
-            y = self.light_card(dc, ALL, y) + 14;
+        let count = self.displays.iter().filter(|m| m.percent.is_some()).count();
+        if let Some((pct, mixed)) = self.read_level(ALL) {
+            y = self.master(dc, y, count, pct, mixed) + 14;
         }
-        for i in 0..self.displays.len() {
-            y = self.light_card(dc, FIRST + i as u32, y) + 10;
-        }
-        if self.displays.iter().any(|m| m.percent.is_some()) {
+        if count != 1 || self.displays.len() > 1 {
             self.text(
                 dc,
-                [X + 2, y + 2, 24, 32],
+                [X + 2, y, W - 8, 24],
+                if count == 1 {
+                    self.t("Other displays", "شاشات أخرى")
+                } else {
+                    self.t("Connected displays", "الشاشات المتصلة")
+                },
+                14,
+                true,
+                self.fg(),
+                false,
+            );
+            y += 31;
+            for i in 0..self.displays.len().min((END - FIRST + 1) as usize) {
+                if count == 1 && self.displays[i].percent.is_some() {
+                    continue;
+                }
+                y = self.light_card(dc, FIRST + i as u32, y) + 8;
+            }
+        }
+        if count > 0 {
+            self.text(
+                dc,
+                [X + 1, y, 24, 35],
                 "\u{e946}",
-                15,
+                14,
                 false,
                 self.muted(),
                 true,
             );
             self.text(
                 dc,
-                [X + 32, y + 2, W - 36, 32],
+                [X + 30, y, W - 33, 35],
                 if this_build_starts_with_windows() {
                     self.t(
-                        "Brightness is restored when GameDock starts or displays reconnect.",
-                        "يُستعاد السطوع عند تشغيل GameDock أو إعادة توصيل الشاشات.",
+                        "Saved levels return at sign-in and when displays reconnect.",
+                        "يُستعاد السطوع عند تسجيل الدخول أو إعادة توصيل الشاشات.",
                     )
                 } else {
                     self.t(
-                        "For automatic restore at sign-in, enable Start with Windows in General.",
+                        "To restore brightness at sign-in, enable Start with Windows in General.",
                         "لاستعادة السطوع عند تسجيل الدخول، فعّل «تشغيل مع ويندوز» في «عام».",
                     )
                 },
@@ -290,24 +450,122 @@ impl Ui {
                 self.muted(),
                 false,
             );
-            y += 34;
+            y += 35;
         }
         y
     }
 }
 
+// A tiny day/night panorama, rasterized only when the displayed percentage changes.
+fn landscape(level: u32, en: bool, back: u32) -> Vec<u32> {
+    let mut out = vec![0xff171e30; (W * HERO) as usize];
+    let sky = mix(0x161936, 0x467fc3, level);
+    let dusk = 100 - level.abs_diff(50) * 2;
+    let horizon = mix(mix(0x61598a, 0xbfe0ff, level), 0xff9a74, dusk * 85 / 100);
+    let sun_x = 394 + level as i32;
+    let sun_y = 65 - level as i32 * 37 / 100;
+    let sun = mix(0xdfeaff, 0xfff4d3, level.min(35) * 100 / 35);
+    let rock = mix(0x1c2339, 0x27405e, level);
+    let water = mix(0x202b4a, horizon, 25);
+    let ripple = mix(0x202b4a, horizon, 70);
+    // One profile per column. The sky, water and fade are shared across the row.
+    let columns: [_; W as usize] = std::array::from_fn(|i| {
+        let f = i as f32;
+        let far =
+            (61. + (f * 0.031).sin() * 9. + (f * 0.076).cos() * 3. + (f * 0.17).cos() * 1.6) as i32;
+        let near =
+            (80. + (f * 0.018).sin() * 13. + (f * 0.044).cos() * 5. + (f * 0.19).cos()) as i32;
+        let veil = ((i as i32 - 78).max(0) * 100 / 310).min(100) as u32;
+        (far, near, veil * veil * (300 - 2 * veil) / 10000)
+    });
+    for (i, row) in out.chunks_exact_mut(W as usize).take(110).enumerate() {
+        let y = i as i32;
+        let dy = y - sun_y;
+        let shade = ((y - 76) * 100 / 34).clamp(0, 100) as u32;
+        let ink = mix(0x1c2943, 0x171e30, shade);
+        let base = mix(sky, horizon, (y * 100 / 76).min(100) as u32);
+        let star = mix(base, 0xffeecc, (100 - level) * 60 / 100);
+        for (x, (pixel, &(far, near, veil))) in row.iter_mut().zip(&columns).enumerate() {
+            if veil == 0 {
+                *pixel = 0xff000000 | ink;
+                continue;
+            }
+            let x = x as i32;
+            let dx = x - sun_x;
+            let c = if y > 81 {
+                if y % 3 == 0 && (((y * 37) % 13 - 6) * 4 + dx).abs() < 49 {
+                    ripple
+                } else {
+                    water
+                }
+            } else if y > near {
+                rock
+            } else {
+                let d = dx * dx + dy * dy;
+                let mut c = if (x * 197 + y * 71 + x * y * 3) % 473 == 0 {
+                    star
+                } else {
+                    base
+                };
+                if d < 9000 {
+                    let glow = (100 - d / 90) as u32;
+                    c = mix(c, 0xffd788, glow * glow * level.min(50) / 10000);
+                    if d <= 225 && (level >= 26 || (dx - 6) * (dx - 6) + (dy + 5) * (dy + 5) >= 190)
+                    {
+                        c = sun;
+                    }
+                }
+                if y > far { mix(c, 0x323859, 57) } else { c }
+            };
+            let blend = veil * (100 - shade) / 100;
+            *pixel = 0xff000000 | if blend == 100 { c } else { mix(ink, c, blend) };
+        }
+        if !en {
+            row.reverse();
+        }
+    }
+    preview_corners(W, HERO, |i, a| out[i] = 0xff000000 | mix(back, out[i], a));
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn brightness_track_maps_both_directions() {
-        for p in 0..=100 {
-            let x = LEFT + (TRACK * p + 50) / 100;
-            for (en, px) in [(true, x), (false, WIDTH - x)] {
-                assert_eq!(value_at(en, px), p as u32)
+        for id in [ALL, FIRST] {
+            let (left, span) = track(id);
+            for p in 0..=100 {
+                let x = left + (span * p + 50) / 100;
+                assert_eq!(value_at(id, true, x), p as u32);
+                assert_eq!(value_at(id, false, WIDTH - x), p as u32);
             }
+            assert_eq!(value_at(id, true, 0), 0);
+            assert_eq!(value_at(id, false, 0), 100);
         }
-        assert_eq!(value_at(true, 0), 0);
-        assert_eq!(value_at(false, 0), 100);
+    }
+    #[test]
+    fn mixed_levels_ignore_unavailable_monitors() {
+        let mut ui = Ui::default();
+        for (i, n) in [Some(40), None, Some(80)].into_iter().enumerate() {
+            ui.displays.push(brightness::Display {
+                id: i.to_string(),
+                name: String::new(),
+                percent: n,
+                busy: false,
+                failed: false,
+            });
+        }
+        assert_eq!(ui.read_level(ALL), Some((60, true)));
+        assert_eq!(ui.read_level(FIRST + 1), None);
+        assert_eq!(ui.read_level(FIRST + 2), Some((80, false)));
+    }
+    #[test]
+    fn scene_reflects_language_and_actual_level() {
+        let a = landscape(10, true, 0);
+        let b = landscape(10, false, 0);
+        for (l, r) in a.chunks_exact(W as usize).zip(b.chunks_exact(W as usize)) {
+            assert!(l.iter().eq(r.iter().rev()))
+        }
+        assert_ne!(a, landscape(90, true, 0));
     }
 }

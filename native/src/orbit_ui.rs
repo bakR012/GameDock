@@ -11,6 +11,14 @@ pub(super) struct View {
     last_x: i32,
     animate: bool,
 }
+impl View {
+    pub(super) fn running(&self) -> bool {
+        self.animate && (self.style.motion || self.renderer.preview_moving())
+    }
+    pub(super) fn needs_pointer_tick(&self) -> bool {
+        !self.style.motion || !self.animate
+    }
+}
 fn preview_games(choices: Vec<position::Choice>) -> bridge::Library {
     let mut d = bridge::Library::default();
     // The first choice is the default placement. An empty dock shows the disk alone.
@@ -99,11 +107,12 @@ impl Ui {
         }
         buf
     }
-    pub(super) fn orbit_pointer(&mut self, x: i32, y: i32) {
+    pub(super) fn orbit_pointer(&mut self, x: i32, y: i32) -> bool {
         let r = self.orbit_rect();
         let Some(v) = &mut self.orbit_view else {
-            return;
+            return false;
         };
+        let was_inside = v.pointer.is_some();
         let (_, w, h) = v.renderer.frame();
         let dx = self.scale * x / 96 - r.left;
         let dy = self.scale * y / 96 - r.top;
@@ -119,6 +128,7 @@ impl Ui {
             v.renderer.spin((v.last_x - x) as f64 / 70.);
         }
         v.last_x = x;
+        was_inside || v.pointer.is_some() || self.down == 606
     }
     pub(super) fn orbit_spin(&mut self, steps: f64) {
         if let Some(v) = &mut self.orbit_view {
@@ -126,10 +136,6 @@ impl Ui {
         }
     }
     pub(super) fn orbit_actions(&mut self, id: u32) {
-        if id == 604 || id == 605 {
-            self.orbit_spin(if id == 604 { -1. } else { 1. });
-            return;
-        }
         if self.preview_row.is_some() || !self.owned[3] || self.active() != 3 {
             return;
         }
@@ -199,27 +205,7 @@ impl Ui {
         self.box_at(dc, X, 73, W, 177, 14, self.card());
         self.preview(dc);
         self.spot(606, [222, 77, 586, 169]);
-        self.btn(
-            dc,
-            604,
-            [if self.en { 222 } else { 770 }, 531, 38, 32],
-            "",
-            false,
-        );
-        self.btn(
-            dc,
-            605,
-            [if self.en { 770 } else { 222 }, 531, 38, 32],
-            "",
-            false,
-        );
-        self.btn(
-            dc,
-            603,
-            [515, 22, 81, 34],
-            self.t("Reset", "إعادة ضبط"),
-            false,
-        );
+
         let s = self.orbit_view.as_ref().unwrap().style;
         let en = self.en;
         let t = |a: &'static str, b: &'static str| if en { a } else { b };
@@ -241,22 +227,24 @@ impl Ui {
             let id = 610 + i as u32;
             let rect = [x, 255, 151, 44];
             u.spot(id, rect);
-            if u.hot == id {
-                u.box_at(dc, x + 6, 258, 139, 36, 10, 0x202127)
-            }
+            let heat = u.hover(id);
+            let base = mix(u.bg(), u.accent, heat * 11 / 100);
+            u.tile_fill_only(dc, id, [x + 5, 258, 141, 35], base);
             u.text(
                 dc,
                 rect,
                 title,
-                16,
+                15,
                 on,
-                if on { u.accent } else { u.fg() },
+                if on {
+                    u.accent
+                } else {
+                    mix(u.muted(), u.fg(), heat)
+                },
                 true,
             );
-            if on {
-                u.box_at(dc, x + 41, 297, 69, 3, 2, u.accent)
-            }
         }
+        u.box_at(dc, 212 + u.tab_position(tab) + 41, 296, 69, 3, 2, u.accent);
         let sizes = [
             t("Tiny", "مصغّر"),
             t("Small", "صغير"),
@@ -479,7 +467,7 @@ impl Ui {
                 u.btn(
                     dc,
                     770,
-                    [X, 486, W, 43],
+                    [X, 496, W, 48],
                     t(
                         "Choose displays in General",
                         "اختيار الشاشات في الإعدادات العامة",
@@ -488,18 +476,6 @@ impl Ui {
                 );
             }
         }
-        u.text(
-            dc,
-            [267, 532, 496, 28],
-            t(
-                "Scroll or drag to spin · Changes save automatically",
-                "مرّر أو اسحب للتدوير · تُحفظ التغييرات تلقائيًا",
-            ),
-            13,
-            false,
-            u.muted(),
-            true,
-        );
         u.accent = accent;
     }
 }
@@ -513,7 +489,7 @@ fn choose(
     labels: &[&str],
     colors: &[u32],
 ) {
-    let y = 309 + row * 57;
+    let y = 311 + row * 62;
     u.box_at(dc, X, y, W, 49, 11, u.card());
     u.text(dc, [223, y, 125, 49], label, 14, true, u.fg(), false);
     let n = labels.len() as i32;
@@ -524,18 +500,30 @@ fn choose(
         let w = 350 + 465 * (i as i32 + 1) / n - x - 3;
         let rect = [x, y + 6, w, 37];
         let tint = colors.get(i).copied().unwrap_or(u.accent);
-        let fill = if on {
-            mix(0x202128, tint, 18)
-        } else if u.hot == id {
-            0x33353e
+
+        let heat = u.hover(id);
+        let base = if on {
+            mix(u.card(), tint, 17)
         } else {
-            0x14151b
+            mix(u.card(), tint, heat * 8 / 100)
         };
         u.spot(id, rect);
-        if on {
-            u.box_at(dc, x, y + 6, w, 37, 9, mix(fill, tint, 68));
+        if u.focus == id || on {
+            u.box_at(
+                dc,
+                x,
+                y + 6,
+                w,
+                37,
+                10,
+                if u.focus == id {
+                    u.fg()
+                } else {
+                    mix(base, tint, 47)
+                },
+            );
         }
-        u.box_at(dc, x + 1, y + 7, w - 2, 35, 8, u.tile_fill(id, fill));
+        u.box_at(dc, x + 1, y + 7, w - 2, 35, 9, u.tile_fill(id, base));
         let sw = if colors.is_empty() { 0 } else { 21 };
         if sw != 0 {
             u.box_at(dc, x + 7, y + 18, 13, 13, 8, tint)
@@ -546,7 +534,11 @@ fn choose(
             text,
             13,
             on,
-            if on || u.hot == id { u.fg() } else { 0xc1c2ca },
+            if on {
+                tint
+            } else {
+                mix(u.muted(), u.fg(), heat)
+            },
             true,
         );
     }

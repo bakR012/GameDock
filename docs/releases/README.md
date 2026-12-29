@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.15.4](RELEASE-1.15.4.md) | Smoother scrolling, dock animations and new brightness controls | تمرير سلس وحركة الأيقونات وتحكّم جديد بالسطوع |
 | [1.15.3](RELEASE-1.15.3.md) | Self-contained Windows runtime and silent setup | تضمين مكتبة التشغيل وتحسين التثبيت الصامت |
 | [1.15.2](RELEASE-1.15.2.md) | Scrolling theme store and shared import controls | تمرير المظاهر وتوحيد أزرار الاستيراد والتفعيل |
 | [1.15.1](RELEASE-1.15.1.md) | Black Hole and an orbital dock | مظهر Black Hole وشريط الألعاب المداري |

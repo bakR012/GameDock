@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "gamedock-native"
-version = "1.15.3"
+version = "1.15.4"
 dependencies = [
  "aes-gcm",
  "base64",

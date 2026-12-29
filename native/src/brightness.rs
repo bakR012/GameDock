@@ -71,6 +71,7 @@ struct Scan {
 struct State {
     rows: Vec<Display>,
     scan: Option<Scan>,
+    discovering: bool,
     // Sliders can send hundreds of requests per second. Only the latest matters.
     pending: BTreeMap<String, u32>,
     running: bool,
@@ -80,6 +81,7 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     rows: Vec::new(),
     scan: None,
+    discovering: false,
     pending: BTreeMap::new(),
     running: false,
     started: false,
@@ -100,6 +102,10 @@ fn wake(state: &mut State) {
     CHANGED.notify_one();
 }
 
+pub fn scanning() -> bool {
+    let s = STATE.lock().unwrap();
+    s.scan.is_some() || s.discovering
+}
 pub fn list() -> Vec<Display> {
     STATE.lock().unwrap().rows.clone()
 }
@@ -191,12 +197,14 @@ fn take_work(next_write: Instant, empty: bool) -> Option<Work> {
             && scan.when <= now
         {
             state.scan = None;
+            state.discovering = true;
             return Some(Work::Discover(scan));
         }
         let mut until = state.scan.map_or(idle, |s| s.when);
         if !state.pending.is_empty() && state.scan.is_none() {
             if empty {
                 // The previous worker released its handles while the page stayed open.
+                state.discovering = true;
                 return Some(Work::Discover(Scan {
                     when: now,
                     restore: false,
@@ -246,6 +254,7 @@ fn restore(devices: &mut [Device]) -> bool {
 
 fn publish(devices: &[Device]) {
     let mut state = STATE.lock().unwrap();
+    state.discovering = false;
     state.pending.retain(|id, _| {
         devices
             .iter()

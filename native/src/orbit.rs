@@ -546,7 +546,7 @@ fn mul_blend(a: u32, b: u32, v: u32) -> u32 {
     let parts = |x: u32, y: u32| ((x & 0xff00ff) * (256 - v) + (y & 0xff00ff) * v) >> 8 & 0xff00ff;
     parts(a, b) | (parts(a >> 8, b >> 8) << 8)
 }
-fn sample(raw: &[u8], x: f32, y: f32) -> u32 {
+pub(super) fn sample(raw: &[u8], x: f32, y: f32) -> u32 {
     let ix = x.floor() as i32;
     let iy = y.floor() as i32;
     let at = |i: i32, j: i32| {
@@ -1157,6 +1157,13 @@ impl Live {
     pub(crate) fn frame(&self) -> (&[u32], i32, i32) {
         let c = &self.scene.canvas;
         (&c.pixels, c.w, c.h)
+    }
+    pub(crate) fn preview_moving(&self) -> bool {
+        let s = &self.scene;
+        s.moving()
+            || s.burst > 0.008
+            || s.focus.iter().any(|f| *f > 0. && *f < 1.)
+            || (s.heat > 0.002 && s.heat < 0.998)
     }
     pub(crate) fn settle(&mut self) {
         self.scene.settle()

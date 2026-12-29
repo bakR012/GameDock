@@ -1095,6 +1095,13 @@ fn main() {
             SetTimer(h, 1, 1500, None);
         }
         let mut animating = 0u32;
+        // Resetting a Win32 timer for every pointer event can starve the next frame.
+        let mut motion_clock = false;
+        let start_motion = |active: &mut bool| {
+            if !*active {
+                *active = SetTimer(h, 8, 15, None) != 0;
+            }
+        };
         let mut orbit_x = 0;
         if probe {
             SetTimer(h, 6, 30000, None);
@@ -1173,7 +1180,9 @@ fn main() {
                             for b in &mut bars {
                                 if IsWindowVisible(b.hwnd) != 0 {
                                     if b.orbital() {
-                                        b.orbit_step(&data);
+                                        if !motion_clock {
+                                            b.orbit_step(&data);
+                                        }
                                         continue;
                                     }
                                     b.step_reef();
@@ -1188,6 +1197,7 @@ fn main() {
                                 pressed = None;
                                 dragging = false;
                                 for bar in &mut bars {
+                                    bar.release_icon();
                                     bar.drag(None);
                                 }
                                 ReleaseCapture();
@@ -1199,6 +1209,7 @@ fn main() {
                             }
                             if !running && !dragging {
                                 KillTimer(h, 8);
+                                motion_clock = false;
                             }
                             continue;
                         }
@@ -1386,11 +1397,12 @@ fn main() {
                     }
                     CANCEL_DRAG => {
                         if pressed.take().is_some() {
+                            b.release_icon();
                             dragging = false;
                             b.drag(None);
                             b.hover_at(-2);
                             b.paint(&data);
-                            SetTimer(h, 8, 15, None);
+                            start_motion(&mut motion_clock);
                         }
                         continue;
                     }
@@ -1414,7 +1426,7 @@ fn main() {
                             b.spin_orbit(p.x - orbit_x);
                             orbit_x = p.x;
                             SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
-                            SetTimer(h, 8, 15, None);
+                            start_motion(&mut motion_clock);
                             continue;
                         }
                         if let Some((s, idx, origin)) = pressed
@@ -1428,31 +1440,43 @@ fn main() {
                             dragging = true;
                             b.drag_at(p, data.games.len());
                             SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
-                            SetTimer(h, 8, 15, None);
+                            start_motion(&mut motion_clock);
+                        }
+                        b.cursor_at((action == HOVER && !dragging).then_some(p));
+                        if dragging {
+                            b.release_icon();
                         }
                         let hover = if action == HOVER && !dragging { at } else { -2 };
                         if hover != b.hover && ready {
                             b.hover_at(hover);
-                            b.paint(&data);
-                            SetTimer(h, 8, 15, None);
+                            if b.anim {
+                                start_motion(&mut motion_clock);
+                            } else {
+                                b.paint(&data);
+                            }
                         }
                         continue;
                     }
                     NEXT | PREV => {
                         b.scroll(&data, msg.lParam as i32);
-                        SetTimer(h, 8, 15, None);
+                        start_motion(&mut motion_clock);
                         continue;
                     }
                     DOWN => {
                         dragging = false;
                         orbit_x = p.x;
+                        b.push_icon(at);
+                        if at >= 0 && !b.orbital() {
+                            b.paint(&data);
+                        }
                         pressed = Some((at, item, p));
                         continue;
                     }
                     UP => {
+                        b.release_icon();
                         if let Some((start, from, _)) = pressed.take() {
                             b.drag(None);
-                            SetTimer(h, 8, 15, None);
+                            start_motion(&mut motion_clock);
                             if dragging && start < 0 && b.orbital() {
                                 dragging = false;
                                 b.align_orbit();

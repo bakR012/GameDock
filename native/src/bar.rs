@@ -11,7 +11,7 @@ pub struct Bar {
 
     dpi: i32,
     colour: Paint,
-    anim: bool,
+    pub(super) anim: bool,
     motion: bool,
     tank: Tank,
     orbit: Option<Box<orbit::Live>>,
@@ -19,6 +19,11 @@ pub struct Bar {
     offset: f64,
     target: f64,
     scroll_last: Option<Instant>,
+    snap_at: Option<Instant>,
+    cursor: Option<POINT>,
+    pushed: Option<usize>,
+    press: f32,
+    release: Option<Instant>,
     lift: [f32; 24],
     old_lift: [f32; 24],
     menu_lift: f32,
@@ -86,15 +91,22 @@ impl Canvas {
         }
         for j in 0..d {
             for i in 0..d {
-                let offset = ((j * 32 / d * 32 + i * 32 / d) * 4) as usize;
                 if !(0..self.w).contains(&(x + i)) || !(0..self.h).contains(&(y + j)) {
                     continue;
                 }
+                let sample = if d == 32 {
+                    let offset = ((j * 32 + i) * 4) as usize;
+                    u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap())
+                } else {
+                    let scale = 32. / d as f32;
+                    orbit::sample(
+                        raw,
+                        (i as f32 + 0.5) * scale - 0.5,
+                        (j as f32 + 0.5) * scale - 0.5,
+                    )
+                };
                 let dest = &mut self.pixels[((y + j) * self.w + x + i) as usize];
-                *dest = over(
-                    u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap()),
-                    *dest,
-                );
+                *dest = over(sample, *dest);
             }
         }
     }
@@ -410,6 +422,22 @@ impl Bar {
             self.old_marks = self.marks;
         }
     }
+    pub fn cursor_at(&mut self, p: Option<POINT>) {
+        self.cursor = p;
+    }
+    pub fn push_icon(&mut self, slot: i32) {
+        if self.orbital() || slot < 0 || !self.anim {
+            return;
+        }
+        self.pushed = Some(self.first + slot as usize);
+        self.press = 1.;
+        self.release = None;
+    }
+    pub fn release_icon(&mut self) {
+        if self.pushed.is_some() && self.release.is_none() {
+            self.release = Some(Instant::now())
+        }
+    }
     pub fn hover_at(&mut self, i: i32) {
         self.hover = i;
         if self.orbital() {
@@ -437,6 +465,11 @@ impl Bar {
         self.offset = (self.first as i32 * self.step) as f64;
         self.target = self.offset;
         self.scroll_last = None;
+        self.snap_at = None;
+        self.cursor = None;
+        self.pushed = None;
+        self.release = None;
+        self.press = 0.;
         self.hover = -2;
         self.selected = self.first;
         self.lift = [0.; 24];
@@ -471,11 +504,27 @@ impl Bar {
             o.spin(-(delta as f64) / 120.);
             return;
         }
-        let max = (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
-        self.target = (self.target - self.step as f64 * delta as f64 / 120.).clamp(0., max);
-        if self.offset != self.target {
-            self.scroll_last.get_or_insert_with(Instant::now);
-            self.tick(data);
+        if self.step <= 0 {
+            return;
+        }
+        let step = self.step as f64;
+        let max = data.games.len().saturating_sub(self.count) as f64 * step;
+        self.target = (self.target - step * delta as f64 / 120.).clamp(0., max);
+        let now = Instant::now();
+        self.snap_at = ((self.target / step).fract().abs() > 0.0001)
+            .then_some(now + Duration::from_millis(90));
+        if self.offset != self.target || self.snap_at.is_some() {
+            self.scroll_last.get_or_insert(now);
+            if !self.anim {
+                self.tick(data);
+            }
+        }
+    }
+    fn snap_wheel(&mut self, now: Instant) {
+        if self.snap_at.is_some_and(|t| now >= t) {
+            let step = self.step.max(1) as f64;
+            self.target = (self.target / step).round() * step;
+            self.snap_at = None;
         }
     }
     pub fn tick(&mut self, data: &bridge::Library) -> bool {
@@ -497,12 +546,22 @@ impl Bar {
                 self.edge_scroll = None
             }
         }
+        if let Some(start) = self.release {
+            let t = (now.duration_since(start).as_secs_f32() / 0.165).min(1.);
+            self.press = (1. - t).powi(3);
+            if t >= 1. {
+                self.release = None;
+                self.pushed = None;
+            }
+            draw = true;
+        }
         if let Some(prev) = self.scroll_last {
+            self.snap_wheel(now);
             let elapsed = now.duration_since(prev).as_secs_f64();
-            self.offset += (self.target - self.offset) * (1. - (-24. * elapsed).exp());
+            self.offset += (self.target - self.offset) * (1. - (-28. * elapsed).exp());
             if !self.anim || (self.offset - self.target).abs() < 0.4 {
                 self.offset = self.target;
-                self.scroll_last = None
+                self.scroll_last = self.snap_at.map(|_| now)
             } else {
                 self.scroll_last = Some(now)
             }
@@ -511,17 +570,32 @@ impl Bar {
             if let Some(p) = self.pointer {
                 self.drag(Some(self.gap(p, data.games.len())));
             }
+            if let Some(p) = self.cursor
+                && self.pointer.is_none()
+            {
+                let slot = self.hit(p);
+                if slot != self.hover {
+                    self.hover_at(slot)
+                }
+                if slot >= 0 {
+                    self.selected = self.first + slot as usize;
+                }
+            }
             if self.scroll_last.is_none() {
                 self.tooltips(data)
             }
             draw = true;
         }
         if let Some(start) = self.lift_start {
-            let p = (now.duration_since(start).as_secs_f32() / 0.115).min(1.);
+            let p = (now.duration_since(start).as_secs_f32() / 0.155).min(1.);
             let menu_target = if self.hover == -1 { 1. } else { 0. };
             self.menu_lift = menu_target + (self.old_menu_lift - menu_target) * (1. - p).powi(3);
             for i in 0..self.count {
-                let e = if self.hover == i as i32 { 3. } else { 0. };
+                let e = match (self.hover, self.hover.abs_diff(i as i32)) {
+                    (0.., 0) => 3.,
+                    (0.., 1) => 0.72,
+                    _ => 0.,
+                };
                 self.lift[i] = e + (self.old_lift[i] - e) * (1. - p).powi(3);
             }
             if p >= 1. {
@@ -557,6 +631,7 @@ impl Bar {
         self.lift_start.is_some()
             || self.scroll_last.is_some()
             || self.mark_start.is_some()
+            || self.release.is_some()
             || self.pointer.is_some()
     }
 
@@ -814,7 +889,6 @@ impl Bar {
             } else {
                 None
             };
-        let d = self.dim(32);
         let cell = self.dim(52);
         let high = if forge { cell } else { self.dim(49) };
         for i in 0..(self.count as i32 + (self.shift() != 0) as i32) {
@@ -852,23 +926,69 @@ impl Bar {
             } else {
                 (i == self.hover) as u8 as f32
             };
-            if !forge && glow > 0. {
+            let pressure = if self.pushed == Some(item) {
+                self.press
+            } else {
+                0.
+            };
+            let emphasis = ((glow - 0.24) / 0.76).clamp(0., 1.);
+            if !forge && emphasis > 0. {
+                let pad = self.dim(3 + (pressure * 2.).round() as i32);
                 strip.box_at(
-                    a,
-                    b,
-                    cell,
-                    high,
-                    self.dim(11),
-                    rgba(0xffffff, (glow * 50.).round() as u32),
+                    a + pad,
+                    b + pad,
+                    cell - 2 * pad,
+                    high - 2 * pad,
+                    self.dim(12),
+                    rgba(
+                        if self.light { 0x1c3045 } else { 0xffffff },
+                        (emphasis * 40.).round() as u32,
+                    ),
+                );
+                // The indicator follows the outside edge regardless of dock orientation.
+                let len = self.dim((emphasis * 15.).round() as i32);
+                let thick = self.dim(2).max(1);
+                let side = if self.edge < 2 { -1 } else { 1 };
+                let (ix, iy, iw, ih) = if self.vertical() {
+                    (
+                        x + side * (cell / 2 - self.dim(6)) - thick / 2,
+                        y - len / 2,
+                        thick,
+                        len,
+                    )
+                } else {
+                    (
+                        x - len / 2,
+                        y + side * (high / 2 - self.dim(6)) - thick / 2,
+                        len,
+                        thick,
+                    )
+                };
+                strip.box_at(
+                    ix,
+                    iy,
+                    iw,
+                    ih,
+                    thick / 2,
+                    rgba(
+                        if self.light { 0x214161 } else { 0xc0e1ff },
+                        (emphasis * 210.) as u32,
+                    ),
                 );
             }
-            if lift > 0. {
-                let lift = self.dim(lift.round() as i32) * if self.edge < 2 { 1 } else { -1 };
-                if self.vertical() {
-                    x += lift
+            let size = 32.
+                + if self.anim {
+                    4. * glow - 5. * pressure
                 } else {
-                    y += lift
-                }
+                    0.
+                };
+            let d = (size * self.dpi.max(69) as f32 / 96.).round() as i32;
+            let rise = (lift * (1. - pressure) * self.dpi.max(69) as f32 / 96.).round() as i32
+                * if self.edge < 2 { 1 } else { -1 };
+            if self.vertical() {
+                x += rise
+            } else {
+                y += rise
             }
             if let Some(e) = data.games.get(item) {
                 if e.image.len() == 4096 {
@@ -898,7 +1018,7 @@ impl Bar {
         }
         let start = self.pad() + self.access;
         let span = self.count as i32 * self.step;
-        let fade = (span * 35 / 1000).max(1);
+        let fade = (span * 35 / 1000).clamp(1, self.dim(8));
         let near = self.offset > 0.5;
         let far = self.offset + 0.5
             < (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
@@ -1547,6 +1667,26 @@ mod parity {
         let rim = |f| polish_stamp(0xff586070, 5, 5, f, true);
         assert_ne!(rim(0), rim(1));
         assert_ne!(rim(1), rim(2));
+    }
+    #[test]
+    fn precision_wheel_finishes_on_whole_icons() {
+        let mut b = Bar {
+            dpi: 96,
+            anim: true,
+            ..Default::default()
+        };
+        b.layout(9, 4, 1920);
+        let mut data = bridge::Library::default();
+        data.games = vec![bridge::Entry::default(); 9];
+        b.scroll(&data, -35);
+        b.scroll(&data, -55);
+        assert!(b.snap_at.is_some());
+        b.snap_wheel(Instant::now() + Duration::from_secs(1));
+        assert_eq!(b.target, b.step as f64);
+        b.scroll(&data, -2400);
+        assert_eq!(b.target, (b.step * 5) as f64);
+        b.scroll(&data, 2400);
+        assert_eq!(b.target, 0.);
     }
     #[test]
     fn animation_limits() {
