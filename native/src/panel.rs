@@ -5,8 +5,12 @@ use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 580;
-const STORE_ROWS: usize = 4;
-const CARD_IDS: [u32; 4] = [50, 51, 52, 57];
+const STORE_ROWS: usize = 3;
+const STORE_TOP: i32 = 166;
+const CARD_HEIGHT: i32 = 120;
+const CARD_STEP: i32 = CARD_HEIGHT + 11;
+const STORE_BOTTOM: i32 = STORE_TOP + STORE_ROWS as i32 * CARD_STEP - 11;
+const STORE_CARD: u32 = 2000;
 const PREVIEW_Y: i32 = 213;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
@@ -237,7 +241,8 @@ struct Ui {
     orbit_tab: Option<usize>,
     orbit_view: Option<Box<orbit_ui::View>>,
     owned_only: bool,
-    store_page: usize,
+    store_offset: i32,
+    store_wheel: i32,
     samples: Vec<StoreSample>,
     tick: i32,
     screen: Vec<Screen>,
@@ -530,7 +535,11 @@ impl Ui {
     fn spot(&mut self, id: u32, b: [i32; 4]) {
         let [x, y, w, h] = b;
         let top = if self.clip { self.start } else { 0 };
-        let bottom = if self.clip { BOTTOM } else { HEIGHT };
+        let bottom = if self.clip {
+            self.scroll_bottom()
+        } else {
+            HEIGHT
+        };
         if y + h > top && y < bottom {
             self.spots.push(Spot {
                 x: self.x(x, w),
@@ -1048,7 +1057,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.15.1  ·  bakR",
+            "v1.15.2  ·  bakR",
             12,
             false,
             self.muted(),
@@ -1141,6 +1150,7 @@ impl Ui {
             self.limit = 0;
             self.offset = 0;
             if self.store {
+                self.offset = self.store_offset;
                 self.market(dc);
             } else {
                 self.store_detail(dc);
@@ -2002,7 +2012,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.15.1");
+        self.label(dc, y + 1, "GameDock  1.15.2");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
@@ -2514,12 +2524,46 @@ impl Ui {
             .filter(|&id| !self.owned_only || self.owned[id])
             .collect()
     }
-    fn can_add_theme(&self) -> bool {
-        self.page == 3
-            && self.preview_row.is_some()
-            && !self.store
-            && self.scene != 0
-            && !self.owned[self.scene as usize]
+    fn scroll_bottom(&self) -> i32 {
+        if self.page == 3 && self.store {
+            STORE_BOTTOM
+        } else {
+            BOTTOM
+        }
+    }
+    fn scroll_store(&mut self, delta: i32) {
+        if self.down != 0 {
+            return;
+        }
+        let units = self.store_wheel + delta * CARD_STEP;
+        self.store_wheel = units % 120;
+        self.store_offset = (self.store_offset - units / 120).clamp(0, self.limit);
+        self.focus = 0;
+        self.hot = 0;
+    }
+    fn store_key(&mut self, key: u16) {
+        let count = self.store_ids().len();
+        if count == 0 {
+            return;
+        }
+        let current = self.focus.checked_sub(STORE_CARD).map(|i| i as usize);
+        let first = (self.store_offset / CARD_STEP) as usize;
+        let next = match key {
+            VK_HOME => 0,
+            VK_END => count - 1,
+            VK_NEXT => current.unwrap_or(first) + STORE_ROWS,
+            VK_PRIOR => current.unwrap_or(first).saturating_sub(STORE_ROWS),
+            VK_UP => current.map_or(first, |i| i.saturating_sub(1)),
+            _ => current.map_or(first, |i| i + 1),
+        }
+        .min(count - 1);
+        let y = next as i32 * CARD_STEP;
+        self.store_offset = self
+            .store_offset
+            .clamp((y + CARD_HEIGHT - (STORE_BOTTOM - STORE_TOP)).max(0), y);
+        self.focus = STORE_CARD + next as u32;
+        self.hot = 0;
+        self.store_wheel = 0;
     }
     fn refresh_ownership(&mut self) {
         if self.page == 3 {
@@ -2566,6 +2610,7 @@ impl Ui {
         self.orbit_tab = None;
         self.orbit_view = None;
         self.store = true;
+        self.store_wheel = 0;
         let row = self.preview_row.take();
         self.look_more = false;
         self.offset = 0;
@@ -2597,7 +2642,7 @@ impl Ui {
         }
         let x = self.dim(self.x(221, SW));
         let y = self.dim(y);
-        let (w, h) = (self.dim(SW), self.dim(82));
+        let (w, h) = (self.dim(SW), self.dim(SH));
         if let Some(image) = self.samples.iter_mut().find(|s| s.id == id) {
             bitmap(dc, x, y, w, h, SW, SH, image.on(background));
         }
@@ -2605,8 +2650,6 @@ impl Ui {
     fn market(&mut self, dc: HDC) {
         self.theme_nav(dc);
         let ids = self.store_ids();
-        let pages = ids.len().div_ceil(STORE_ROWS).max(1);
-        self.store_page = self.store_page.min(pages - 1);
         for (n, x, w, label) in [
             (120, 209, 112, self.t("All themes", "كل المظاهر")),
             (121, 326, 107, self.t("Owned", "مظاهري")),
@@ -2636,55 +2679,43 @@ impl Ui {
                 self.box_at(dc, x + (w - 36) / 2, 151, 36, 3, 1, self.accent);
             }
         }
-        if pages > 1 {
-            self.text(
+        self.theme_actions(dc, 120, self.accent);
+        self.start = STORE_TOP;
+        self.limit = ids.len().saturating_sub(STORE_ROWS) as i32 * CARD_STEP;
+        self.offset = self.offset.clamp(0, self.limit);
+        self.store_offset = self.offset;
+        let view = STORE_BOTTOM - STORE_TOP;
+        self.clip = true;
+        let saved = unsafe {
+            let saved = SaveDC(dc);
+            IntersectClipRect(
                 dc,
-                [690, 120, 77, 33],
-                &format!("{} / {}", self.store_page + 1, pages),
-                13,
-                false,
-                self.muted(),
-                true,
+                0,
+                self.dim(STORE_TOP),
+                self.dim(WIDTH),
+                self.dim(STORE_BOTTOM),
             );
-            if self.store_page > 0 {
-                self.btn(
-                    dc,
-                    58,
-                    [651, 120, 35, 33],
-                    if self.en { "‹" } else { "›" },
-                    false,
-                );
-            }
-            if self.store_page + 1 < pages {
-                self.btn(
-                    dc,
-                    59,
-                    [777, 120, 35, 33],
-                    if self.en { "›" } else { "‹" },
-                    false,
-                );
-            }
-        }
+            saved
+        };
         let active = self.active() as usize;
-        for (pos, &id) in ids
-            .iter()
-            .skip(self.store_page * STORE_ROWS)
-            .take(STORE_ROWS)
-            .enumerate()
-        {
-            let y = 162 + pos as i32 * 102;
-            let cmd = CARD_IDS[pos];
+        let first = (self.offset / CARD_STEP) as usize;
+        for (pos, &id) in ids.iter().enumerate().skip(first).take(STORE_ROWS + 1) {
+            let y = STORE_TOP + pos as i32 * CARD_STEP - self.offset;
+            if y >= STORE_BOTTOM || y + CARD_HEIGHT <= STORE_TOP {
+                continue;
+            }
+            let cmd = STORE_CARD + pos as u32;
             let item = &themes::CATALOG[id];
             let c = if self.hot == cmd {
                 self.surface(cmd, false)
             } else {
                 self.card()
             };
-            self.tile(dc, cmd, [X, y, W, 96], false, c);
-            self.sample(dc, id, y + 7, self.tile_fill(cmd, c));
+            self.tile(dc, cmd, [X, y, W, CARD_HEIGHT], false, c);
+            self.sample(dc, id, y + 14, self.tile_fill(cmd, c));
             self.text(
                 dc,
-                [505, y + 4, 270, 28],
+                [505, y + 12, 270, 29],
                 self.theme_name(id),
                 18,
                 true,
@@ -2693,7 +2724,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [505, y + 31, 295, 21],
+                [505, y + 43, 283, 22],
                 item.description[usize::from(!self.en)],
                 13,
                 false,
@@ -2710,10 +2741,10 @@ impl Ui {
             } else {
                 (item.price, self.appearance_accent(id as u32))
             };
-            self.box_at(dc, 505, y + 57, 83, 29, 12, mix(c, tint, 14));
+            self.box_at(dc, 505, y + 76, 83, 29, 12, mix(c, tint, 14));
             self.text(
                 dc,
-                [505, y + 57, 83, 29],
+                [505, y + 76, 83, 29],
                 badge,
                 if self.owned[id] { 13 } else { 16 },
                 true,
@@ -2722,7 +2753,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [687, y + 55, 89, 33],
+                [687, y + 74, 89, 33],
                 self.t("Preview", "معاينة"),
                 13,
                 false,
@@ -2731,13 +2762,24 @@ impl Ui {
             );
             self.text(
                 dc,
-                [776, y + 55, 22, 33],
+                [776, y + 74, 22, 33],
                 if self.en { "\u{e76c}" } else { "\u{e76b}" },
                 12,
                 false,
                 self.muted(),
                 true,
             );
+        }
+        unsafe {
+            RestoreDC(dc, saved);
+        }
+        self.clip = false;
+        if self.limit > 0 {
+            let thumb = (view * view / (view + self.limit)).max(26);
+            let y = STORE_TOP + (view - thumb) * self.offset / self.limit;
+            self.box_at(dc, 828, STORE_TOP, 4, view, 2, self.card());
+            self.box_at(dc, 827, y, 6, thumb, 3, self.muted());
+            self.spot(96, [822, y, 15, thumb]);
         }
     }
     fn gallery(&mut self, dc: HDC) {
@@ -2864,19 +2906,6 @@ impl Ui {
                 true,
             );
         }
-        if self.can_add_theme() {
-            self.box_at(dc, X, 387, W, 60, 14, self.card());
-            self.text(
-                dc,
-                [228, 387, 302, 60],
-                self.t("Already have this theme?", "لديك هذا المظهر؟"),
-                14,
-                false,
-                self.fg(),
-                false,
-            );
-            self.theme_actions(dc, 401, tone);
-        }
     }
     fn theme_actions(&mut self, dc: HDC, y: i32, tone: u32) {
         for (id, x, w, glyph, title) in [
@@ -2889,9 +2918,6 @@ impl Ui {
             ),
             (88, 703, 104, "\u{e8b5}", self.t("Import", "استيراد")),
         ] {
-            if self.scene == 3 && id == 87 {
-                continue;
-            }
             self.tile(dc, id, [x, y, w, 32], false, self.surface(id, false));
             self.text(
                 dc,
@@ -3657,9 +3683,8 @@ impl Ui {
                 }
                 set(&key, next)
             }
-            50..=52 | 57 if self.store => {
-                let pos =
-                    self.store_page * STORE_ROWS + CARD_IDS.iter().position(|v| *v == id).unwrap();
+            STORE_CARD.. if self.page == 3 && self.store => {
+                let pos = (id - STORE_CARD) as usize;
                 if let Some(scene) = self.store_ids().get(pos).copied() {
                     let keyboard = self.focus != 0;
                     self.pick_theme(scene as u32);
@@ -3680,24 +3705,10 @@ impl Ui {
             }
             120 | 121 if self.store => {
                 self.owned_only = id == 121;
-                self.store_page = 0;
+                self.store_offset = 0;
+                self.store_wheel = 0;
+                self.focus = 0;
                 self.samples.clear();
-                return;
-            }
-            58 | 59 if self.store => {
-                let last = self
-                    .store_ids()
-                    .len()
-                    .div_ceil(STORE_ROWS)
-                    .saturating_sub(1);
-                self.store_page = if id == 58 {
-                    self.store_page.saturating_sub(1)
-                } else {
-                    (self.store_page + 1).min(last)
-                };
-                self.samples.clear();
-                self.focus = 50;
-                self.hot = 0;
                 return;
             }
             60..=63 => {
@@ -3751,7 +3762,7 @@ impl Ui {
                 self.colour = id - 84;
                 return;
             }
-            87 if self.can_add_theme() && self.scene != 3 => {
+            87 if self.page == 3 && self.store => {
                 let Some(scene) = license::show(h, self.en) else {
                     return;
                 };
@@ -3769,7 +3780,7 @@ impl Ui {
                     return;
                 }
             }
-            88 if self.can_add_theme() => {
+            88 if self.page == 3 && self.store => {
                 if let Some(p) = choose(h, true) {
                     if let Some(scene) = themes::import(&p) {
                         self.pick_theme(scene);
@@ -4356,6 +4367,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.scroll_choices((w >> 16) as i16 as i32)
                 }
             }
+            WM_MOUSEWHEEL if ui.page == 3 && ui.store => ui.scroll_store((w >> 16) as i16 as i32),
             WM_MOUSEWHEEL if ui.orbit_open() => {
                 ui.orbit_spin(-((w >> 16) as i16 as f64) / 120.);
             }
@@ -4393,10 +4405,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     redraw = true
                 }
                 if ui.down == 96 {
-                    let range = BOTTOM - ui.start;
+                    let range = ui.scroll_bottom() - ui.start;
                     let d = range - (range * range / (range + ui.limit)).max(26);
                     ui.offset =
                         (ui.drag_offset + (y - ui.drag_y) * ui.limit / d.max(1)).clamp(0, ui.limit);
+                    if ui.page == 3 && ui.store {
+                        ui.store_offset = ui.offset;
+                        ui.store_wheel = 0;
+                    }
                     redraw = true
                 }
                 if hit != 0 {
@@ -4438,6 +4454,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.open_subpage(Subpage::Home);
                     ui.info.clear()
                 }
+                VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_UP | VK_DOWN
+                    if ui.page == 3 && ui.store =>
+                {
+                    ui.store_key(w as u16)
+                }
                 VK_PRIOR | VK_NEXT => {
                     ui.offset = (ui.offset + if w as u16 == VK_NEXT { 180 } else { -180 })
                         .clamp(0, ui.limit)
@@ -4451,16 +4472,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 {
                     ui.browse();
                     sync_timer(h, &ui);
-                }
-                VK_LEFT | VK_RIGHT if ui.store => {
-                    let id = if (w as u16 == VK_RIGHT) == ui.en {
-                        59
-                    } else {
-                        58
-                    };
-                    if ui.spots.iter().any(|spot| spot.id == id) {
-                        ui.act(h, id);
-                    }
                 }
                 VK_LEFT | VK_RIGHT if matches!(ui.focus, 26 | 27 | 81..=83) => {
                     let (key, n, min, max) = ui.slide_info(ui.focus);
@@ -4813,15 +4824,19 @@ pub fn check() {
                     _ => false,
                 });
                 ui.store = (12..=13).contains(&i) || i >= 15;
-                ui.hot = if i >= 15 { 50 + (i - 15) as u32 } else { 0 };
+                ui.hot = if i >= 15 {
+                    STORE_CARD + (i - 15) as u32
+                } else {
+                    0
+                };
                 ui.preview_row = if ui.page == 3 && matches!(i, 4 | 5 | 10 | 11) {
-                    Some(50)
+                    Some(STORE_CARD)
                 } else {
                     None
                 };
                 ui.owned_only = i == 13;
                 ui.samples.clear();
-                ui.store_page = 0;
+                ui.store_offset = 0;
                 if i == 14 {
                     ui.scene = ui.active();
                 }
@@ -4838,7 +4853,7 @@ pub fn check() {
                 if shot >= 27 {
                     ui.scene = 3;
                     ui.owned[3] = shot != 27;
-                    ui.preview_row = (shot == 27).then_some(50);
+                    ui.preview_row = (shot == 27).then_some(STORE_CARD);
                     ui.orbit_tab = (shot >= 29).then(|| shot - 29);
                 }
                 ui.light = false;
@@ -4850,12 +4865,15 @@ pub fn check() {
                     }
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 87..=89)));
                 } else if ui.store {
-                    assert_eq!(ui.limit, 0);
+                    assert_eq!(
+                        ui.limit,
+                        ui.store_ids().len().saturating_sub(STORE_ROWS) as i32 * CARD_STEP
+                    );
                     assert_eq!(ui.samples.len(), ui.store_ids().len().min(STORE_ROWS));
-                    for id in [56, 120, 121] {
+                    for id in [56, 87, 88, 120, 121] {
                         assert!(ui.spots.iter().any(|s| s.id == id));
                     }
-                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 87..=89)));
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 89)));
                 } else if ui.page == 3 {
                     if ui.look_more {
                         assert_eq!(ui.limit, 0);
@@ -4879,16 +4897,13 @@ pub fn check() {
                         assert!(!ui.spots.iter().any(|s| matches!(s.id, 60..=85)));
                     }
                     for id in [87, 88] {
-                        assert_eq!(
-                            ui.spots.iter().any(|s| s.id == id),
-                            !ui.owned[ui.scene as usize] && (id != 87 || ui.scene != 3)
-                        );
+                        assert!(!ui.spots.iter().any(|s| s.id == id));
                     }
                     assert_eq!(
                         ui.spots.iter().any(|s| s.id == 89),
                         detail && ui.scene != ui.active()
                     );
-                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 50..=52)));
+                    assert!(!ui.spots.iter().any(|s| s.id >= STORE_CARD));
                 }
                 let mut buf = std::slice::from_raw_parts(
                     surface.pixels.cast::<u8>(),
@@ -5042,7 +5057,7 @@ mod surface_tests {
         }
     }
     #[test]
-    fn activation_and_import_require_an_unowned_preview() {
+    fn activation_and_import_are_store_actions_only() {
         let _token = GraphicsToken::new();
         let mut surface = PanelSurface::new(WIDTH, HEIGHT).unwrap();
         let all = [true; themes::CATALOG.len()];
@@ -5058,7 +5073,7 @@ mod surface_tests {
             let has = |u: &Ui, id| u.spots.iter().any(|s| s.id == id);
             for id in 1..themes::CATALOG.len() {
                 ui.pick_theme(id as u32);
-                ui.preview_row = Some(50);
+                ui.preview_row = Some(STORE_CARD);
                 let mut missing = all;
                 missing[id] = false;
                 // Ownership can change before Apply, including when a temporary grant expires.
@@ -5066,8 +5081,7 @@ mod surface_tests {
                     ui.set_owned(owned);
                     assert_eq!((ui.focus, ui.down, ui.hot), (0, 0, 0));
                     surface.paint(&mut ui, None);
-                    assert_eq!(has(&ui, 87), !owned[id] && id != 3);
-                    assert_eq!(has(&ui, 88), !owned[id]);
+                    assert!(!has(&ui, 87) && !has(&ui, 88));
                     assert_eq!(has(&ui, 89), ui.scene != ui.active());
                     assert!(
                         !ui.spots
@@ -5086,7 +5100,7 @@ mod surface_tests {
                     for only in [false, true] {
                         ui.owned_only = only;
                         surface.paint(&mut ui, None);
-                        assert!(!has(&ui, 87) && !has(&ui, 88));
+                        assert!(has(&ui, 87) && has(&ui, 88));
                         assert_eq!(ui.store_ids().contains(&id), !only || owned[id]);
                     }
                 }
@@ -5120,24 +5134,24 @@ mod surface_tests {
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 56));
             for i in 0..STORE_ROWS {
-                let id = CARD_IDS[i];
+                let id = STORE_CARD + i as u32;
                 for (hover, down, focus) in [(id, 0, 0), (id, id, 0), (0, 0, id), (0, 0, 0)] {
                     ui.hot = hover;
                     ui.down = down;
                     ui.focus = focus;
                     s.paint(&mut ui, None);
                     let x = ui.x(221, 266);
-                    let y = 169 + 102 * i as i32;
+                    let y = STORE_TOP + 14 + CARD_STEP * i as i32;
                     let pixel = |a: i32, b: i32| unsafe { *s.pixels.add((b * WIDTH + a) as usize) };
                     for px in [x, x + 265] {
-                        for py in [y, y + 81] {
+                        for py in [y, y + 91] {
                             assert_eq!(pixel(px, py), pixel(px, y - 3), "row {i}");
                         }
                     }
                 }
             }
             ui.act(h, 121);
-            ui.act(h, 50);
+            ui.act(h, STORE_CARD);
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 53));
             assert!(
@@ -5147,7 +5161,16 @@ mod surface_tests {
             );
             assert_eq!(ui.preview_rect().top, 136);
             ui.act(h, 53);
-            ui.act(h, 57);
+            s.paint(&mut ui, None);
+            ui.scroll_store(-60);
+            s.paint(&mut ui, None);
+            assert_eq!(ui.store_offset, CARD_STEP / 2);
+            assert_eq!(bounds(&ui, STORE_CARD)[1], STORE_TOP);
+            assert!(bounds(&ui, STORE_CARD + 3)[3] < CARD_HEIGHT);
+            ui.scroll_store(-60);
+            s.paint(&mut ui, None);
+            assert_eq!(ui.store_offset, CARD_STEP);
+            ui.act(h, STORE_CARD + 3);
             s.paint(&mut ui, None);
             assert_eq!(ui.scene, 0);
             assert!(
@@ -5158,6 +5181,13 @@ mod surface_tests {
             ui.act(h, 53);
             s.paint(&mut ui, None);
             assert!(ui.store && ui.owned_only);
+            assert_eq!(ui.store_offset, CARD_STEP);
+            ui.store_key(VK_HOME);
+            assert_eq!(ui.store_offset, 0);
+            ui.store_key(VK_END);
+            assert_eq!(ui.focus, STORE_CARD + 3);
+            ui.act(h, 120);
+            assert_eq!(ui.store_offset, 0);
             assert_eq!(nav, bounds(&ui, 56));
             ui.act(h, 56);
             assert!(!ui.store);
@@ -5179,12 +5209,12 @@ mod surface_tests {
         assert!(ui.store_ids().contains(&1));
         ui.act(h, 121);
         assert_eq!(ui.store_ids(), vec![2, 0]);
-        ui.act(h, 50);
+        ui.act(h, STORE_CARD);
         assert!(!ui.store);
         assert_eq!(ui.scene, 2);
         ui.act(h, 53);
         ui.act(h, 120);
-        ui.act(h, 50);
+        ui.act(h, STORE_CARD);
         assert_eq!(ui.scene, 3);
         ui.act(h, 56);
         assert_eq!(ui.scene, active);

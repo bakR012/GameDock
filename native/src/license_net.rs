@@ -98,7 +98,7 @@ pub fn post(path: &str, payload: &str) -> Option<(u32, Vec<u8>)> {
             WINHTTP_ACCESS_TYPE_NO_PROXY
         };
         let s = Http(WinHttpOpen(
-            wide("GameDock/1.15.1").as_ptr(),
+            wide("GameDock/1.15.2").as_ptr(),
             access,
             null(),
             null(),

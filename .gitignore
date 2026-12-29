@@ -9,7 +9,9 @@
 !/docs/releases/RELEASE-*.md
 !/docs/images/
 !/docs/images/*.png
-!/docs/images/dock.gif
+!/docs/images/black-hole.gif
+!/docs/images/aquadrift.gif
+!/docs/images/pixel-forge.gif
 !/.github/
 !/.github/*.md
 !/.github/ISSUE_TEMPLATE/

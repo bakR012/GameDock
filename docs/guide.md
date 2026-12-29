@@ -18,12 +18,15 @@ Move one slider or use **All displays**. GameDock saves changes the hardware acc
 
 ## Themes
 
-Open **Appearance → Theme store** and select a theme.
+Open **Appearance → Theme store**. Scroll through the cards with the wheel or arrow keys. The filters, **Import** and **Activate key** stay at the top. Returning from a preview restores your place.
+
+![Theme store with Import and Activate key above three full-size previews](images/store-en.png)
+
 
 - **Purchased a download?** Extract the ZIP. Choose **Import** and open the matching `.gdtheme` file. Keep the original download for reinstalling.
 - **Black Hole** uses the downloaded theme file. After applying it, open **Appearance → Customize Black Hole**. Scroll or drag the disk to spin it. Drag an icon to rearrange games. Under **Motion**, choose a still dock, a moving disk or a rotating ring of games.
 - **Received a key?** Choose **Activate key** while online. A timed key starts on first redemption. Your Windows profile holds the activation. A new PC or profile reset may require another activation.
-- **Already own it?** Choose **Apply**. Import and key controls only appear on unowned themes. Return to **Appearance** to adjust size and icon count.
+- **Already own it?** Choose **Apply**. Return to **Appearance** to adjust size and icon count.
 
 ## Updates
 
@@ -37,5 +40,8 @@ Use **About → Check for new updates**. For a manual update, exit from the dock
 - **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
 - **السطوع** — اضبط كل شاشة أو استخدم منزلق «كل الشاشات». فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.
 - **Black Hole** — استورد ملف المظهر وطبّقه، ثم افتح «تخصيص Black Hole». مرّر العجلة أو اسحب القرص لتدويره. اسحب الأيقونات لترتيبها. من «الحركة» اختر وضع السكون أو حركة القرص وحده أو دورانه مع الأيقونات.
-- **المظاهر** — افتح «متجر المظاهر» واختر المظهر. فك ضغط التنزيل ثم استورد ملف `.gdtheme` واحتفظ به. إن كان معك مفتاح، فعّله وأنت متصل بالإنترنت. تبدأ مدة المفتاح المؤقت عند أول تفعيل، وقد يحتاج تبديل الجهاز أو حساب ويندوز إلى تفعيل جديد. للمظهر المملوك اختر «تطبيق» مباشرة.
+- **المظاهر** — افتح «متجر المظاهر» ومرّر بالعجلة أو الأسهم. يبقى زرا «استيراد» و«تفعيل مفتاح» أعلى القائمة. فك ضغط التنزيل ثم استورد ملف `.gdtheme` واحتفظ به. إن كان معك مفتاح، فعّله وأنت متصل بالإنترنت. تبدأ مدة المفتاح المؤقت عند أول تفعيل، وقد يحتاج تبديل الجهاز أو حساب ويندوز إلى تفعيل جديد. للمظهر المملوك اختر «تطبيق» مباشرة.
+
+![متجر المظاهر وزرا الاستيراد وتفعيل المفتاح فوق البطاقات](images/store-ar.png)
+
 - **التحديثات** — تحقّق من التحديثات في «عن التطبيق». عند التحديث اليدوي أغلق GameDock ثم شغّل المثبّت الجديد. تبقى المكتبة والإعدادات محفوظة.

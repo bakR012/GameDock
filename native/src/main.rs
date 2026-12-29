@@ -582,6 +582,21 @@ pub fn screens() -> Vec<Screen> {
     out.sort_by_key(|s| !s.primary);
     out
 }
+fn present(bars: &[bar::Bar], mode: bool, game: bool) -> bool {
+    unsafe {
+        let mut visible = false;
+        for b in bars {
+            let same = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
+                == MonitorFromWindow(b.hwnd, MONITOR_DEFAULTTONEAREST);
+            let hide = hidden(mode, game, same);
+            visible |= !hide;
+            if hide == (IsWindowVisible(b.hwnd) != 0) {
+                ShowWindow(b.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+        }
+        visible
+    }
+}
 fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
     let mut list = screens();
     let choice = reg_string(bridge::PREFS, "Display").unwrap_or_default();
@@ -791,7 +806,140 @@ fn system_ps() -> Option<std::process::Command> {
     ]);
     Some(cmd)
 }
+mod startup {
+    use super::bridge::{Entry, Library};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        io::{self, Read, Write},
+    };
+    pub type Key = [u8; 32];
+    const SIZE: usize = 32 + 4096;
+    const LIMIT: usize = 24;
+    pub fn key(e: &Entry) -> Key {
+        let mut h = Sha256::new();
+        for s in [&e.id, &e.name, &e.target, &e.args, &e.proof, &e.app_id] {
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        h.finalize().into()
+    }
+    pub fn resolve(entries: &[Entry], wanted: Key) -> Option<&Entry> {
+        entries
+            .iter()
+            .find(|e| e.conflict.is_none() && key(e) == wanted)
+    }
+    // Pixels only. A click must resolve against the live library before it can launch.
+    fn encode(entries: &[Entry]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(32 + SIZE * entries.len().min(LIMIT));
+        for e in entries.iter().take(LIMIT) {
+            buf.extend(key(e));
+            if e.image.len() == 4096 {
+                buf.extend_from_slice(&e.image)
+            } else {
+                let mut pix = super::bridge::initial(&e.name);
+                pix.resize(4096, 0);
+                buf.extend(pix);
+            }
+        }
+        buf.extend(Sha256::digest(&buf));
+        buf
+    }
+    fn decode(bytes: &[u8]) -> Option<(Library, Vec<Key>)> {
+        let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+        if body.is_empty()
+            || body.len() > LIMIT * SIZE
+            || !body.len().is_multiple_of(SIZE)
+            || &Sha256::digest(body)[..] != sum
+        {
+            return None;
+        }
+        let mut data = Library::default();
+        let mut keys = vec![];
+        for record in body.chunks_exact(SIZE) {
+            keys.push(record[..32].try_into().ok()?);
+            data.games.push(Entry {
+                image: record[32..].to_vec(),
+                ..Default::default()
+            });
+        }
+        Some((data, keys))
+    }
+    fn read() -> Option<Vec<u8>> {
+        let root = super::bridge::root();
+        if !root.is_absolute() {
+            return None;
+        }
+        let mut bytes = vec![];
+        fs::File::open(root.join("dock-preview-v1.bin"))
+            .ok()?
+            .take((SIZE * LIMIT + 33) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    }
+    pub fn load(probe: bool) -> Option<(Library, Vec<Key>)> {
+        if probe {
+            return decode(&encode(&vec![
+                Entry {
+                    image: vec![255; 4096],
+                    ..Default::default()
+                };
+                12
+            ]));
+        }
+        decode(&read()?)
+    }
+    pub fn save(entries: &[Entry]) -> io::Result<()> {
+        let root = super::bridge::root();
+        if !root.is_absolute() {
+            return Ok(());
+        }
+        let path = root.join("dock-preview-v1.bin");
+        if entries.is_empty() {
+            return fs::remove_file(path);
+        }
+        let bytes = encode(entries);
+        if read().as_ref() == Some(&bytes) {
+            return Ok(());
+        }
+        fs::create_dir_all(&root)?;
+        let tmp = root.join(format!("dock-preview-{}.tmp", std::process::id()));
+        let mut f = fs::File::create_new(&tmp)?;
+        let result = f.write_all(&bytes);
+        drop(f);
+        let result = result.and_then(|_| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+    #[test]
+    fn preview_never_supplies_launch_commands() {
+        let mut e = Entry {
+            target: "old.exe".into(),
+            image: vec![123; 4096],
+            ..Default::default()
+        };
+        let mut bytes = encode(&vec![e.clone(); 30]);
+        let (data, keys) = decode(&bytes).unwrap();
+        assert_eq!(keys.len(), LIMIT);
+        assert!(data.games[0].target.is_empty());
+        assert_eq!(data.games[0].image, e.image);
+        assert!(resolve(&[Entry::default(), e.clone()], keys[0]).is_some());
+        e.conflict = Some("duplicate".into());
+        assert!(resolve(&[e.clone()], keys[0]).is_none());
+        e.conflict = None;
+        e.args = "different".into();
+        assert!(resolve(&[e], keys[0]).is_none());
+        bytes[0] ^= 1;
+        assert!(decode(&bytes).is_none());
+        assert!(decode(&bytes[..20]).is_none());
+    }
+}
+
 fn main() {
+    let started = Instant::now();
     // Delay-loaded Windows components must never be resolved from the working directory.
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         std::process::exit(29);
@@ -928,17 +1076,14 @@ fn main() {
         let mut en = preference("English", false);
         let mut focus = GameFocus::default();
         let mut performance = counter::Counter::default();
-        if !probe {
-            brightness::start();
-            performance.configure(h);
-        }
+
         let mut watching = vec![];
         let mut ready = false;
         let mut active_tray = false;
         let mut pressed: Option<(i32, usize, POINT)> = None;
         let mut dragging = false;
         let mut dirty = false;
-        let mut pending = false;
+        let mut pending = true;
         let mut restart = false;
         let mut game = false;
 
@@ -963,7 +1108,26 @@ fn main() {
             }
         }
         let mut check = false;
-        post(RESCAN);
+        signal_scan(&tx);
+        let mut keys = Vec::new();
+        let mut early_down = None;
+        let mut queued = None;
+        if let Some((preview, ids)) = startup::load(probe) {
+            keys = ids;
+            place(&mut bars, &preview, probe);
+            for b in &bars {
+                ShowWindow(b.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+        let first_paint = started.elapsed();
+        if probe {
+            if keys.len() != 12 || IsWindowVisible(h) == 0 {
+                std::process::exit(27);
+            }
+        } else {
+            brightness::start();
+            performance.configure(h);
+        }
         'events: loop {
             let index = MsgWaitForMultipleObjectsEx(
                 watching.len() as u32,
@@ -1090,6 +1254,38 @@ fn main() {
                 let b = &mut bars[bar_idx];
                 let at = b.hit(p);
                 let item = b.first + at.max(0) as usize;
+                if !ready && !keys.is_empty() {
+                    match action {
+                        DOWN => {
+                            early_down = Some((msg.hwnd, at, item, p));
+                            continue;
+                        }
+                        UP => {
+                            if let Some((hwnd, start, from, point)) = early_down.take()
+                                && hwnd == msg.hwnd
+                                && start == at
+                                && from == item
+                                && point.x.abs_diff(p.x) < 6
+                                && point.y.abs_diff(p.y) < 6
+                            {
+                                if at == -1 {
+                                    panel::open(if b.orbital() { 3 } else { 0 })
+                                } else if at >= 0
+                                    && let Some(key) = keys.get(item)
+                                {
+                                    queued = Some((*key, Instant::now()));
+                                }
+                            }
+                            continue;
+                        }
+                        CANCEL_DRAG => {
+                            early_down = None;
+                            continue;
+                        }
+                        NEXT | PREV | HOVER | LEAVE | ALT => continue,
+                        _ => {}
+                    }
+                }
                 match action {
                     TIMER | TRIGGER => {}
                     RESCAN | RELOAD => {
@@ -1109,16 +1305,40 @@ fn main() {
                             dragging = false;
                             new.update = data.update;
                             data = new;
+                            early_down = None;
+                            keys.clear();
+                            focus = GameFocus::default();
+                            game = focus.playing(&data.matches);
+                            place(&mut bars, &data, probe);
+                            present(&bars, mode, game);
+                            if probe {
+                                use std::io::Write;
+                                let loaded = started.elapsed();
+                                if let Ok(mut f) = std::fs::File::create_new("startup-timing.txt") {
+                                    let _ = writeln!(
+                                        f,
+                                        "preview_us={} library_us={}",
+                                        first_paint.as_micros(),
+                                        loaded.as_micros()
+                                    );
+                                }
+                            } else {
+                                if let Some((key, when)) = queued.take()
+                                    && when.elapsed() < Duration::from_secs(3)
+                                    && let Some(entry) = startup::resolve(&data.games, key)
+                                {
+                                    bridge::launch(h, entry);
+                                }
+                                let _ = startup::save(&data.games);
+                            }
                             counter::position::sync(&data);
                             if !probe && !game {
                                 artwork::fill_missing(&data.games);
                             }
                             panel::changed();
                             ready = true;
-                            focus = GameFocus::default();
                             clear_watch(&mut watching);
                             watching = watch(&data.watch);
-                            place(&mut bars, &data, probe);
                             if probe {
                                 SetTimer(h, 5, 600, None);
                             }
@@ -1248,6 +1468,9 @@ fn main() {
                                     let target = gap.saturating_sub((gap > from) as usize);
                                     if target != from {
                                         data.reorder(from, target);
+                                        if !probe {
+                                            let _ = startup::save(&data.games);
+                                        }
                                         counter::position::sync(&data);
                                         place(&mut bars, &data, probe);
                                     }
@@ -1341,6 +1564,9 @@ fn main() {
                                 }
                             } else if start >= 0 && at >= 0 && !b.orbital() {
                                 data.reorder(from, item);
+                                if !probe {
+                                    let _ = startup::save(&data.games);
+                                }
                                 counter::position::sync(&data);
                                 place(&mut bars, &data, probe);
                             }
@@ -1375,17 +1601,7 @@ fn main() {
                     artwork::fill_missing(&data.games)
                 }
                 if ready {
-                    let mut visible = false;
-                    for b in &bars {
-                        let same =
-                            MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
-                                == MonitorFromWindow(b.hwnd, MONITOR_DEFAULTTONEAREST);
-                        let hide = hidden(mode, game, same);
-                        visible |= !hide;
-                        if hide == (IsWindowVisible(b.hwnd) != 0) {
-                            ShowWindow(b.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
-                        }
-                    }
+                    let visible = present(&bars, mode, game);
                     if active_tray != bars[0].tray {
                         if bars[0].tray {
                             active_tray = tray(brand, NIM_ADD);
