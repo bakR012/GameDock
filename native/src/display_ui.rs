@@ -4,6 +4,55 @@ use super::*;
 const ALL: u32 = 500;
 const HERO: i32 = 142;
 const PRESETS: [u32; 4] = [25, 50, 75, 100];
+
+// Line metrics include ascenders, bearings and space below the baseline. Trim
+// those once per label and pixel size so even "1" has a centred silhouette.
+pub(super) struct Number {
+    label: String,
+    size: i32,
+    mask: image::GrayImage,
+}
+impl Number {
+    fn raster(label: &str, size: i32, font: HFONT) -> Option<Self> {
+        let text = wide(label);
+        let surface = PanelSurface::new(size * text.len() as i32, size * 2)?;
+        let (w, h) = (surface.w, surface.h);
+        let pixels = unsafe {
+            std::ptr::write_bytes(surface.pixels, 0, (w * h) as usize);
+            let prev = SelectObject(surface.dc, font);
+            SetBkMode(surface.dc, TRANSPARENT as i32);
+            SetTextColor(surface.dc, 0xffffff);
+            TextOutW(surface.dc, 0, 0, text.as_ptr(), text.len() as i32 - 1);
+            SelectObject(surface.dc, prev);
+            GdiFlush();
+            std::slice::from_raw_parts(surface.pixels, (w * h) as usize)
+        };
+        let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+        let alpha = image::GrayImage::from_fn(w as u32, h as u32, |x, y| {
+            let (x, y) = (x as i32, y as i32);
+            let [blue, green, red, _] = pixels[(y * w + x) as usize].to_le_bytes();
+            let a = ((blue as u32 + 2 * green as u32 + red as u32) / 4) as u8;
+            if a >= 32 {
+                l = l.min(x);
+                t = t.min(y);
+                r = r.max(x + 1);
+                b = b.max(y + 1);
+            }
+            image::Luma([a])
+        });
+        if l >= r || t >= b {
+            return None;
+        }
+        let mask =
+            image::imageops::crop_imm(&alpha, l as u32, t as u32, (r - l) as u32, (b - t) as u32)
+                .to_image();
+        Some(Self {
+            label: label.into(),
+            size,
+            mask,
+        })
+    }
+}
 fn track(id: u32) -> (i32, i32) {
     if id == ALL {
         (X + 54, W - 108)
@@ -270,28 +319,61 @@ impl Ui {
         }
         y + HERO + 50
     }
+    fn monitor(&mut self, dc: HDC, index: usize, y: i32, base: u32, ink: u32) {
+        let label = &self.displays[index].number;
+        let x = X + 18;
+        self.box_at(dc, x, y, 32, 22, 4, ink);
+        self.box_at(dc, x + 2, y + 2, 28, 18, 2, base);
+        self.box_at(dc, x + 10, y + 25, 12, 2, 1, ink);
+        let size = self.dim(if label.len() >= 4 { 10 } else { 13 });
+        let number = if let Some(found) = self
+            .display_numbers
+            .iter()
+            .find(|n| n.size == size && n.label == *label)
+        {
+            found
+        } else {
+            let Some(mut n) = Number::raster(label, size, self.resources.font(size, false, true))
+            else {
+                self.text(dc, [x + 2, y + 2, 28, 18], label, 12, true, ink, true);
+                return;
+            };
+            let max_width = self.dim(24) as u32;
+            if n.mask.width() > max_width {
+                n.mask = image::imageops::resize(
+                    &n.mask,
+                    max_width,
+                    n.mask.height(),
+                    image::imageops::FilterType::Triangle,
+                );
+            }
+            self.display_numbers.push(n);
+            self.display_numbers.last().unwrap()
+        };
+        let (w, h) = (number.mask.width() as i32, number.mask.height() as i32);
+        let left = self.x(x, 32);
+        let px = (self.dim(left) + self.dim(left + 32) - w + 1) / 2;
+        let py = (self.dim(y) + self.dim(y + 22) - h + 1) / 2;
+        let pixels: Vec<_> = number
+            .mask
+            .as_raw()
+            .iter()
+            .map(|&a| 0xff000000 | mix(base, ink, (a as u32 * 100 + 127) / 255))
+            .collect();
+        bitmap(dc, px, py, w, h, w, h, &pixels);
+    }
     fn light_card(&mut self, dc: HDC, id: u32, y: i32) -> i32 {
-        let m = &self.displays[(id - FIRST) as usize];
+        let index = (id - FIRST) as usize;
         let h = 62;
         let base = mix(self.card(), self.accent, self.hover(id) * 7 / 100);
         self.box_at(dc, X, y, W, h, 12, base);
-        let ink = if m.percent.is_some() {
+        let ink = if self.displays[index].percent.is_some() {
             self.accent
         } else {
             self.rail()
         };
-        self.box_at(dc, X + 18, y + 17, 32, 22, 4, ink);
-        self.box_at(dc, X + 20, y + 19, 28, 18, 2, base);
-        self.box_at(dc, X + 28, y + 42, 12, 2, 1, ink);
-        self.text(
-            dc,
-            [X + 18, y + 16, 32, 22],
-            &m.number,
-            if m.number.len() >= 4 { 10 } else { 12 },
-            true,
-            ink,
-            true,
-        );
+        self.monitor(dc, index, y + 17, base, ink);
+        let m = &self.displays[index];
         if let Some(level) = m.percent {
             let status = if m.failed {
                 self.t("Not saved", "لم يُحفظ")
@@ -530,6 +612,55 @@ fn landscape(level: u32, en: bool, back: u32) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_ink_is_centered_at_windows_scales_in_both_directions() {
+        let _graphics = GraphicsToken::new();
+        for scale in [96, 120, 144, 168, 192] {
+            let mut ui = Ui {
+                scale,
+                ..Default::default()
+            };
+            let panel = PanelSurface::new(ui.dim(WIDTH), ui.dim(70)).unwrap();
+            for en in [true, false] {
+                ui.en = en;
+                for label in ["1", "2", "3", "10", "2.1", "2.10"] {
+                    ui.displays.clear();
+                    ui.displays.push(brightness::Display {
+                        id: String::new(),
+                        number: label.into(),
+                        name: String::new(),
+                        percent: Some(50),
+                        busy: false,
+                        failed: false,
+                    });
+                    ui.monitor(panel.dc, 0, 17, 0, 0xffffff);
+                    let pixels = unsafe {
+                        GdiFlush();
+                        std::slice::from_raw_parts(panel.pixels, (panel.w * panel.h) as usize)
+                    };
+                    let x = ui.x(X + 18, 32);
+                    let (mut l, mut t, mut r, mut b) = (panel.w, panel.h, 0, 0);
+                    // Stay clear of the rounded corners of the monitor bezel.
+                    for py in ui.dim(21)..ui.dim(35) {
+                        for px in ui.dim(x + 4)..ui.dim(x + 28) {
+                            if pixels[(py * panel.w + px) as usize] & 255 >= 30 {
+                                l = l.min(px);
+                                r = r.max(px + 1);
+                                t = t.min(py);
+                                b = b.max(py + 1);
+                            }
+                        }
+                    }
+                    let dx = l + r - ui.dim(x) - ui.dim(x + 32);
+                    let dy = t + b - ui.dim(17) - ui.dim(39);
+                    assert!(
+                        l < r && t < b && dx.abs() <= 1 && dy.abs() <= 1,
+                        "{label} at {scale} dpi, en={en}, twice the offset ({dx},{dy})"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn brightness_track_maps_both_directions() {
         for id in [ALL, FIRST] {

@@ -215,8 +215,16 @@ enum Subpage {
     Performance,
     Minecraft,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    GitHub,
+    Law,
+    Gpl,
+}
+
 #[derive(Default)]
 struct Ui {
+    about_marks: [Option<image::RgbaImage>; 3],
     page: u32,
     scene: u32,
     en: bool,
@@ -231,6 +239,7 @@ struct Ui {
     refresh_pointer: bool,
     hud_wheel: i32,
     displays: Vec<brightness::Display>,
+    display_numbers: Vec<display_ui::Number>,
     daylight: Option<(u32, bool, Vec<u32>)>,
     down: u32,
     focus: u32,
@@ -2085,6 +2094,85 @@ impl Ui {
 
         action + if prism { 139 } else { 51 }
     }
+    // Keep the native pixel grid and reading direction of the artwork in both languages.
+    fn about_mark(&mut self, dc: HDC, mark: Mark, b: [i32; 4], ink: u32, bg: u32) {
+        let [x, y, w, h] = b;
+        let (left, top) = (self.dim(self.x(x, w)), self.dim(y));
+        let (w, h) = (self.dim(w) as u32, self.dim(h) as u32);
+        let slot = &mut self.about_marks[mark as usize];
+        if slot.as_ref().is_none_or(|im| im.dimensions() != (w, h)) {
+            let png: &[u8] = match mark {
+                Mark::GitHub => include_bytes!("../../GameDock/GitHub.png"),
+                Mark::Law => include_bytes!("../../GameDock/Law.png"),
+                Mark::Gpl => include_bytes!("../../GameDock/GPLv3.png"),
+            };
+            let Some(src) = image::load_from_memory(png).ok() else {
+                return;
+            };
+            let mut im = src.into_rgba8();
+            if mark == Mark::Gpl {
+                // Composite before downsampling to keep transparent edges clean on white.
+                for p in im.pixels_mut() {
+                    let a = p[3] as u32;
+                    for c in &mut p.0[..3] {
+                        *c = (255 - a + *c as u32 * a / 255) as u8;
+                    }
+                    p[3] = 255;
+                }
+            }
+            *slot = Some(image::imageops::resize(
+                &im,
+                w,
+                h,
+                image::imageops::FilterType::Lanczos3,
+            ));
+        }
+        let im = slot.as_ref().unwrap();
+        let pixels: Vec<_> = im
+            .pixels()
+            .map(|p| {
+                let color = if mark == Mark::Gpl {
+                    u32::from_be_bytes([0, p[0], p[1], p[2]])
+                } else {
+                    mix(bg, ink, (p[3] as u32 * 100 + 127) / 255)
+                };
+                0xff000000 | color
+            })
+            .collect();
+        bitmap(
+            dc, left, top, w as i32, h as i32, w as i32, h as i32, &pixels,
+        );
+    }
+
+    fn source_links(&mut self, dc: HDC, y: i32) {
+        let (ink, github) = (self.fg(), if self.light { 0x000000 } else { 0xffffff });
+        let mut link = |id, x, w| {
+            let fill = self.surface(id, false);
+            self.tile(dc, id, [x, y, w, 44], false, fill);
+            (
+                y + i32::from(self.pressure(id) > 40),
+                self.tile_fill(id, fill),
+            )
+        };
+        let (gy, gbg) = link(93, X, 130);
+        let x = X + 140;
+        let (ly, lbg) = link(94, x, 190);
+        self.about_mark(dc, Mark::GitHub, [X + 24, gy + 11, 22, 22], github, gbg);
+        self.text(dc, [X + 53, gy, 57, 44], "GitHub", 14, true, ink, true);
+        self.about_mark(dc, Mark::Law, [x + 16, ly + 12, 20, 20], self.accent, lbg);
+        self.text(
+            dc,
+            [x + 40, ly, 65, 44],
+            self.t("Licence", "الترخيص"),
+            14,
+            true,
+            ink,
+            true,
+        );
+        self.box_at(dc, x + 113, ly + 9, 62, 26, 5, 0xffffff);
+        self.about_mark(dc, Mark::Gpl, [x + 119, ly + 12, 50, 20], 0, 0xffffff);
+    }
+
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
         let state = update::status();
@@ -2210,16 +2298,8 @@ impl Ui {
             self.fg(),
             false,
         );
-        self.action(dc, 93, [X, pos + 108, 129, 39], "\u{e943}", "GitHub", false);
-        self.action(
-            dc,
-            94,
-            [X + 139, pos + 108, 178, 39],
-            "\u{e8a5}",
-            self.t("GPLv3 licence", "ترخيص GPLv3"),
-            false,
-        );
-        pos + 147
+        self.source_links(dc, pos + 108);
+        pos + 152
     }
     fn look_values(&self) -> (u32, u32) {
         let i = if self.scene == 1 { 0 } else { 2 };
@@ -5395,6 +5475,39 @@ mod surface_tests {
         ui.act(h, 1);
         assert_eq!(ui.page, 0);
         assert!(!ui.store);
+    }
+    #[test]
+    fn about_artwork_tracks_dpi_and_stays_inside_its_link() {
+        let _graphics = GraphicsToken::new();
+        let mut ui = Ui {
+            accent: 0x5488ad,
+            ..Default::default()
+        };
+        for scale in [96, 120, 144, 168, 192] {
+            ui.scale = scale;
+            let surface = PanelSurface::new(ui.dim(WIDTH), ui.dim(60)).unwrap();
+            for (en, light) in [(true, false), (false, false), (true, true), (false, true)] {
+                ui.en = en;
+                ui.light = light;
+                ui.spots.clear();
+                ui.source_links(surface.dc, 4);
+                assert_eq!(ui.spots.len(), 2);
+                for (mark, size, id, x) in [
+                    (Mark::GitHub, 22, 93, X + 35),
+                    (Mark::Law, 20, 94, X + 166),
+                    (Mark::Gpl, 50, 94, X + 284),
+                ] {
+                    let im = ui.about_marks[mark as usize].as_ref().unwrap();
+                    assert_eq!(im.width(), ui.dim(size) as u32);
+                    assert!(im.pixels().any(|p| p[3] > 200 && p[1] < 64));
+                    assert!(
+                        ui.spots
+                            .iter()
+                            .any(|s| s.id == id && s.contains(ui.x(x, 0), 26))
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn corners_follow_dpi_and_preserve_opaque_text() {

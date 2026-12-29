@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.15.6](RELEASE-1.15.6.md) | Open source links and centred display numbers | شعارات المصادر المفتوحة وتوسيط أرقام الشاشات |
 | [1.15.5](RELEASE-1.15.5.md) | Windows display numbers in Brightness | مطابقة أرقام الشاشات لترتيب ويندوز |
 | [1.15.4](RELEASE-1.15.4.md) | Smoother scrolling, dock animations and new brightness controls | تمرير سلس وحركة الأيقونات وتحكّم جديد بالسطوع |
 | [1.15.3](RELEASE-1.15.3.md) | Self-contained Windows runtime and silent setup | تضمين مكتبة التشغيل وتحسين التثبيت الصامت |
