@@ -94,7 +94,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.15.2").as_ptr(),
+            wide("GameDock 1.15.3").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -365,9 +365,14 @@ fn retire(p: &Path) -> Result<()> {
     // The OS can clear the retired image with other temporary files.
     Ok(())
 }
+fn quiet_flag(s: &str) -> bool {
+    ["--silent", "/silent", "/s", "/quiet"]
+        .iter()
+        .any(|v| s.eq_ignore_ascii_case(v))
+}
 fn silent(args: &[String]) -> bool {
-    matches!(args.get(1..),Some([flag]) if flag == "--silent")
-        || matches!(args.get(1..),Some([cmd, flag]) if cmd == "--uninstall" && flag == "--silent")
+    matches!(args.get(1..),Some([flag]) if quiet_flag(flag))
+        || matches!(args.get(1..),Some([cmd, flag]) if cmd == "--uninstall" && quiet_flag(flag))
 }
 fn uninstall(dir: &Path, quiet: bool) -> Result<()> {
     let app = dir.join(APP);
@@ -409,6 +414,9 @@ fn check() -> Result<()> {
     for (flags, expected) in [
         (vec!["setup"], false),
         (vec!["setup", "--silent"], true),
+        (vec!["setup", "/S"], true),
+        (vec!["setup", "--SILENT"], true),
+        (vec!["setup", "--uninstall", "/quiet"], true),
         (vec!["setup", "--uninstall"], false),
         (vec!["setup", "--uninstall", "--silent"], true),
         (vec!["setup", "--silent", "unexpected"], false),
@@ -469,7 +477,7 @@ fn run(args: &[String]) -> Result<()> {
         "--uninstall" if !fresh && (args.len() == 2 || silent(args)) => {
             return uninstall(&dir, silent(args));
         }
-        "--silent" if silent(args) => {}
+        _ if args.len() == 2 && silent(args) => {}
         "--update" if !fresh && args.len() == 5 => {
             let _ = parent(args, &dir)?;
         }
@@ -478,8 +486,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.15.2 for this user?",
-                        "تثبيت وتشغيل GameDock 1.15.2 لهذا المستخدم؟"
+                        "Install and start GameDock 1.15.3 for this user?",
+                        "تثبيت وتشغيل GameDock 1.15.3 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),
@@ -503,6 +511,10 @@ fn run(args: &[String]) -> Result<()> {
 }
 fn main() {
     let args: Vec<_> = env::args().collect();
+    // Reject malformed quiet invocations before even the running-app dialog.
+    if args.iter().skip(1).any(|s| quiet_flag(s)) && !silent(&args) {
+        std::process::exit(1);
+    }
     if args.get(1).is_some_and(|v| v == "--test-install") {
         std::process::exit(if check().is_ok() { 0 } else { 6 })
     }

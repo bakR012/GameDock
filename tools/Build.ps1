@@ -2,7 +2,7 @@
 param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.15.2'
+$version='1.15.3'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"152"}
+$suffix=if($Preview){"dev"}else{"153"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -59,7 +59,7 @@ $paths+=@('docs/images/gamedock.png','docs/images/performance-ar.png','docs/imag
 $paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
 $paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
 $paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
-$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
 $paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
 $paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
 foreach($module in 'main','brightness','display_ui','counter','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
@@ -95,14 +95,14 @@ Push-Location -LiteralPath "$stage\native"
 try{
  cargo test --release --locked @features
  if($LASTEXITCODE){throw 'Native tests failed'}
- cargo rustc --release --locked @features --bin gamedock-native -- -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:dxva2.dll" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
+ cargo rustc --release --locked @features --bin gamedock-native -- -C target-feature=+crt-static -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:dxva2.dll" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
  if($LASTEXITCODE){throw 'Dock build failed'}
  $hostFile="$work\GameDock.exe"
  Copy-Item -LiteralPath "$target\release\gamedock-native.exe" -Destination $hostFile
  Protect-GameDockFile $hostFile
  $env:GAMEDOCK_PAYLOAD=$hostFile
  foreach($arg in '--check','--check-host','--check-performance','--check-notifications','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
- cargo rustc --release --locked --features installer --bin GameDockSetup -- -C "link-arg=$target\Setup.res"
+ cargo rustc --release --locked --features installer --bin GameDockSetup -- -C target-feature=+crt-static -C "link-arg=$target\Setup.res"
  if($LASTEXITCODE){throw 'Setup build failed'}
  $setup="$out\GameDock-Setup-$version.exe"
  Copy-Item -LiteralPath "$target\release\GameDockSetup.exe" -Destination $setup -Force

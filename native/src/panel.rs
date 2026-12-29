@@ -1057,7 +1057,7 @@ impl Ui {
         self.text(
             dc,
             [23, 540, 150, 28],
-            "v1.15.2  ·  bakR",
+            "v1.15.3  ·  bakR",
             12,
             false,
             self.muted(),
@@ -2012,7 +2012,7 @@ impl Ui {
     }
     fn about(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
-        self.label(dc, y + 1, "GameDock  1.15.2");
+        self.label(dc, y + 1, "GameDock  1.15.3");
         self.label(dc, y + 18, "© 2026 bakR");
         let state = update::status();
         let check = if matches!(state, update::State::Checking) {
