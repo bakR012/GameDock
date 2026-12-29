@@ -951,9 +951,7 @@ fn main() {
     }
     // No elevation or membership changes. Probe event access for this process only.
     if arg == "--check-frame-access" {
-        let stop = std::sync::atomic::AtomicBool::new(true);
-        let slot = counter::Sample::default();
-        let result = trace::run(std::process::id(), &stop, &slot);
+        let result = trace::probe();
         std::process::exit(result.err().unwrap_or(0) as i32);
     }
     if arg == "--check-performance" {

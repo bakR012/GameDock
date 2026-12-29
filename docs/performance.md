@@ -6,7 +6,9 @@ GameDock samples the foreground process’s presentation counts. Where permitted
 
 Under **General → Performance**, select All games or a game, choose **Edit**, drag the blue frame and confirm with ✓. Cancel with × or Esc. Reset a game to inherit the default. The list follows the dock. Choosing a game in settings only edits its position. GameDock switches automatically when you play, keeps that placement while you switch windows and returns to the default when the game closes. Placement stays local and snaps to the centre, corners and edges. Some games require Borderless mode for visibility. GameDock leaves game display settings and shortcuts unchanged.
 
-**FPS access → Allow once** is optional. The normal switch never requests elevation. Running setup explicitly may show Windows UAC for GameDock to add the interactive Windows user to the local Performance Log Users group. Windows applies new membership at the next sign-in. This grants other applications under that account permission to trace system performance too. Disabling the overlay or uninstalling does not revoke that permission. A Windows administrator can remove membership from the group and the user can sign out and back in. No PowerShell, game injection, separate service or account login is used for the overlay.
+If FPS stays blank in a game, open **General → Performance** with the overlay and FPS enabled. GameDock checks Windows frame event access and shows when you need to sign out and back in. It also checks other graphics adapters for readings from the same game. No NVIDIA tools are required. Some games may still report no frames.
+
+**Set up → Allow** is optional. The normal switch never requests elevation. Running setup explicitly may show Windows UAC for GameDock to add the interactive Windows user to the local Performance Log Users group. Windows applies new membership at the next sign-in. This grants other applications under that account permission to trace system performance too. Disabling the overlay or uninstalling does not revoke that permission. A Windows administrator can remove membership from the group and the user can sign out and back in. No PowerShell, game injection, separate service or account login is used for the overlay.
 
 ## شريط الأداء
 
@@ -14,4 +16,6 @@ Under **General → Performance**, select All games or a game, choose **Edit**, 
 
 من **عام ← الأداء** اختر الموضع الافتراضي أو لعبة، ثم اضغط **تحريك** واسحب الإطار الأزرق. اضغط ✓ للحفظ أو × للإلغاء. تعيد الاستعادة اللعبة إلى الموضع الافتراضي. تتزامن القائمة مع الدوك وتُحفظ المواضع محلياً مع المحاذاة التلقائية للمنتصف والحواف. قد تحتاج بعض الألعاب إلى وضع بلا حدود لظهور الشريط.
 
-زر **السماح مرة واحدة** اختياري. يضيف حساب ويندوز الحالي إلى مجموعة Performance Log Users بموافقة المسؤول، وقد يسري عند تسجيل الدخول التالي. يتيح هذا الإذن لتطبيقات الحساب الأخرى قياس أداء النظام أيضاً. يبقى الإذن بعد تعطيل الشريط أو إزالة التطبيق، ويمكن لمسؤول ويندوز إزالته من المجموعة ثم تسجيل الخروج والدخول.
+إذا ظهرت شرطة بدل معدل الإطارات داخل لعبة، افتح **عام ← الأداء** وفعّل الشريط ومعدل الإطارات. يفحص التطبيق إذن ويندوز ويخبرك إذا كان عليك تسجيل الخروج والدخول مجددًا. يفحص أيضًا بطاقات الرسوميات الأخرى بحثًا عن قراءة للعبة نفسها. لا تتطلب النسخة العادية أدوات NVIDIA. قد تظل القراءة غير متاحة في بعض الألعاب.
+
+خيار **إعداد الإذن ← السماح** اختياري. يضيف حساب ويندوز الحالي إلى مجموعة Performance Log Users بموافقة المسؤول، وقد يسري عند تسجيل الدخول التالي. يتيح هذا الإذن لتطبيقات الحساب الأخرى قياس أداء النظام أيضاً. يبقى الإذن بعد تعطيل الشريط أو إزالة التطبيق، ويمكن لمسؤول ويندوز إزالته من المجموعة ثم تسجيل الخروج والدخول.

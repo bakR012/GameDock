@@ -134,26 +134,65 @@ pub fn grant() -> i32 {
         3
     }
 }
-enum Outcome {
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access {
+    #[default]
+    Unknown,
     Ready,
-    Restart,
+    Setup,
+    SignIn,
+    Blocked(u32),
     Cancelled,
     Failed,
 }
-fn ask(h: HWND) -> Outcome {
-    if trace::permitted() {
-        return Outcome::Ready;
-    }
+use Access::*;
 
-    if Account::shell().is_some_and(|a| a.member() == Some(true)) {
-        bridge::set("FrameAccessAdded", 1);
-        return Outcome::Restart;
+fn classify(result: Result<(), u32>, active: bool, member: bool) -> Access {
+    match result {
+        Ok(()) => Ready,
+        Err(ERROR_ACCESS_DENIED) if !active && member => SignIn,
+        Err(ERROR_ACCESS_DENIED) if !active => Setup,
+        Err(code) => Blocked(code),
+    }
+}
+
+pub fn check() -> Access {
+    let result = trace::probe();
+    if result != Err(ERROR_ACCESS_DENIED) {
+        return classify(result, false, false);
+    }
+    let mut sid = [0usize; 16];
+    let mut len = size_of_val(&sid) as u32;
+    let mut active = 0;
+    unsafe {
+        if CreateWellKnownSid(
+            WinBuiltinPerfLoggingUsersSid,
+            null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut len,
+        ) == 0
+            || CheckTokenMembership(null_mut(), sid.as_mut_ptr().cast(), &mut active) == 0
+        {
+            return Blocked(GetLastError());
+        }
+    }
+    classify(
+        result,
+        active != 0,
+        Account::shell().is_some_and(|a| a.member() == Some(true)),
+    )
+}
+
+pub fn setup(h: HWND) -> Access {
+    let status = check();
+    if status != Setup {
+        return status;
     }
     let Ok(exe) = env::current_exe() else {
-        return Outcome::Failed;
+        return Failed;
     };
     let Some(file) = exe.to_str() else {
-        return Outcome::Failed;
+        return Failed;
     };
     let name = wide(file);
     let arg = wide(ARG);
@@ -171,9 +210,9 @@ fn ask(h: HWND) -> Outcome {
         };
         if ShellExecuteExW(&mut request) == 0 || request.hProcess.is_null() {
             return if GetLastError() == ERROR_CANCELLED {
-                Outcome::Cancelled
+                Cancelled
             } else {
-                Outcome::Failed
+                Failed
             };
         }
         let mut exit = 1;
@@ -181,29 +220,15 @@ fn ask(h: HWND) -> Outcome {
             && GetExitCodeProcess(request.hProcess, &mut exit) != 0
             && exit == 0;
         CloseHandle(request.hProcess);
-        if ok {
-            bridge::set("FrameAccessAdded", 1);
-            Outcome::Restart
-        } else {
-            Outcome::Failed
-        }
+        if ok { SignIn } else { Failed }
     }
 }
-pub fn setup(h: HWND, en: bool) -> &'static str {
-    match (ask(h), en) {
-        (Outcome::Ready, true) => {
-            counter::retry_events();
-            "Windows already allows game frame events."
-        }
-        (Outcome::Ready, false) => {
-            counter::retry_events();
-            "قياس أحداث الإطارات متاح بالفعل."
-        }
-        (Outcome::Restart, true) => "Permission saved. Windows applies it at next sign-in.",
-        (Outcome::Restart, false) => "تم حفظ الإذن. يطبّقه ويندوز عند الدخول التالي.",
-        (Outcome::Cancelled, true) => "Cancelled. Standard measurement stays available.",
-        (Outcome::Cancelled, false) => "تم الإلغاء. يبقى القياس العادي متاحاً.",
-        (Outcome::Failed, true) => "Access unavailable. Standard measurement stays available.",
-        (Outcome::Failed, false) => "تعذّر تأكيد الإذن. يبقى القياس العادي متاحاً.",
-    }
+
+#[test]
+fn frame_permission_depends_on_live_access_not_saved_flags() {
+    assert_eq!(classify(Ok(()), false, false), Ready);
+    assert_eq!(classify(Err(5), false, false), Setup);
+    assert_eq!(classify(Err(5), false, true), SignIn);
+    assert_eq!(classify(Err(5), true, true), Blocked(5));
+    assert_eq!(classify(Err(1450), false, false), Blocked(1450));
 }

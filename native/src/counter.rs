@@ -124,6 +124,7 @@ const _: () = {
 unsafe extern "system" {
     fn D3DKMTOpenAdapterFromHdc(data: *mut Adapter) -> i32;
     fn D3DKMTCloseAdapter(handle: *const u32) -> i32;
+    fn D3DKMTEnumAdapters2(data: *mut AdapterList) -> i32;
     fn D3DKMTQueryStatistics(data: *mut Statistics) -> i32;
 }
 pub(super) fn open(device: &[u16; 32]) -> Option<(LUID, u32, u32)> {
@@ -163,12 +164,67 @@ pub(super) fn query(luid: LUID, kind: u32, source: u32) -> Option<[u64; 97]> {
     };
     (unsafe { D3DKMTQueryStatistics(&mut s) } >= 0).then_some(s.result)
 }
+// d3dkmthk.h (x64). On hybrid systems the rendering GPU may not own the screen.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct AdapterInfo {
+    handle: u32,
+    luid: LUID,
+    sources: u32,
+    precise: i32,
+}
+#[repr(C)]
+struct AdapterList {
+    count: u32,
+    entries: *mut AdapterInfo,
+}
+const _: () = assert!(size_of::<AdapterInfo>() == 20 && size_of::<AdapterList>() == 16);
+
+fn alternate_sources(
+    adapters: &[AdapterInfo],
+    display: LUID,
+    source: u32,
+) -> Vec<(LUID, u32, Series)> {
+    let mut other = Vec::new();
+    for a in adapters {
+        let same = a.luid.LowPart == display.LowPart && a.luid.HighPart == display.HighPart;
+        for id in 0..a.sources.clamp(1, 8) {
+            if same && (id == 0 || id == source) {
+                continue;
+            }
+            other.push((a.luid, id, Series::default()));
+            if other.len() == 16 {
+                return other;
+            }
+        }
+    }
+    other
+}
+fn rendering_sources(display: LUID, source: u32) -> Vec<(LUID, u32, Series)> {
+    let mut entries = [AdapterInfo::default(); 16];
+    let mut list = AdapterList {
+        count: entries.len() as u32,
+        entries: entries.as_mut_ptr(),
+    };
+    if unsafe { D3DKMTEnumAdapters2(&mut list) } < 0 {
+        return Vec::new();
+    }
+    let adapters = &entries[..(list.count as usize).min(entries.len())];
+    for a in adapters {
+        if a.handle != 0 {
+            close(a.handle)
+        }
+    }
+    alternate_sources(adapters, display, source)
+}
+
 #[derive(Default)]
 struct Frames {
     target: Option<(u32, [u16; 32])>,
     output: Option<(LUID, u32)>,
     primary: Series,
     fallback: Series,
+    others: Option<Vec<(LUID, u32, Series)>>,
 }
 #[derive(Default)]
 struct Series {
@@ -176,7 +232,7 @@ struct Series {
     changed: Option<Instant>,
 }
 impl Frames {
-    fn read(&mut self, pid: u32, device: &[u16; 32]) -> Option<u32> {
+    fn read(&mut self, pid: u32, device: &[u16; 32], try_other: bool) -> Option<u32> {
         if pid == 0 {
             return None;
         }
@@ -199,6 +255,7 @@ impl Frames {
             if process.is_null() {
                 self.primary = Series::default();
                 self.fallback = Series::default();
+                self.others = None;
                 return None;
             }
             let mut q = Statistics {
@@ -209,7 +266,8 @@ impl Frames {
                 source,
             };
             let now = Instant::now();
-            let mut query = |id: u32, series: &mut Series| {
+            let mut query = |gpu: LUID, id: u32, series: &mut Series| {
+                q.luid = gpu;
                 q.source = id;
                 if D3DKMTQueryStatistics(&mut q) < 0 {
                     *series = Series::default();
@@ -217,16 +275,29 @@ impl Frames {
                 }
                 series.push(now, q.result[0] as u32)
             };
-            let primary = query(source, &mut self.primary);
+            let primary = query(luid, source, &mut self.primary);
             // Windowed blits can be accounted on source 0 even on monitor 1.
             // Keep separate histories. Never sum the same process across heads.
             let fallback = if source != 0 {
-                query(0, &mut self.fallback)
+                query(luid, 0, &mut self.fallback)
             } else {
                 None
             };
+            let mut rate = primary.or(fallback);
+            if rate.is_none() && try_other {
+                let sources = self
+                    .others
+                    .get_or_insert_with(|| rendering_sources(luid, source));
+                // Each stream has its own history. Never add mirrored presents.
+                for (gpu, id, series) in sources {
+                    if let Some(value) = query(*gpu, *id, series) {
+                        rate = Some(value);
+                        break;
+                    }
+                }
+            }
             CloseHandle(process);
-            primary.or(fallback)
+            rate
         }
     }
 }
@@ -794,6 +865,17 @@ impl Counter {
         };
         let fields = layout.fields;
         if self.layout.fields != fields {
+            if fields & FPS == 0 {
+                self.capture = None;
+                self.frames = Frames::default();
+                self.target = 0;
+                self.fps = None;
+                self.last_read = None;
+                #[cfg(feature = "frameview")]
+                {
+                    self.vendor = None;
+                }
+            }
             if fields == 0 {
                 *self = Self::default();
                 unsafe {
@@ -828,12 +910,17 @@ impl Counter {
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(190))
         {
             self.last_read = Some(Instant::now());
-            let direct = self.frames.read(target, device);
             let age = self.since.map(|t| t.elapsed()).unwrap_or_default();
+            let event_rate = self.capture.as_ref().and_then(Capture::rate);
+            let direct = self.frames.read(
+                target,
+                device,
+                event_rate.is_none() && age >= Duration::from_millis(650),
+            );
             if self.capture.is_none() && age >= Duration::from_millis(650) && direct.is_none() {
                 self.capture = Some(Capture::new(target));
             }
-            self.fps = self.capture.as_ref().and_then(Capture::rate).or(direct);
+            self.fps = event_rate.or(direct);
             #[cfg(feature = "frameview")]
             if self.fps.is_none() && age >= Duration::from_millis(900) {
                 if self.vendor.is_none() {
@@ -1018,6 +1105,43 @@ pub fn check() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hybrid_graphics_preserve_separate_process_counters() {
+        let primary = LUID {
+            LowPart: 7,
+            HighPart: 0,
+        };
+        let discrete = LUID {
+            LowPart: 7,
+            HighPart: 1,
+        };
+        let mut streams = alternate_sources(
+            &[
+                AdapterInfo {
+                    luid: primary,
+                    sources: 3,
+                    ..Default::default()
+                },
+                AdapterInfo {
+                    luid: discrete,
+                    sources: 0,
+                    ..Default::default()
+                },
+            ],
+            primary,
+            1,
+        );
+        assert_eq!(streams.len(), 2);
+        assert_eq!((streams[0].0.HighPart, streams[0].1), (0, 2));
+        assert_eq!((streams[1].0.HighPart, streams[1].1), (1, 0));
+        let t = Instant::now();
+        for (_, _, series) in &mut streams {
+            assert_eq!(series.push(t, 0), None)
+        }
+        let later = t + Duration::from_millis(500);
+        assert_eq!(streams[0].2.push(later, 0), None);
+        assert_eq!(streams[1].2.push(later, 60), Some(120));
+    }
     #[test]
     fn restores_position_above_a_separate_fullscreen_render_window() {
         let area = RECT {

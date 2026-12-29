@@ -269,6 +269,7 @@ struct Ui {
     subpage: Subpage,
     hud_scene: Option<StoreSample>,
     advanced_hud: bool,
+    fps_access: performance_access::Access,
     launchers: Vec<(String, String)>,
     menu: u32,
     offset: i32,
@@ -1888,6 +1889,19 @@ impl Ui {
         );
         y + 482
     }
+    fn check_fps_access(&mut self) {
+        self.advanced_hud = false;
+        self.fps_access =
+            if self.hud_demo.is_none() && counter::enabled() && counter::mask() & metrics::FPS != 0
+            {
+                performance_access::check()
+            } else {
+                performance_access::Access::Unknown
+            };
+        if self.fps_access == performance_access::Access::Ready {
+            counter::retry_events();
+        }
+    }
     fn access_row(&mut self, dc: HDC, y: i32, enabled: bool, mask: u32) {
         if !enabled || mask & metrics::FPS == 0 {
             return;
@@ -1904,57 +1918,109 @@ impl Ui {
             );
             return;
         }
-        if preference("FrameAccessAdded", false) && !counter::denied() {
-            return;
-        }
+        use performance_access::Access::*;
         if !self.advanced_hud {
-            let b = [X, y, W, 40];
-            self.tile(
-                dc,
-                158,
-                b,
-                false,
-                mix(self.card(), self.fg(), self.hover(158) * 4 / 100),
-            );
+            let state = if self.fps_access == Ready && counter::denied() {
+                Blocked(5)
+            } else {
+                self.fps_access
+            };
+            let error;
+            let (title, hint, button) = match state {
+                Ready => (
+                    self.t("Windows frame events available", "أحداث الإطارات متاحة"),
+                    self.t(
+                        "Focus a game to measure FPS.",
+                        "انتقل إلى اللعبة لقياس الإطارات.",
+                    ),
+                    self.t("Recheck", "إعادة الفحص"),
+                ),
+                SignIn => (
+                    self.t("FPS permission saved", "تم حفظ إذن الإطارات"),
+                    self.t(
+                        "Sign out of Windows, then sign back in.",
+                        "سجّل الخروج من ويندوز ثم ادخل مجددًا.",
+                    ),
+                    self.t("Recheck", "إعادة الفحص"),
+                ),
+                Blocked(code) => {
+                    error = format!(
+                        "{} ({code})",
+                        self.t("Frame events unavailable", "تعذّر الوصول لأحداث الإطارات")
+                    );
+                    (
+                        error.as_str(),
+                        self.t(
+                            "Standard FPS counters remain active.",
+                            "يبقى القياس العادي للإطارات نشطًا.",
+                        ),
+                        self.t("Retry", "إعادة الفحص"),
+                    )
+                }
+                Failed => (
+                    self.t("Could not enable frame events", "تعذّر تفعيل أحداث الإطارات"),
+                    self.t(
+                        "Check Windows permissions and try again.",
+                        "تحقّق من أذونات ويندوز وحاول مجددًا.",
+                    ),
+                    self.t("Retry", "إعادة الفحص"),
+                ),
+                Setup => (
+                    self.t(
+                        "Windows blocked frame events",
+                        "منع ويندوز الوصول لأحداث الإطارات",
+                    ),
+                    self.t(
+                        "Set up access if a game shows FPS —.",
+                        "اضبط الإذن إذا ظهر مكان الإطارات خط فقط داخل اللعبة.",
+                    ),
+                    self.t("Set up", "إعداد الإذن"),
+                ),
+                Cancelled => (
+                    self.t("FPS setup cancelled", "أُلغي إعداد الإذن"),
+                    self.t(
+                        "Standard FPS counters remain active.",
+                        "يبقى القياس العادي للإطارات نشطًا.",
+                    ),
+                    self.t("Set up", "إعداد الإذن"),
+                ),
+                Unknown => (
+                    self.t("FPS access", "إذن قياس الإطارات"),
+                    self.t(
+                        "Some games need Windows frame events to show FPS.",
+                        "تحتاج بعض الألعاب إلى إذن ويندوز لقياس الإطارات.",
+                    ),
+                    self.t("Set up", "إعداد الإذن"),
+                ),
+            };
+            self.box_at(dc, X, y, W, 58, 14, self.card());
             self.text(
                 dc,
-                [X + 11, y, 26, 40],
-                "\u{ea18}",
-                16,
-                false,
-                self.muted(),
-                true,
-            );
-            self.text(
-                dc,
-                [X + 46, y, 500, 40],
-                if counter::denied() {
-                    self.t("Review FPS access", "مراجعة إذن قياس الإطارات")
-                } else {
-                    self.t("FPS access", "إذن قياس الإطارات")
-                },
+                [X + 15, y + 6, 415, 22],
+                title,
                 14,
-                false,
+                true,
                 self.fg(),
                 false,
             );
             self.text(
                 dc,
-                [X + W - 41, y, 24, 40],
-                "\u{e70d}",
-                12,
+                [X + 15, y + 28, 415, 22],
+                hint,
+                13,
                 false,
                 self.muted(),
-                true,
+                false,
             );
+            self.btn(dc, 158, [X + 443, y + 11, 153, 36], button, false);
         } else {
             self.box_at(dc, X, y, W, 58, 14, self.card());
             self.text(
                 dc,
                 [X + 15, y + 6, 410, 22],
                 self.t(
-                    "Adds your account to Performance Log Users.",
-                    "يُضاف حسابك إلى مجموعة Performance Log Users.",
+                    "Adds your account to Performance Log Users permanently.",
+                    "يُضاف حسابك بشكل دائم إلى مجموعة Performance Log Users.",
                 ),
                 13,
                 true,
@@ -1965,7 +2031,7 @@ impl Ui {
                 dc,
                 [X + 15, y + 28, 410, 22],
                 self.t(
-                    "Other apps can also measure performance after sign-in.",
+                    "Other apps can trace performance after you sign in again.",
                     "يتيح للتطبيقات الأخرى قياس الأداء بعد تسجيل الدخول.",
                 ),
                 13,
@@ -1977,7 +2043,7 @@ impl Ui {
                 dc,
                 156,
                 [X + 431, y + 11, 128, 36],
-                self.t("Allow once", "السماح مرة واحدة"),
+                self.t("Allow", "السماح"),
                 false,
             );
             self.btn(dc, 158, [X + 565, y + 11, 36, 36], "\u{e70e}", false);
@@ -3721,6 +3787,7 @@ impl Ui {
                 self.hud_profile.clear();
                 self.hud_start = 0;
                 self.open_subpage(Subpage::Performance);
+                self.check_fps_access();
                 return;
             }
             42..=43 | 164..=166 if self.page == 0 && self.subpage == Subpage::Performance => {
@@ -3775,14 +3842,26 @@ impl Ui {
                         && counter::enabled()
                         && counter::mask() & metrics::FPS != 0 =>
                     {
-                        self.info = performance_access::setup(h, self.en).to_string();
+                        self.fps_access = performance_access::setup(h);
+                        if self.fps_access == performance_access::Access::Ready {
+                            counter::retry_events();
+                        }
                         self.advanced_hud = false;
                     }
                     158 => {
-                        self.advanced_hud = !self.advanced_hud;
+                        if self.advanced_hud {
+                            self.advanced_hud = false;
+                        } else {
+                            self.check_fps_access();
+                            self.advanced_hud =
+                                self.fps_access == performance_access::Access::Setup;
+                        }
                         return;
                     }
                     _ => return,
+                }
+                if matches!(id, 41 | 150 | 163) {
+                    self.check_fps_access();
                 }
                 post(HUD_CONFIG);
                 return;
@@ -5014,6 +5093,12 @@ pub fn check() {
                     },
                 ));
                 ui.advanced_hud = shot == 20;
+                ui.fps_access = match shot {
+                    19 | 20 => performance_access::Access::Setup,
+                    22 => performance_access::Access::SignIn,
+                    23 => performance_access::Access::Blocked(5),
+                    _ => performance_access::Access::Ready,
+                };
                 ui.hud_games = vec![position::Choice::default()];
                 if shot == 26 {
                     for n in 0..10 {
@@ -5187,6 +5272,33 @@ pub fn check() {
 mod surface_tests {
     use super::*;
 
+    #[test]
+    fn frame_access_setup_is_explicit_and_status_does_not_require_elevation() {
+        use performance_access::Access::*;
+        let _graphics = GraphicsToken::new();
+        let surface = PanelSurface::new(WIDTH, HEIGHT).unwrap();
+        for en in [true, false] {
+            let mut ui = Ui {
+                en,
+                scale: 96,
+                ..Default::default()
+            };
+            for state in [Ready, Setup, SignIn, Blocked(5), Failed, Cancelled] {
+                ui.fps_access = state;
+                ui.spots.clear();
+                ui.access_row(surface.dc, 464, true, metrics::FPS);
+                assert!(ui.spots.iter().any(|s| s.id == 158));
+                assert!(!ui.spots.iter().any(|s| s.id == 156));
+            }
+            ui.spots.clear();
+            ui.advanced_hud = true;
+            ui.access_row(surface.dc, 464, false, metrics::FPS);
+            ui.access_row(surface.dc, 464, true, metrics::CPU);
+            assert!(ui.spots.is_empty());
+            ui.access_row(surface.dc, 464, true, metrics::FPS);
+            assert!(ui.spots.iter().any(|s| s.id == 156));
+        }
+    }
     #[test]
     fn hud_menu_scrolls_continuously_and_chooses_the_visible_game() {
         let mut ui = Ui::new(0);

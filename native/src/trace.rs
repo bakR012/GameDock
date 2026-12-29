@@ -220,14 +220,14 @@ impl Drop for Trace {
         }
     }
 }
-pub fn permitted() -> bool {
-    let name = wide(&format!("GameDock.Access.{}", std::process::id()));
-    let mut handle = CONTROLTRACE_HANDLE::default();
-    if unsafe { StartTraceW(&mut handle, name.as_ptr(), &mut props().props) } != 0 {
-        return false;
-    }
-    drop(Trace(handle));
-    true
+// Exercise the same session, real-time consumer and providers as capture.
+// No event processing or permission changes during the probe.
+pub fn probe() -> Result<(), u32> {
+    run(
+        std::process::id(),
+        &AtomicBool::new(true),
+        &counter::Sample::default(),
+    )
 }
 pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u32> {
     unsafe {
@@ -265,7 +265,15 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
         let kernel = enable(handle, DXGKRNL, pid, &[0xab, 0xb8, 0xd7]);
         if a != 0 && b != 0 && kernel != 0 {
             CloseTrace(c);
-            return Err(a);
+            return Err(if [a, b, kernel].contains(&ERROR_ACCESS_DENIED) {
+                ERROR_ACCESS_DENIED
+            } else {
+                a
+            });
+        }
+        if stop.load(Ordering::Acquire) {
+            CloseTrace(c);
+            return Ok(());
         }
         let worker = thread::spawn(move || ProcessTrace(&c, 1, null(), null()));
         while !stop.load(Ordering::Acquire) && !worker.is_finished() {
