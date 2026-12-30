@@ -26,7 +26,7 @@ Open **Games → League of Legends → Add app**. Pick a local .exe or a shortcu
 
 ## Update alerts
 
-In **About**, turn on **Notify me about updates** and use **Test notification**. Check Notification Center and the Windows settings for GameDock if the banner doesn’t appear. A test notification leaves your update preferences unchanged.
+In **About**, enable **Notify me about updates**. If Windows blocks alerts, allow GameDock in **Settings → System → Notifications**. Use **Check for updates** to check manually.
 
 ## Performance
 
@@ -40,15 +40,16 @@ Drag the main slider to change brightness. With several supported displays the m
 
 ## Themes
 
+**Snowcap** adds a white snow edge and shares its dock colour with Standard. In **Theme store**, open Snowcap and choose **Claim Free** by 23:59 on 28 February 2027 (Kuwait time). Choose **Apply** after confirmation. The claim is local to this Windows profile and does not transfer to another device.
+
 Open **Appearance → Theme store**. Scroll through the cards with the wheel or arrow keys. The filters, **Import** and **Activate key** stay at the top. Returning from a preview restores your place.
 
 ![Theme store with Import and Activate key above three full-size previews](images/store-en.png)
 
-
 - **Purchased a download?** Extract the ZIP. Choose **Import** and open the matching `.gdtheme` file. Keep the original download for reinstalling.
-- **Black Hole** uses the downloaded theme file. After applying it, open **Appearance → Customize Black Hole**. Scroll, drag the disk or use the left and right arrow keys in the editor to spin it. Drag an icon to rearrange games. Under **Motion**, choose a still dock, a moving disk or a rotating ring of games.
+- **Black Hole** uses the downloaded theme file. After applying it, open **Appearance → Customize**. Scroll, drag the disk or use the left and right arrow keys in the editor to spin it. Drag an icon to rearrange games. Under **Motion**, choose a still dock, a moving disk or a rotating ring of games.
 - **Received a key?** Choose **Activate key** while online. A timed key starts on first redemption. Your Windows profile holds the activation. A new PC or profile reset may require another activation.
-- **Already own it?** Choose **Apply**. Return to **Appearance** to adjust the size. You can also choose the number of visible icons for Standard, Pixel Forge and AquaDrift.
+- **Already own it?** Choose **Apply**. Return to **Appearance** to adjust the size. You can also choose the number of visible icons for Standard, Snowcap, Pixel Forge and AquaDrift.
 
 ## Updates
 
@@ -71,11 +72,12 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 ![اختيار الشاشة وموضع الشريط](images/appearance-ar.png)
 
 - **League of Legends** — في «الألعاب» اختر اللعبة وأضف تطبيقًا محليًا موثوقًا أو اختصاره، وكرّر لإضافة المزيد. اضغط «تم» للحفظ. تفتح التطبيقات عند تشغيل اللعبة من الشريط. ألغِ التحديد واحفظ لإزالتها.
-- **التحديثات** — فعّل «نبّهني عند توفر تحديث» من «عن التطبيق» ثم اختر «تجربة الإشعار». إذا لم يظهر التنبيه، راجع مركز الإشعارات وإعدادات ويندوز.
+- **التنبيهات** — فعّل «نبّهني عند توفر تحديث» من «عن التطبيق». إذا منع ويندوز الإشعارات، اسمح بها لتطبيق GameDock من إعدادات النظام.
 - **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
 - **السطوع** — اسحب المنزلق لتغيير السطوع. عند توصيل أكثر من شاشة مدعومة يضبط المنزلق الرئيسي سطوعها جميعًا ويعرض المتوسط عند اختلاف النسب. لضبط شاشة واحدة استخدم منزلقها الخاص. فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.
 
-- **Black Hole** — استورد ملف المظهر وطبّقه، ثم افتح «تخصيص Black Hole». دوّر القرص بالعجلة أو بالسحب أو بسهمَي اليمين واليسار في صفحة التخصيص. اسحب الأيقونات لترتيبها. من «الحركة» اختر وضع السكون أو حركة القرص وحده أو دورانه مع الأيقونات.
+- **Black Hole** — استورد ملف المظهر وطبّقه، ثم افتح «تخصيص». دوّر القرص بالعجلة أو بالسحب أو بسهمَي اليمين واليسار في صفحة التخصيص. اسحب الأيقونات لترتيبها. من «الحركة» اختر وضع السكون أو حركة القرص وحده أو دورانه مع الأيقونات.
+- **Snowcap** — من متجر المظاهر اختر «استلم مجاناً» حتى نهاية ٢٨ فبراير ٢٠٢٧ بتوقيت الكويت، ثم «تطبيق». يُحفظ الاستلام على حساب ويندوز على هذا الجهاز فقط. يشترك المظهر الثلجي مع العادي في إعداد لون الشريط.
 - **المظاهر** — افتح «متجر المظاهر» ومرّر بالعجلة أو الأسهم. يبقى زرا «استيراد» و«تفعيل مفتاح» أعلى القائمة. فك ضغط التنزيل ثم استورد ملف `.gdtheme` واحتفظ به. إن كان معك مفتاح، فعّله وأنت متصل بالإنترنت. تبدأ مدة المفتاح المؤقت عند أول تفعيل، وقد يحتاج تبديل الجهاز أو حساب ويندوز إلى تفعيل جديد. للمظهر المملوك اختر «تطبيق» مباشرة.
 
 ![متجر المظاهر وزرا الاستيراد وتفعيل المفتاح فوق البطاقات](images/store-ar.png)

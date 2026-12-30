@@ -36,7 +36,17 @@ The overlay starts off. Preview readings and display levels above are examples. 
 
 ## Choose a look
 
-**Standard** comes free with GameDock and can follow your Windows accent colour. Preview the optional paid themes in **Appearance → Theme store**.
+Start with **Standard** for free. Match your Windows accent or create a gradient. In **Appearance**, use the arrows to switch between themes you own. Choose **Customize** to edit the selected theme.
+
+### ❄️ Snowcap · Free for a limited time
+
+Open **Appearance → Theme store → Snowcap** and select **Claim Free** by **28 February 2027, 23:59 Kuwait time (UTC+3)**. Once confirmed, choose **Apply**. Snowcap stays on that Windows profile on this device after the offer ends.
+
+| Appearance | Theme store |
+| :--- | :--- |
+| [![Dock placement and Snowcap](docs/images/appearance-en.png)](docs/images/appearance-en.png) | [![Free and paid themes](docs/images/store-en.png)](docs/images/store-en.png) |
+
+The countdown in the screenshot reflects the capture date. [See how to claim Snowcap](docs/images/snowcap-en.png)
 
 ### [Black Hole](https://bakr012.itch.io/gamedock-black-hole) · $4.99
 
@@ -49,16 +59,17 @@ Scroll to bring a game to the front of the orbit. Drag its icon to change the or
 
 [![Disk colours, light trails, glow and pixel detail](docs/images/black-hole-en.png)](docs/images/black-hole-en.png)
 
-After applying the theme, open **Appearance → Customize Black Hole** to adjust the colours, motion, tilt, depth and spacing.
+After applying the theme, open **Appearance → Customize** to adjust the colours, motion, tilt, depth and spacing.
 
 </details>
 
-### More themes
+### AquaDrift and Pixel Forge
 
 | [AquaDrift](https://bakr012.itch.io/gamedock-aquadrift) · $1.99 | [Pixel Forge](https://bakr012.itch.io/gamedock-pixel-forge) · $1.00 |
 | :--- | :--- |
 | [![Ocean and river habitats](docs/images/aquadrift.gif)](docs/images/aquadrift.gif) | [![Iron, bronze and obsidian finishes](docs/images/pixel-forge.gif)](docs/images/pixel-forge.gif) |
 | Switch between ocean and river. Pick a school size or turn off motion and bubbles. | Pair iron, bronze or obsidian with a coloured edge for each slot. |
+| [![Aquarium controls](docs/images/aquadrift-en.png)](docs/images/aquadrift-en.png) | [![Slot finishes](docs/images/pixel-forge-en.png)](docs/images/pixel-forge-en.png) |
 
 **After purchase**, unzip the download. In **Appearance → Theme store**, choose **Import** above the list and select the `.gdtheme` file. If you received a key, choose **Activate key** beside it.
 
