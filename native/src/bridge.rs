@@ -1,5 +1,7 @@
 //! Local preferences, discovery and launch. Discovery runs on a COM worker.
 use super::*;
+#[path = "discovery.rs"]
+mod discovery;
 use std::{fs, io};
 use windows::{
     Win32::{
@@ -856,10 +858,23 @@ impl Library {
             let mut name = title(&p);
             let info = link_data(&p);
             let resolved = Path::new(&info.target);
+            // Automatic scans process installed Steam manifests before desktop and pinned URLs.
+            if !manual
+                && !info.steam.is_empty()
+                && !self
+                    .games
+                    .iter()
+                    .any(|g| g.id == format!("steam-{}", info.steam))
+            {
+                continue;
+            }
             if !pin && info.args.is_empty() && utility(resolved) {
                 continue;
             }
             let exe = ext(resolved) == "exe" && local_path(resolved);
+            if (pin || manual) && ty == "lnk" && local_path(resolved) && !resolved.exists() {
+                continue;
+            }
             if exe
                 && matches!(key(&title(resolved)).as_str(), "multimc" | "prismlauncher")
                 && info.args.contains("launch")
@@ -1140,6 +1155,12 @@ impl Library {
                 })
                 .or_else(|| library::steam_icon_source(&g))
                 .or_else(|| files(dir).find(|p| ext(p) == "exe" && !utility(p)));
+            let proof = proof
+                .or_else(|| child(dir, r"ShooterGame\Binaries\Win64\ArkAscended.exe"))
+                .or_else(|| discovery::find_game(dir, true, 4, &mut 56));
+            if proof.is_none() {
+                continue;
+            }
             let mut icons = vec![];
             if let Some(rec) = data
                 && !rec.icon.is_empty()
@@ -1226,7 +1247,9 @@ impl Library {
             ) else {
                 continue;
             };
-            let f = Path::new(dir).join(exe);
+            let Some(f) = child(Path::new(dir), exe) else {
+                continue;
+            };
             if !f.is_file()
                 || !app
                     .chars()
@@ -1304,7 +1327,8 @@ impl Library {
                 }
             }
         }
-        self.external()
+        self.external();
+        self.more_sources()
     }
     fn minecraft_entry(&mut self, auto: bool) {
         let selected = list(PREFS, "MinecraftLauncher");
@@ -1342,12 +1366,19 @@ impl Library {
     pub fn load() -> io::Result<Self> {
         Self::scan(preference("AutomaticGames", true), false)
     }
-    pub fn review() -> io::Result<Vec<(Entry, bool)>> {
-        let hidden = list(r"Software\GameDock\Hidden", "DetectedGames");
-        let mut games: Vec<_> = Self::scan(true, true)?
+    pub fn review(auto: bool) -> io::Result<Vec<(Entry, bool)>> {
+        let name = if auto {
+            "DetectedGames".to_string()
+        } else {
+            order_key()
+        };
+        let hidden = list(r"Software\GameDock\Hidden", &name);
+        let mut games: Vec<_> = Self::scan(auto, true)?
             .games
             .into_iter()
-            .filter(Entry::managed)
+            .filter(|g| {
+                g.managed() || hidden.iter().any(|h| g.hidden_by(h)) || !g.aliases.is_empty()
+            })
             .map(|mut g| {
                 if g.image.len() != 4096 {
                     g.image = initial(&g.name);
@@ -1365,22 +1396,33 @@ impl Library {
             known.push("reviewed:v1".into());
         }
         for (game, on) in rows {
-            if !game.managed() {
-                continue;
-            }
-            if !game.reviewed(known) {
+            if game.managed() && !game.reviewed(known) {
                 known.push(game.id.clone());
             }
             hidden.retain(|h| !game.hidden_by(h));
             if !on {
                 hidden.push(game.id.clone());
-                if !game.minecraft() && !key(&game.name).is_empty() {
+                if game.managed() && !game.minecraft() && !key(&game.name).is_empty() {
                     hidden.push(format!("title:{}", key(&game.name)));
                 }
             }
         }
     }
-    pub fn accept(rows: &[(Entry, bool)]) -> io::Result<()> {
+    pub fn accept(rows: &[(Entry, bool)], auto: bool) -> io::Result<()> {
+        if !auto {
+            let name = order_key();
+            let mut hidden = list(r"Software\GameDock\Hidden", &name);
+            for (g, on) in rows {
+                hidden.retain(|id| !g.hidden_by(id));
+                if !on {
+                    hidden.push(g.id.clone());
+                }
+            }
+            return RegKey::predef(USER)
+                .create_subkey(r"Software\GameDock\Hidden")?
+                .0
+                .set_value(&name, &hidden);
+        }
         let mut hidden = list(r"Software\GameDock\Hidden", "DetectedGames");
         let mut known = list(PREFS, "ReviewedGames");
         Self::merge_review(rows, &mut hidden, &mut known);
@@ -1657,6 +1699,11 @@ pub fn companions() -> Vec<(Entry, bool)> {
         })
         .collect()
 }
+pub fn companion_choices() -> Vec<(Entry, bool)> {
+    let mut rows = companions();
+    discovery::suggest(&mut rows);
+    rows
+}
 pub fn save_companions(rows: &[(Entry, bool)]) -> io::Result<()> {
     let chosen = rows
         .iter()
@@ -1699,8 +1746,20 @@ fn start_companions() {
         }
         let apps = list(PREFS, LEAGUE_APPS);
         if !apps.is_empty() {
-            let running = running_exes();
-            for file in apps {
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(300));
+                if running_exes()
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("LeagueClient.exe"))
+                {
+                    break;
+                }
+            }
+            for (i, file) in apps.into_iter().enumerate() {
+                if i > 0 {
+                    thread::sleep(Duration::from_millis(350));
+                }
+                let running = running_exes();
                 let Some(app) = read_companion(Path::new(&file), false) else {
                     continue;
                 };
@@ -1793,6 +1852,18 @@ mod tests {
         Library::merge_review(&[(b, true)], &mut hidden, &mut known);
         assert_eq!(hidden, vec!["pin:unchanged", "uninstalled"]);
         assert_eq!(known.len(), 3);
+    }
+    #[test]
+    fn hidden_pin_merged_with_steam_can_be_restored() {
+        let game = Entry {
+            id: "pin:ARK.lnk".into(),
+            name: "ARK: Survival Ascended".into(),
+            aliases: vec!["steam-2399830".into()],
+            ..Default::default()
+        };
+        let mut hidden = vec![game.id.clone(), "pin:unrelated".into()];
+        Library::merge_review(&[(game, true)], &mut hidden, &mut vec![]);
+        assert_eq!(hidden, ["pin:unrelated"])
     }
     #[test]
     fn review_pins_aliases_and_future_games() {

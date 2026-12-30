@@ -143,6 +143,29 @@ pub fn scan(steam: Option<PathBuf>) -> Vec<Game> {
                 }
             }
         }
+        for drive in b'A'..=b'Z' {
+            let base = PathBuf::from(format!("{}:\\", drive as char));
+            if unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(
+                    super::wide(&base.to_string_lossy()).as_ptr(),
+                )
+            } == 3
+            {
+                for sub in [
+                    "SteamLibrary/steamapps",
+                    "Steam/steamapps",
+                    "Games/Steam/steamapps",
+                    "Program Files (x86)/Steam/steamapps",
+                    "SteamGames/steamapps",
+                    "Games/SteamLibrary/steamapps",
+                ] {
+                    let dir = base.join(sub);
+                    if dir.is_dir() && !libraries.contains(&dir) {
+                        libraries.push(dir)
+                    }
+                }
+            }
+        }
         for library in libraries {
             let Ok(files) = fs::read_dir(&library) else {
                 continue;

@@ -15,7 +15,7 @@ impl Drop for Internet {
 pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.15.8").as_ptr(),
+            wide("GameDock/1.15.9").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -252,11 +252,44 @@ pub fn notify() -> bool {
 }
 pub const APP_ID: &str = "bakR012.GameDock";
 static ALERTING: AtomicBool = AtomicBool::new(false);
-static TEST_STATUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-pub fn test_status() -> u32 {
-    TEST_STATUS.load(Ordering::Acquire)
+pub fn blocked() -> bool {
+    system_value(
+        r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+        "ToastEnabled",
+        1,
+    ) == 0
+        || system_value(
+            &format!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{APP_ID}"),
+            "Enabled",
+            1,
+        ) == 0
 }
-
+fn balloon(tag: &str) -> bool {
+    unsafe {
+        let mut d: NOTIFYICONDATAW = zeroed();
+        d.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        d.hWnd = dock();
+        d.uID = 1;
+        d.uFlags = NIF_INFO;
+        d.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        for (v, c) in d
+            .szInfoTitle
+            .iter_mut()
+            .zip(format!("GameDock {tag}").encode_utf16())
+        {
+            *v = c;
+        }
+        let msg = if preference("English", false) {
+            "Update available. Open About to update."
+        } else {
+            "يتوفر تحديث جديد. افتح «عن التطبيق» للتحديث."
+        };
+        for (v, c) in d.szInfo.iter_mut().zip(msg.encode_utf16()) {
+            *v = c;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &d) != 0
+    }
+}
 fn notification(
     tag: &str,
     en: bool,
@@ -293,14 +326,12 @@ fn deliver(tag: &str, test: bool) -> windows::core::Result<u32> {
         UI::Notifications::{NotificationSetting, ToastNotificationManager as Manager},
         core::HSTRING,
     };
-    if let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
-    {
-        let _ = key.set_value("DisplayName", &"GameDock");
-    }
     let id = HSTRING::from(APP_ID);
     let sender = Manager::CreateToastNotifierWithId(&id)?;
-    if sender.Setting()? != NotificationSetting::Enabled {
+    if sender
+        .Setting()
+        .is_ok_and(|s| s != NotificationSetting::Enabled)
+    {
         return Ok(3);
     }
     let toast = notification(tag, preference("English", false), test)?;
@@ -326,27 +357,29 @@ fn deliver(tag: &str, test: bool) -> windows::core::Result<u32> {
     }
     Ok(4)
 }
-fn dispatch(tag: String, test: bool) {
-    if ALERTING.swap(true, Ordering::AcqRel) {
+#[link(name = "runtimeobject")]
+unsafe extern "system" {
+    fn RoInitialize(kind: u32) -> i32;
+    fn RoUninitialize();
+}
+fn dispatch(tag: String) {
+    if blocked() || ALERTING.swap(true, Ordering::AcqRel) {
         return;
-    }
-    if test {
-        TEST_STATUS.store(1, Ordering::Release)
     }
     thread::spawn(move || {
         let result = unsafe {
-            if CoInitializeEx(null(), COINIT_MULTITHREADED as u32) >= 0 {
-                let result = deliver(&tag, test).unwrap_or(5);
-                CoUninitialize();
-                result
+            if RoInitialize(1) >= 0 {
+                let r = deliver(&tag, false).unwrap_or_else(|e| {
+                    bridge::set("LastNotificationError", e.code().0 as u32);
+                    5
+                });
+                RoUninitialize();
+                r
             } else {
                 5
             }
         };
-        if test {
-            TEST_STATUS.store(result, Ordering::Release);
-            panel::changed();
-        } else if result == 2 {
+        if result == 2 || (result == 5 && notify() && !blocked() && balloon(&tag)) {
             bridge::string("LastToastVersion", &tag)
         } else if result == 4 {
             // One retry on the next check at most, even across restarts.
@@ -359,9 +392,6 @@ fn dispatch(tag: String, test: bool) {
         ALERTING.store(false, Ordering::Release)
     });
 }
-pub fn test_alert() {
-    dispatch(String::new(), true)
-}
 pub fn announce() {
     if let State::Available(tag) = status()
         && version(&tag).is_some()
@@ -370,7 +400,7 @@ pub fn announce() {
             .iter()
             .any(|k| reg_string(bridge::PREFS, k).as_deref() == Some(&tag))
     {
-        dispatch(tag, false)
+        dispatch(tag)
     }
 }
 // Exercise WinRT on a dedicated STA outside the parallel GDI test harness.
@@ -449,6 +479,14 @@ pub fn install() {
 }
 pub fn auto() {
     if preference("CheckUpdatesAtStartup", true) {
+        if let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+        {
+            let _ = key.set_value("ShowInSettings", &1u32);
+            let _ = key.set_value("DisplayName", &"GameDock");
+        }
+    }
+    if preference("CheckUpdatesAtStartup", true) {
         request(false)
     }
 }
@@ -470,6 +508,6 @@ mod tests {
         ] {
             assert_eq!(version(v), None)
         }
-        assert!(version("1.15.8") > version("1.15.7"));
+        assert!(version("1.15.9") > version("1.15.7"));
     }
 }

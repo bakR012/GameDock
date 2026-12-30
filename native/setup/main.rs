@@ -137,7 +137,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.15.8").as_ptr(),
+            wide("GameDock 1.15.9").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -530,8 +530,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.15.8 for this user?",
-                        "تثبيت وتشغيل GameDock 1.15.8 لهذا المستخدم؟"
+                        "Install and start GameDock 1.15.9 for this user?",
+                        "تثبيت وتشغيل GameDock 1.15.9 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),

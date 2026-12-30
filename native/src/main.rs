@@ -447,6 +447,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 REFIT
             }
             TRAY => match l as u32 {
+                NIN_BALLOONUSERCLICK => WM_APP as usize + 800,
                 WM_LBUTTONUP => OPEN,
                 WM_RBUTTONUP => MENU,
                 _ => return 0,
@@ -1702,6 +1703,7 @@ fn main() {
                             menu(en)
                         }
                     }
+                    a if a == WM_APP as usize + 800 => panel::open(4),
                     OPEN => panel::open(0),
                     MENU => menu(en),
                     EXIT | RESTART => {

@@ -113,6 +113,9 @@ pub(super) struct Motion {
     toggle: Option<(u32, Track)>,
     scroll: Option<Track>,
     enter: Option<Track>,
+    shine: Option<Track>,
+    // Signed horizontal distance left for the incoming page, plus the outgoing pixels.
+    slide: Option<(Track, Vec<u32>)>,
     nav: Option<Track>,
     tab: Option<Track>,
     light: Option<Track>,
@@ -129,10 +132,44 @@ impl Motion {
             || self.release.is_some()
             || self.toggle.is_some()
             || self.scroll.is_some()
+            || self.shine.is_some()
             || self.enter.is_some()
+            || self.slide.is_some()
             || self.nav.is_some()
             || self.tab.is_some()
             || self.light.is_some()
+    }
+    pub(super) fn store_glint(&self) -> Option<i32> {
+        self.shine.map(|t| t.value)
+    }
+    fn light_store(&mut self) {
+        self.shine = Some(Track::new(-90, 780, 980));
+    }
+    pub(super) fn stop_page(&mut self) {
+        self.slide = None;
+        self.stop_scroll();
+    }
+    pub(super) fn slide_page(&mut self, from: i32, image: Vec<u32>) {
+        self.slide = Some((Track::new(from, 0, 265), image));
+    }
+    pub(super) fn composite_page(&self, pixels: &mut [u32], width: usize) -> bool {
+        let Some((offset, old)) = &self.slide else {
+            return false;
+        };
+        if old.len() != pixels.len() {
+            return false;
+        }
+        let d = (offset.value.unsigned_abs() as usize).min(width);
+        for (row, prior) in pixels.chunks_exact_mut(width).zip(old.chunks_exact(width)) {
+            if offset.value > 0 {
+                row.copy_within(..width - d, d);
+                row[..d].copy_from_slice(&prior[width - d..]);
+            } else {
+                row.copy_within(d.., 0);
+                row[width - d..].copy_from_slice(&prior[..d]);
+            }
+        }
+        true
     }
     pub(super) fn stop_scroll(&mut self) {
         self.scroll = None;
@@ -161,7 +198,7 @@ fn nav_y(page: u32) -> i32 {
         }
 }
 #[derive(PartialEq, Copy, Clone)]
-pub(super) struct Route(u32, Subpage, bool, Option<u32>, Option<usize>, bool);
+pub(super) struct Route(u32, Subpage, bool, Option<u32>, Option<usize>, bool, bool);
 impl Ui {
     pub(super) fn route(&self) -> Route {
         Route(
@@ -171,6 +208,7 @@ impl Ui {
             self.preview_row,
             self.orbit_tab,
             self.owned_only,
+            self.theme_editor(),
         )
     }
     pub(super) fn navigate(&mut self, old: Route) {
@@ -193,6 +231,9 @@ impl Ui {
         }
         if !bar::animations() {
             return;
+        }
+        if self.on_gallery() {
+            self.fx.light_store();
         }
         if old.2 && new.2 && old.5 != new.5 {
             self.fx.tab = Some(Track::new(filter, self.store_indicator(new.5), 185));
@@ -250,6 +291,9 @@ impl Ui {
         }
         let old = self.hot;
         if self.down == 0 && self.menu == 0 && bar::animations() {
+            if self.on_gallery() && hit == 53 {
+                self.fx.light_store();
+            }
             for (id, to) in [(old, 0), (hit, 100)] {
                 if id == 0 {
                     continue;
@@ -330,6 +374,11 @@ impl Ui {
     }
     pub(super) fn animate(&mut self, now: Instant) {
         self.fx.hover.retain_mut(|(_, t)| t.advance(now));
+        if let Some((t, _)) = &mut self.fx.slide
+            && !t.advance(now)
+        {
+            self.fx.slide = None;
+        }
         for slot in [&mut self.fx.release, &mut self.fx.toggle] {
             if let Some((_, t)) = slot
                 && !t.advance(now)
@@ -338,6 +387,7 @@ impl Ui {
             }
         }
         for slot in [
+            &mut self.fx.shine,
             &mut self.fx.enter,
             &mut self.fx.nav,
             &mut self.fx.tab,
@@ -361,6 +411,23 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_animation_keeps_rows_intact_and_releases_frame() {
+        for (dx, expected) in [
+            (2, [3, 4, 9, 8, 7, 8, 5, 4]),
+            (-2, [7, 6, 1, 2, 3, 2, 5, 6]),
+        ] {
+            let mut ui = Ui::default();
+            ui.fx.slide_page(dx, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut new = [9, 8, 7, 6, 5, 4, 3, 2];
+            assert!(ui.fx.composite_page(&mut new, 4));
+            assert_eq!(new, expected);
+            ui.fx.light_store();
+            ui.animate(Instant::now() + Duration::from_secs(2));
+            assert!(!ui.fx.busy());
+            assert!(!ui.fx.composite_page(&mut new, 4));
+        }
+    }
     #[test]
     fn common_transitions_settle_and_release_the_clock() {
         let mut ui = Ui {

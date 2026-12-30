@@ -48,7 +48,6 @@ pub struct Bar {
     height: i32,
     tooltip: HWND,
     names: Vec<Vec<u16>>,
-    light: bool,
 }
 fn rgba(rgb: u32, a: u32) -> u32 {
     let chan = |n: u32| ((((rgb >> n) & 255) * a) / 255) << n;
@@ -289,13 +288,6 @@ fn forge_tile(cols: &[u32; 15], finish: usize, accent: usize, on: bool) -> [u32;
     out
 }
 
-pub(crate) fn windows_light() -> bool {
-    system_value(
-        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-        "AppsUseLightTheme",
-        1,
-    ) != 0
-}
 pub(crate) fn size_percent(size: u32) -> i32 {
     [72, 86, 100, 114, 128][size.min(4) as usize]
 }
@@ -694,7 +686,6 @@ impl Bar {
             self.tray = !offscreen && preference("TrayAccess", false);
             let pos = counter::position::DockPosition::load();
             self.edge = pos.edge();
-            self.light = windows_light();
             let mut area = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
             if let Some(rect) = self.area {
@@ -708,8 +699,7 @@ impl Bar {
             }
             self.orbit = None;
             self.motion = self.anim && preference("ReefMotion", true);
-            self.colour = paint_for(self.light, panel::accent());
-            self.light = self.light && setting("Theme", 3) == 3;
+            self.colour = paint_for(setting("Theme", 3), panel::accent());
             let along = if self.vertical() {
                 area.bottom - area.top
             } else {
@@ -828,7 +818,7 @@ impl Bar {
             h,
             pixels: vec![0; (w * h) as usize],
         };
-        let ink = if self.light { 0xff22242a } else { 0xffffffff };
+        let ink = 0xffffffff;
         let forge = self.forge();
         let scale = self.dpi.max(69) as f64 / 96.;
         let width = w as f64 / scale;
@@ -838,11 +828,8 @@ impl Bar {
         if !forge {
             for y in 0..h {
                 for x in 0..w {
-                    c.pixels[(y * w + x) as usize] = if self.vertical() {
-                        self.colour.at(y, h - 1)
-                    } else {
-                        self.colour.at(x, w - 1)
-                    };
+                    c.pixels[(y * w + x) as usize] =
+                        self.colour.surface(x, y, w, h, self.vertical());
                 }
             }
         }
@@ -995,10 +982,7 @@ impl Bar {
                     cell - 2 * pad,
                     high - 2 * pad,
                     self.dim(12),
-                    rgba(
-                        if self.light { 0x1c3045 } else { 0xffffff },
-                        (emphasis * 40.).round() as u32,
-                    ),
+                    rgba(0xffffff, (emphasis * 40.).round() as u32),
                 );
                 // The indicator follows the outside edge regardless of dock orientation.
                 let len = self.dim((emphasis * 15.).round() as i32);
@@ -1025,10 +1009,7 @@ impl Bar {
                     iw,
                     ih,
                     thick / 2,
-                    rgba(
-                        if self.light { 0x214161 } else { 0xc0e1ff },
-                        (emphasis * 210.) as u32,
-                    ),
+                    rgba(0xc0e1ff, (emphasis * 210.) as u32),
                 );
             }
             let size = 32.
@@ -1077,15 +1058,6 @@ impl Bar {
         let near = self.offset > 0.5;
         let far = self.offset + 0.5
             < (data.games.len().saturating_sub(self.count) as i32 * self.step) as f64;
-        let corner = |x: i32, y: i32, r: i32| {
-            let dx = (r - x - 1).max(0);
-            let dy = (r - y - 1).max(0);
-            if dx + dy == 0 {
-                255
-            } else {
-                ((r as f32 - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0., 1.) * 255.) as u32
-            }
-        };
         for j in 0..h {
             for i in 0..w {
                 let idx = (j * w + i) as usize;
@@ -1124,31 +1096,277 @@ impl Bar {
         if let Some(reef) = reef {
             reef.draw(&mut c, true)
         }
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x.min(w - 1 - x);
-                let dy = y.min(h - 1 - y);
-                if dx >= radius.max(border) && dy >= radius.max(border) {
-                    continue;
-                }
-                let idx = (y * w + x) as usize;
-                let coverage = corner(dx, dy, radius);
-                let rim = if dx < border || dy < border {
-                    255
-                } else {
-                    255 - corner(dx - border, dy - border, (radius - border).max(0))
-                };
-                let pixel = if rim > 0 {
-                    over(alpha(self.colour.rim, rim), c.pixels[idx])
-                } else {
-                    c.pixels[idx]
-                };
-                c.pixels[idx] = alpha(pixel, coverage);
-            }
-        }
+        finish_dock(
+            &mut c.pixels,
+            w,
+            h,
+            radius,
+            border,
+            self.colour,
+            matches!(*self.skin, themes::Skin::Snow),
+        );
         c
     }
 }
+
+// Compose the rim, snow and silhouette in that order, for both the live dock
+// and all preview sizes. Nothing may paint outside the final coverage mask.
+pub(super) fn finish_dock(
+    pixels: &mut [u32],
+    w: i32,
+    h: i32,
+    radius: i32,
+    border: i32,
+    paint: Paint,
+    snow: bool,
+) {
+    let corner = |x: i32, y: i32, r: i32| {
+        let dx = (r - x - 1).max(0);
+        let dy = (r - y - 1).max(0);
+        if dx + dy == 0 {
+            255
+        } else {
+            ((r as f32 - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0., 1.) * 255.) as u32
+        }
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x.min(w - 1 - x);
+            let dy = y.min(h - 1 - y);
+            if dx >= radius.max(border) && dy >= radius.max(border) {
+                continue;
+            }
+            let idx = (y * w + x) as usize;
+
+            let rim = if dx < border || dy < border {
+                255
+            } else {
+                255 - corner(dx - border, dy - border, (radius - border).max(0))
+            };
+            let pixel = if rim > 0 {
+                over(alpha(paint.edge(x, y, w, h), rim), pixels[idx])
+            } else {
+                pixels[idx]
+            };
+            pixels[idx] = pixel;
+        }
+    }
+
+    if snow {
+        frost(pixels, w, h, radius);
+    }
+    for y in 0..radius.min((h + 1) / 2) {
+        for x in 0..radius.min((w + 1) / 2) {
+            let cover = corner(x, y, radius);
+            if cover == 255 {
+                break;
+            }
+            for j in [y, h - 1 - y] {
+                for i in [x, w - 1 - x] {
+                    let idx = (j * w + i) as usize;
+                    pixels[idx] = alpha(pixels[idx], cover);
+                }
+            }
+        }
+    }
+}
+
+// Adapted from https://github.com/gelenmedya/rustyfiles/blob/main/crates/rf-app/src/seasonal.rs
+// MIT notice embedded via GameDock/About-assets.txt.
+fn snow_outline(w: f32, h: f32, radius: f32) -> Option<(Vec<(f32, f32)>, Vec<(f32, f32)>)> {
+    if w < 24.0 || h < 12.0 {
+        return None;
+    }
+    let r = radius.clamp(0.0, (w.min(h) / 2.0).max(0.0));
+    // the depth at its fullest: about a tenth of the glass's height, never more than 5.5 px (a 48 px island carries ~4 px)
+    let depth = (h * 0.09).clamp(2.5, 5.5);
+    let centre = w / 2.0;
+    let mut top: Vec<(f32, f32)> = Vec::new();
+    let mut inward: Vec<(f32, f32)> = Vec::new();
+    // The left corner from 205 degrees (a little down its side: snow slides off a steeper slope) to the top (270), the straight top, and
+    // the right corner from 270 to 335. Angles in screen terms: y grows downwards.
+    let corner =
+        |cx_: f32, a0: f32, a1: f32, top: &mut Vec<(f32, f32)>, inward: &mut Vec<(f32, f32)>| {
+            let steps = ((a1 - a0).abs() * r / 2.0).ceil().max(2.0) as usize;
+            for k in 0..=steps {
+                let a = (a0 + (a1 - a0) * k as f32 / steps as f32).to_radians();
+                top.push((cx_ + r * a.cos(), r + r * a.sin()));
+                inward.push((-a.cos(), -a.sin()));
+            }
+        };
+    if r > 0.5 {
+        corner(r, 205.0, 270.0, &mut top, &mut inward);
+    }
+    let (x0, x1) = (r, w - r);
+    let mut x = x0;
+    while x < x1 {
+        top.push((x, 0.0));
+        inward.push((0.0, 1.0));
+        x += 2.0;
+    }
+    top.push((x1, 0.0));
+    inward.push((0.0, 1.0));
+    if r > 0.5 {
+        corner(w - r, 270.0, 335.0, &mut top, &mut inward);
+    }
+    // how deep the snow is along its length: lumps measured from the centre (so a widening island keeps its pattern), a few drips, and
+    // thinning out over the last stretch at both ends
+    let first = top.first().map_or(0.0, |p| p.0);
+    let last = top.last().map_or(w, |p| p.0);
+    let span = (last - first).max(1.0);
+    let bottom = top
+        .iter()
+        .zip(&inward)
+        .map(|(&(x, y), &(nx, ny))| {
+            let d = x - centre;
+            let lumps = 0.78 + 0.16 * (d * 0.11 + 0.7).sin() + 0.10 * (d * 0.27 + 2.1).sin();
+            let drips = drip(d);
+            let u = ((x - first) / span).clamp(0.0, 1.0);
+            let ends = smoothstep((u / 0.16).min((1.0 - u) / 0.16).clamp(0.0, 1.0));
+            let t = (depth * lumps + drips) * ends;
+            (x + nx * t, y + ny * t)
+        })
+        .collect();
+    Some((top, bottom))
+}
+fn drip(d: f32) -> f32 {
+    const AT: [f32; 8] = [-118.0, -71.0, -34.0, 9.0, 47.0, 96.0, 141.0, 190.0];
+    const DEEP: [f32; 8] = [1.6, 2.4, 1.1, 1.9, 2.2, 1.3, 2.0, 1.5];
+    AT.iter()
+        .zip(DEEP)
+        .map(|(&c, deep)| deep * (-((d - c) / 3.2).powi(2)).exp())
+        .sum()
+}
+
+#[cfg(any(windows, test))]
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Rasterise Rusty Files' two paths into our premultiplied layered window.
+fn frost(pixels: &mut [u32], w: i32, h: i32, radius: i32) {
+    let scale = (radius as f32 / 18.).max(0.5);
+    let Some((top, bottom)) = snow_outline(w as f32 / scale, h as f32 / scale, 18.) else {
+        return;
+    };
+    let at = |line: &[(f32, f32)], i: &mut usize, x: f32| {
+        while *i + 2 < line.len() && line[*i + 1].0 <= x {
+            *i += 1;
+        }
+        let (a, b) = line[*i];
+        let (c, d) = line[*i + 1];
+        b + (d - b) * ((x - a) / (c - a).max(1e-6)).clamp(0., 1.)
+    };
+    let (mut i, mut j) = (0, 0);
+    for x in 0..w {
+        let u = (x as f32 + 0.5) / scale;
+        if u < top[0].0 || u > top.last().unwrap().0 {
+            continue;
+        }
+        let a = at(&top, &mut i, u);
+        let b = at(&bottom, &mut j, u);
+        let depth = b - a;
+        if depth <= 0. {
+            continue;
+        }
+        let shade = b + 1.3;
+        for y in (a * scale).floor() as i32..h.min((shade * scale).ceil() as i32) {
+            let coverage = |end: f32, opacity: f32| {
+                ((end * scale).min(y as f32 + 1.) - (a * scale).max(y as f32)).clamp(0., 1.)
+                    * opacity
+            };
+            let p = &mut pixels[(y * w + x) as usize];
+            *p = over(rgba(0xb6c7d8, coverage(shade, 82.) as u32), *p);
+            *p = over(rgba(0xfafcfc, coverage(b, 230.) as u32), *p);
+            if depth > 1.6 {
+                *p = over(rgba(0xffffff, coverage(a + 0.8, 217.) as u32), *p);
+            }
+        }
+    }
+}
+
+#[test]
+fn clear_shows_the_wallpaper_and_keeps_a_soft_rim_in_both_orientations() {
+    let paint = paint_for(0, 0xff0000);
+    for (w, h) in [(400, 60), (60, 400)] {
+        let mut pixels = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                pixels.push(paint.surface(x, y, w, h, h > w));
+            }
+        }
+        finish_dock(&mut pixels, w, h, 18, 1, paint, false);
+        let center = pixels[(h / 2 * w + w / 2) as usize];
+        assert!((50..=96).contains(&(center >> 24)));
+        assert_eq!(pixels[0], 0);
+        assert!(pixels[(w / 2) as usize] >> 24 > center >> 24);
+        assert_ne!(over(center, 0xff880000), over(center, 0xff008844));
+        assert_eq!(
+            center,
+            paint_for(0, 0x0000ff).surface(w / 2, h / 2, w, h, h > w)
+        );
+    }
+    assert_ne!(paint_for(3, 0x0088ff).a, paint_for(3, 0x88ff00).a);
+}
+#[test]
+fn snow_is_white_and_leaves_the_icon_area_clear() {
+    let mut pixels = vec![0xff111111; 360 * 60];
+    finish_dock(&mut pixels, 360, 60, 18, 1, Paint::default(), true);
+    for x in 18..342 {
+        if (68..292).contains(&x) {
+            let c = pixels[x];
+            assert!([0, 8, 16].into_iter().all(|s| (c >> s) & 255 >= 240));
+        }
+        assert_eq!(pixels[12 * 360 + x], 0xff111111);
+    }
+    assert!(pixels[18] & 255 < pixels[180] & 255);
+}
+#[test]
+fn snow_follows_the_same_silhouette_at_different_scales() {
+    for r in [13, 16, 18, 23, 27, 36, 54, 69] {
+        for (w, h) in [(23 * r, 4 * r), (4 * r, 17 * r)] {
+            let mut standard = vec![0xc0120f0a; (w * h) as usize];
+            let mut snow = standard.clone();
+            finish_dock(
+                &mut standard,
+                w,
+                h,
+                r,
+                (r + 9) / 18,
+                Paint {
+                    rim: 0x40242220,
+                    ..Default::default()
+                },
+                false,
+            );
+            finish_dock(
+                &mut snow,
+                w,
+                h,
+                r,
+                (r + 9) / 18,
+                Paint {
+                    rim: 0x40242220,
+                    ..Default::default()
+                },
+                true,
+            );
+            for (i, (&a, &b)) in standard.iter().zip(&snow).enumerate() {
+                let x = i as i32 % w;
+                if a == 0 || x.min(w - 1 - x) < r / 12 || i as i32 / w >= r {
+                    assert_eq!(a, b, "stray snow at {x} index {i} r={r}");
+                }
+                for shift in [0, 8, 16] {
+                    assert!((b >> shift) & 255 <= b >> 24);
+                }
+            }
+            for x in w / 5..w - w / 5 {
+                assert!((0..r).any(|y| snow[(y * w + x) as usize] & 255 > 180));
+            }
+        }
+    }
+}
+
 pub fn animations() -> bool {
     let mut on = 1i32;
     unsafe {
@@ -1344,6 +1562,60 @@ impl Tank {
             }
         }
     }
+}
+#[test]
+fn aquarium_preview_uses_the_docks_horizontal_atlas_rows() {
+    let mut img = themes::Image {
+        w: 768,
+        h: 1072,
+        pixels: vec![0; 768 * 1072],
+    };
+    for row in 0..6 {
+        let colour = 0xff112200 + row;
+        let y = 688 + 64 * row as usize;
+        img.pixels[y * 768..(y + 64) * 768].fill(colour);
+        for (w, h) in [(224, 47), (480, 60), (560, 76)] {
+            let pixels = aquarium_preview(&img, w, h, row / 3, row % 3, (2, true, false), 0.);
+            assert!(pixels.iter().all(|&p| p == colour));
+        }
+    }
+}
+pub(super) fn aquarium_preview(
+    img: &themes::Image,
+    w: i32,
+    h: i32,
+    hab: u32,
+    pal: u32,
+    options: (u32, bool, bool),
+    time: f64,
+) -> Vec<u32> {
+    let (density, motion, bubbles) = options;
+    let scale = h as f64 / 60.;
+    let width = w as f64 / scale;
+    let tank = Tank {
+        time,
+        ..Default::default()
+    };
+    let reef = Reef {
+        img,
+        scale,
+        w: width,
+        h: 60.,
+        n: fish_count(width, 60., density),
+        hab: hab as i32,
+        pal: pal as i32,
+        bubbles,
+        tank: &tank,
+        motion,
+    };
+    let mut c = Canvas {
+        w,
+        h,
+        pixels: vec![0; (w * h) as usize],
+    };
+    reef.draw(&mut c, false);
+    reef.draw(&mut c, true);
+    c.pixels
 }
 struct Reef<'a> {
     img: &'a themes::Image,
@@ -1828,6 +2100,7 @@ pub struct Paint {
     pub a: u32,
     pub b: u32,
     pub rim: u32,
+    clear: bool,
 }
 pub fn component(i: u32, k: u32) -> (String, u32, u32) {
     let key = format!(
@@ -1861,28 +2134,21 @@ fn custom(i: u32) -> u32 {
     let chan = |a: f32| ((a + v - c) * 255.).round() as u32;
     rgba(chan(r) << 16 | chan(g) << 8 | chan(b), 224)
 }
-pub fn paint_for(light: bool, tint: u32) -> Paint {
-    let (a, rim) = match setting("Theme", 3) {
-        0 => (rgba(0x212121, 115), rgba(0xdddddd, 128)),
+pub fn paint_for(mode: u32, tint: u32) -> Paint {
+    let (a, rim) = match mode {
+        0 => (rgba(0x0d0e16, 69), rgba(0xffffff, 38)),
         1 => (rgba(0x141414, 240), rgba(0x666666, 100)),
         2 => (custom(0), rgba(0xeeeeee, 128)),
-        _ => {
-            if light {
-                (
-                    rgba(panel::mix(0xf7f7f8, tint, 7), 244),
-                    rgba(panel::mix(0xffffff, tint, 12), 186),
-                )
-            } else {
-                (
-                    rgba(panel::mix(0x242426, tint, 10), 244),
-                    rgba(panel::mix(0xcbcbd0, tint, 12), 50),
-                )
-            }
-        }
+        // Keep the dark backing stable. Windows supplies only the accent.
+        _ => (
+            rgba(panel::mix(0x242426, tint, 10), 244),
+            rgba(panel::mix(0xcbcbd0, tint, 12), 50),
+        ),
     };
     Paint {
         a,
-        b: if setting("Theme", 3) == 2 && preference("Gradient", true) {
+        clear: mode == 0,
+        b: if mode == 2 && preference("Gradient", true) {
             custom(1)
         } else {
             a
@@ -1891,6 +2157,32 @@ pub fn paint_for(light: bool, tint: u32) -> Paint {
     }
 }
 impl Paint {
+    // Use the layered window's native alpha, so the wallpaper shows through
+    // without polling or copying the desktop. The lip catches light diagonally.
+    pub(super) fn surface(&self, x: i32, y: i32, w: i32, h: i32, vertical: bool) -> u32 {
+        if !self.clear {
+            return if vertical {
+                self.at(y, h - 1)
+            } else {
+                self.at(x, w - 1)
+            };
+        }
+        let d = if vertical { x * 100 / w } else { y * 100 / h };
+        let shade = 5 + (d - 45).max(0) * 10 / 55;
+        let glass = over(rgba(0x020207, shade as u32), self.a);
+        over(rgba(0xffffff, ((32 - d).max(0) * 10 / 32) as u32), glass)
+    }
+    fn edge(&self, x: i32, y: i32, w: i32, h: i32) -> u32 {
+        if !self.clear {
+            return self.rim;
+        }
+        let u = x as f32 / w.max(1) as f32;
+        let v = y as f32 / h.max(1) as f32;
+        let glint = (1. - ((u + v) * 0.5 - 0.5).abs() * 2.).clamp(0., 1.);
+        let roll = (1. - glint).powi(3);
+        let top = (1. - v).powi(8) * (1. - u);
+        rgba(0xffffff, (23. + 85. * roll + 28. * top) as u32)
+    }
     pub fn at(&self, n: i32, max: i32) -> u32 {
         if self.a == self.b {
             return self.a;

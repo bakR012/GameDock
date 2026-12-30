@@ -7,6 +7,7 @@ pub(super) struct Selection {
     pub(super) rows: Rows,
     pending: Option<mpsc::Receiver<std::io::Result<Rows>>>,
     failed: bool,
+    manual: bool,
 }
 const FIRST: u32 = 10000;
 #[derive(Default)]
@@ -116,24 +117,25 @@ impl Ui {
     pub(super) fn collecting(&self) -> bool {
         matches!(self.subpage, Subpage::Discovery | Subpage::League)
     }
-    fn begin_collection(&mut self, league: bool) {
+    fn begin_collection(&mut self, league: bool, manual: bool) {
         self.open_subpage(if league {
             Subpage::League
         } else {
             Subpage::Discovery
         });
+        self.selection.manual = manual;
         let (tx, rx) = mpsc::channel();
         self.selection.pending = Some(rx);
         thread::spawn(move || {
             let result = if league {
                 let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0 };
-                let rows = bridge::companions();
+                let rows = bridge::companion_choices();
                 if com {
                     unsafe { CoUninitialize() }
                 }
                 Ok(rows)
             } else {
-                bridge::Library::review()
+                bridge::Library::review(!manual)
             };
             if tx.send(result).is_ok() {
                 changed()
@@ -142,11 +144,11 @@ impl Ui {
     }
     pub(super) fn collection_action(&mut self, h: HWND, id: u32) -> bool {
         if id == 180 && self.page == 2 && self.subpage == Subpage::Home {
-            self.begin_collection(true);
+            self.begin_collection(true, false);
             return true;
         }
         if matches!(id, 30 | 34) && self.page == 1 && self.subpage == Subpage::Home {
-            self.begin_collection(false);
+            self.begin_collection(false, id == 34 && !preference("AutomaticGames", true));
             return true;
         }
         if !self.collecting() || self.selection.pending.is_some() {
@@ -191,7 +193,7 @@ impl Ui {
                 let saved = if league {
                     bridge::save_companions(rows)
                 } else {
-                    bridge::Library::accept(rows)
+                    bridge::Library::accept(rows, !self.selection.manual)
                 };
                 if saved.is_err() {
                     alert(
@@ -211,7 +213,7 @@ impl Ui {
                     }
                 }
             }
-            183 => self.begin_collection(league),
+            183 => self.begin_collection(league, self.selection.manual),
             _ => return false,
         }
         true
@@ -274,13 +276,13 @@ impl Ui {
         );
         let hint = if league {
             self.t(
-                "Launch these apps when you open League from GameDock. Uncheck to remove.",
-                "تفتح هذه التطبيقات عند تشغيل اللعبة من الشريط. ألغِ التحديد لإزالتها.",
+                "Select installed apps to open with League, or add your own.",
+                "اختر من البرامج المثبّتة ما يفتح مع اللعبة، أو أضف تطبيقًا آخر.",
             )
         } else {
             self.t(
-                "Choose what appears on your dock. Manually added items stay in place.",
-                "اختر الألعاب التي ستظهر على الشريط. تبقى العناصر المضافة يدويًا في مكانها.",
+                "Select games to show on the dock. Previously hidden games are unchecked.",
+                "حدّد ما يظهر على الشريط. الألعاب التي أخفيتها سابقًا تظهر دون تحديد.",
             )
         };
         self.label(dc, 124, hint);

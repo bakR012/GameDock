@@ -2,7 +2,7 @@
 param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.15.8'
+$version='1.15.9'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"158"}
+$suffix=if($Preview){"dev"}else{"159"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -60,10 +60,10 @@ $paths+=@('docs/images/gamedock.png','docs/images/appearance-en.png','docs/image
 $paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
 $paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
 $paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
-$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
 $paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
 $paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
-foreach($module in 'main','collection','brightness','display_ui','panel_motion','counter','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','discovery','collection','brightness','display_ui','catalog','storefront','panel_motion','counter','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"
@@ -89,7 +89,7 @@ function Invoke-GameDockTest([string]$path,[string]$option){
  $p=Start-Process -FilePath $path -ArgumentList $option -WorkingDirectory $case -WindowStyle Hidden -PassThru
  if(!$p.WaitForExit(55000)){$p.Kill();throw "$option timed out"}
  if($p.ExitCode){throw "$option failed ($($p.ExitCode))"}
- if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 68){throw 'Settings rendering failed'}
+ if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 90){throw 'Settings rendering failed'}
  Write-Host "PASS $option"
 }
 Push-Location -LiteralPath "$stage\native"

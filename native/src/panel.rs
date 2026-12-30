@@ -6,12 +6,22 @@ use windows_sys::Win32::UI::Controls::Dialogs::*;
 pub const WIDTH: i32 = 840;
 pub const HEIGHT: i32 = 580;
 const STORE_ROWS: usize = 3;
-const STORE_TOP: i32 = 166;
-const CARD_HEIGHT: i32 = 120;
+const STORE_TABS: i32 = 78;
+const STORE_TOP: i32 = STORE_TABS + 46;
+const CARD_HEIGHT: i32 = 134;
+const SAMPLE_W: i32 = 266;
+const SAMPLE_H: i32 = CARD_HEIGHT - 28;
 const CARD_STEP: i32 = CARD_HEIGHT + 11;
 const STORE_BOTTOM: i32 = STORE_TOP + STORE_ROWS as i32 * CARD_STEP - 11;
 const STORE_CARD: u32 = 2000;
-const PREVIEW_Y: i32 = 213;
+const PREVIEW_Y: i32 = 214;
+const PREVIEW_H: i32 = 188;
+const PREVIOUS_THEME: u32 = 57;
+const NEXT_THEME: u32 = 58;
+const SWIPE_THEME: u32 = 59;
+const THEME_MARK: u32 = 320;
+const LAST_MARK: u32 = THEME_MARK + themes::CATALOG.len() as u32 - 1;
+const BANNER_Y: i32 = 490;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const SELECT: u32 = WM_APP + 62;
@@ -19,12 +29,16 @@ const REFRESH_THEMES: u32 = WM_APP + 71;
 const EXPIRY_TIMER: usize = 8;
 const MOTION_TIMER: usize = 9;
 const CHOICE_ROWS: usize = 7;
+#[path = "catalog.rs"]
+mod catalog;
 #[path = "collection.rs"]
 mod collection;
 #[path = "display_ui.rs"]
 mod display_ui;
 #[path = "panel_motion.rs"]
 mod panel_motion;
+#[path = "storefront.rs"]
+mod storefront;
 pub fn alert(owner: HWND, text: &str) {
     unsafe {
         MessageBoxW(
@@ -240,6 +254,7 @@ struct Ui {
     scene: u32,
     en: bool,
     light: bool,
+    banner: storefront::Banner,
     accent: u32,
     tint: u32,
     scale: i32,
@@ -266,10 +281,14 @@ struct Ui {
     store_offset: i32,
     store_wheel: i32,
     samples: Vec<StoreSample>,
+    film: Option<catalog::Film>,
+    film_slot: Option<(i32, u32)>,
     tick: i32,
     screen: Vec<Screen>,
     info: String,
-    look_more: bool,
+    editing: bool,
+    editor_origin: Option<u32>,
+    dock_demo: Option<u32>,
     reef_demo: Option<(u32, bool, bool)>,
     hud_demo: Option<(bool, counter::Layout)>,
     hud_profile: String,
@@ -287,6 +306,8 @@ struct Ui {
     colour: u32,
     demo: [u32; 4],
     clip: bool,
+    drag_x: i32,
+    page_wheel: i32,
     drag_y: i32,
     drag_offset: i32,
 }
@@ -977,8 +998,8 @@ impl Ui {
             unsafe {
                 DrawIconEx(
                     dc,
-                    self.dim(self.x(x, d)),
-                    self.dim(y),
+                    self.dim(self.x(x, d)) + (size + 16) / 32,
+                    self.dim(y) - (size + 16) / 32,
                     icon,
                     size,
                     size,
@@ -1103,10 +1124,18 @@ impl Ui {
             mix(self.muted(), rail_bg, 19),
             false,
         );
-        let nested = self.subpage != Subpage::Home || self.orbit_editor();
+        let catalog = self.page == 3 && (self.store || self.preview_row.is_some());
+        let nested = self.subpage != Subpage::Home || self.theme_editor() || catalog;
+        let back = if self.store {
+            56
+        } else if self.preview_row.is_some() {
+            53
+        } else {
+            46
+        };
         if nested {
-            let bg = mix(self.bg(), self.accent, self.hover(46) * 12 / 100);
-            self.tile(dc, 46, [X, 21, 36, 36], false, bg);
+            let bg = mix(self.bg(), self.accent, self.hover(back) * 12 / 100);
+            self.tile(dc, back, [X, 21, 36, 36], false, bg);
             self.text(
                 dc,
                 [X, 21, 36, 36],
@@ -1125,8 +1154,8 @@ impl Ui {
                 if nested { 340 } else { 390 },
                 76,
             ],
-            if self.orbit_editor() {
-                "Black Hole"
+            if self.theme_editor() {
+                self.theme_name(self.scene as usize)
             } else if self.page == 3 && (self.store || self.preview_row.is_some()) {
                 self.t("Theme store", "متجر المظاهر")
             } else if self.subpage == Subpage::League {
@@ -1145,9 +1174,6 @@ impl Ui {
             self.fg(),
             false,
         );
-        if self.page == 3 && !self.orbit_editor() {
-            self.theme_nav(dc);
-        }
         if self.page == 5 {
             self.action(
                 dc,
@@ -1190,16 +1216,24 @@ impl Ui {
         unsafe {
             SetViewportOrgEx(dc, 0, self.dim(shift), null_mut());
         }
-        self.content(dc);
+        let fit = self.content(dc);
         unsafe {
             SetViewportOrgEx(dc, 0, 0, null_mut());
         }
         self.body_shift = 0;
+        if !fit {
+            self.draw(dc);
+            return;
+        }
+        if self.on_gallery() {
+            self.store_banner(dc);
+            self.popup(dc);
+        }
     }
-    fn content(&mut self, dc: HDC) {
+    fn content(&mut self, dc: HDC) -> bool {
         if self.orbit_editor() {
             self.orbit_custom(dc);
-            return;
+            return true;
         }
         if self.page == 3 && (self.store || self.preview_row.is_some()) {
             self.start = 74;
@@ -1211,14 +1245,23 @@ impl Ui {
             } else {
                 self.store_detail(dc);
             }
-            return;
+            return true;
+        }
+        if self.on_gallery() {
+            self.start = 74;
+            self.offset = 0;
+            self.limit = 0;
+            self.gallery(dc);
+            return true;
         }
         self.start = if self.collecting() {
             self.collection_header(dc);
             156
         } else if self.page == 3 {
-            self.gallery(dc);
-            383
+            let (top, height) = self.preview_layout();
+            self.box_at(dc, X, top - 8, W, height + 16, 16, self.card());
+            self.preview(dc);
+            top + height + 16
         } else {
             74
         };
@@ -1230,7 +1273,7 @@ impl Ui {
                 0,
                 self.dim(self.start),
                 self.dim(WIDTH),
-                self.dim(BOTTOM),
+                self.dim(self.scroll_bottom()),
             );
             s
         };
@@ -1254,9 +1297,10 @@ impl Ui {
             RestoreDC(dc, saved);
         }
         self.clip = false;
-        self.limit = (y + self.offset - BOTTOM + 10).max(0);
+
+        self.limit = (y + self.offset - self.scroll_bottom() + 6).max(0);
         if self.limit > 0 {
-            let view = BOTTOM - self.start;
+            let view = self.scroll_bottom() - self.start;
             let thumb = (view * view / (view + self.limit)).max(26);
             let top = self.start + (view - thumb) * self.offset / self.limit;
             self.box_at(dc, 828, top, 4, thumb, 2, self.rail());
@@ -1264,10 +1308,12 @@ impl Ui {
         }
         if self.offset > self.limit {
             self.offset = self.limit;
-            self.draw(dc);
-            return;
+            return false;
         }
-        self.popup(dc);
+        if !self.on_gallery() {
+            self.popup(dc);
+        }
+        true
     }
     fn general(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1300,48 +1346,7 @@ impl Ui {
         );
         self.dropdown(dc, 25, y + 168, self.t("Language", "اللغة"), "\u{e774}", 93);
         self.subpage_row(dc, y + 238, Subpage::Performance);
-        self.tile(dc, 29, [X, y + 316, W, 70], false, self.card());
-        self.box_at(
-            dc,
-            X + 16,
-            y + 332,
-            38,
-            38,
-            10,
-            mix(self.card(), self.accent, 16),
-        );
-        self.text(
-            dc,
-            [X + 16, y + 332, 38, 38],
-            "\u{e7f4}",
-            19,
-            false,
-            self.accent,
-            true,
-        );
-        self.text(
-            dc,
-            [X + 70, y + 326, 460, 24],
-            self.t("Dock placement", "موضع الشريط"),
-            15,
-            true,
-            self.fg(),
-            false,
-        );
-        self.text(
-            dc,
-            [X + 70, y + 350, 480, 23],
-            self.t(
-                "Choose a display and move the dock in Appearance",
-                "اختر الشاشة وحرّك الشريط من إعدادات المظهر",
-            ),
-            13,
-            false,
-            self.muted(),
-            false,
-        );
-        self.forward(dc, 29, X + W - 45, y + 316, 70, self.accent);
-        y + 386
+        y + 308
     }
     fn library(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1445,6 +1450,16 @@ impl Ui {
                 false,
             );
         }
+        if !auto {
+            self.action(
+                dc,
+                34,
+                [X + 354, top, 197, 40],
+                "\u{e72c}",
+                self.t("Review folder", "مراجعة المجلد"),
+                false,
+            );
+        }
         top += 70;
         self.control(
             dc,
@@ -1457,19 +1472,7 @@ impl Ui {
             "\u{e896}",
             preference("AutoDownloadIcons", true),
         );
-        let mut end = top + 46;
-        if !bridge::list(r"Software\GameDock\Hidden", &bridge::order_key()).is_empty() {
-            self.action(
-                dc,
-                33,
-                [X, end + 12, 218, 38],
-                "\u{e7b3}",
-                self.t("Restore hidden items", "إظهار العناصر المخفية"),
-                false,
-            );
-            end += 50;
-        }
-        end
+        top + 46
     }
     fn open_subpage(&mut self, page: Subpage) {
         self.selection = Default::default();
@@ -2336,41 +2339,6 @@ impl Ui {
             "\u{ea8f}",
             preference("CheckUpdatesAtStartup", true),
         );
-        let status = update::test_status();
-        self.action(
-            dc,
-            185,
-            [X, pos + 56, 172, 36],
-            "\u{ea8f}",
-            self.t("Test notification", "تجربة الإشعار"),
-            false,
-        );
-        self.action(
-            dc,
-            186,
-            [X + 180, pos + 56, 174, 36],
-            "\u{e713}",
-            self.t("Windows settings", "إعدادات ويندوز"),
-            false,
-        );
-        let result = match status {
-            1 => self.t("Sending…", "جارٍ الإرسال…"),
-            2 => self.t("In Notification Center", "وصل إلى مركز الإشعارات"),
-            3 => self.t("Blocked by Windows", "حظر ويندوز الإشعارات"),
-            4 => self.t("Sent · delivery unconfirmed", "أُرسل دون تأكيد الاستلام"),
-            5 => self.t("Couldn’t send the alert", "تعذر إرسال الإشعار"),
-            _ => "",
-        };
-        self.text(
-            dc,
-            [X + 364, pos + 56, 246, 36],
-            result,
-            13,
-            false,
-            self.muted(),
-            false,
-        );
-        pos += 48;
         self.text(
             dc,
             [X + 2, pos + 72, W - 4, 24],
@@ -2384,7 +2352,11 @@ impl Ui {
         pos + 152
     }
     fn look_values(&self) -> (u32, u32) {
-        let i = if self.scene == 1 { 0 } else { 2 };
+        let i = match self.scene {
+            1 => 0,
+            2 => 2,
+            _ => return (0, 0),
+        };
         if self.owned[self.scene as usize] {
             if i == 0 {
                 (
@@ -2420,16 +2392,31 @@ impl Ui {
             return (77, 169);
         }
         if self.preview_row.is_some() {
-            (136, 146)
+            (91, if self.scene == 3 { 238 } else { 177 })
+        } else if self.theme_editor() {
+            (
+                82,
+                if matches!(self.scene, 0 | 4) {
+                    122
+                } else {
+                    166
+                },
+            )
         } else {
-            (PREVIEW_Y, 116)
+            (PREVIEW_Y, PREVIEW_H)
         }
     }
     fn preview(&mut self, dc: HDC) {
         let w = 586;
         let (_, h) = self.preview_layout();
         let rect = self.preview_rect();
-        let buf = self.preview_pixels(w, h);
+        let mut buf = self.preview_pixels(w, h);
+        if self.on_gallery() && self.fx.composite_page(&mut buf, w as usize) {
+            let card = self.card();
+            preview_corners(w, h, |i, coverage| {
+                buf[i] = 0xff000000 | mix(card, buf[i], coverage)
+            });
+        }
         bitmap(
             dc,
             rect.left,
@@ -2441,14 +2428,28 @@ impl Ui {
             &buf,
         );
     }
+    fn dock_mode(&self) -> u32 {
+        self.dock_demo.unwrap_or_else(|| setting("Theme", 3).min(3))
+    }
     fn preview_pixels(&mut self, w: i32, h: i32) -> Vec<u32> {
         if self.scene == 3 {
+            if self.preview_row.is_some() {
+                return self.catalog_pixels(w, h);
+            }
             return self.orbit_pixels(w, h);
         }
         let (v, p) = self.look_values();
         let key = self.scene * 100 + v * 10 + p;
         if self.preview.as_ref().is_none_or(|item| item.0 != key) {
-            self.preview = themes::preview(self.scene, v, p).map(|img| (key, img));
+            self.preview = (if self.scene == 1
+                && self.owned[1]
+                && let Some(themes::Skin::Aqua(img)) = themes::load(1)
+            {
+                Some(img)
+            } else {
+                themes::preview(self.scene, v, p)
+            })
+            .map(|img| (key, img));
         }
         let sample = w < 586;
         let catalog = sample || self.preview_row.is_some();
@@ -2462,8 +2463,8 @@ impl Ui {
             }
         };
 
-        if self.scene == 0 {
-            let paint = bar::paint_for(bar::windows_light(), self.tint);
+        if matches!(self.scene, 0 | 1 | 4) {
+            let paint = bar::paint_for(self.dock_mode(), self.tint);
             let (width, height) = if catalog {
                 (w - 42, if sample { 47 } else { 64 })
             } else {
@@ -2474,108 +2475,133 @@ impl Ui {
                 (width, 60 * pct / 100)
             };
             let (l, t) = ((w - width) / 2, (h - height) / 2);
-            for y in 0..h {
-                for x in 0..w {
-                    let horizon = (y as f32 / h as f32 * 100.) as u32;
-                    let mut c = mix(0x19223a, 0x56728a, horizon);
-                    let rise = (x as f32 * 0.009).sin() * 14.;
-                    if y as f32 > 61. + rise {
-                        c = mix(c, 0x141929, 45)
-                    }
-                    if y as f32 > 76. + (x as f32 * 0.011 + 2.6).sin() * 9. {
-                        c = mix(c, 0x141927, 55)
-                    }
-                    let (px, py) = (x - l, y - t);
-                    let dx = (16 - px.min(width - 1 - px)).max(0);
-                    let dy = (16 - py.min(height - 1 - py)).max(0);
-                    let dist = dx * dx + dy * dy;
-                    if dist <= 256 {
-                        let mut base = bar::over(paint.at(px, width - 1), 0xff000000 | c);
-                        if dist > 225 {
-                            base = bar::over(0x36363636, base)
+            let mut dock = Vec::with_capacity((width * height) as usize);
+            for y in 0..height {
+                dock.extend((0..width).map(|x| paint.surface(x, y, width, height, false)));
+            }
+            if self.scene == 1
+                && let Some((_, img)) = &self.preview
+            {
+                let opts = self.reef_controls();
+                let time = if opts.1 { self.tick as f64 * 0.04 } else { 0. };
+                if img.w == 768 && img.h == 1072 {
+                    dock = bar::aquarium_preview(img, width, height, v, p, opts, time);
+                } else {
+                    // The public sample sheet is one horizontal dock and four frames per fish.
+                    for y in 0..height {
+                        for x in 0..width {
+                            dock[(y * width + x) as usize] =
+                                img.at(x * 468 / width, y * 78 / height);
                         }
-                        put(x, y, base)
-                    } else {
-                        put(x, y, 0xff000000 | c)
+                    }
+                    let mut blend = |x: i32, y: i32, col: u32| {
+                        if (0..width).contains(&x) && (0..height).contains(&y) {
+                            let dst = &mut dock[(y * width + x) as usize];
+                            *dst = bar::over(col, *dst);
+                        }
+                    };
+                    if opts.2 {
+                        bar::bubbles(
+                            width as f64,
+                            height as f64,
+                            height as f64 / 60.,
+                            time,
+                            &mut blend,
+                        );
+                    }
+                    let n = (opts.0.clamp(1, 3) as i32 + 1).min((width / 66).max(1));
+                    let sw = 38 * height / 60;
+                    let sh = 24 * height / 60;
+                    for i in 0..n {
+                        let phase = (i as f64 + 0.5) / n as f64;
+                        let rev = i % 2 == 1;
+                        let (u, flip, _) = bar::swim(
+                            (if rev { 1. - phase } else { phase }) + time / (20. + i as f64),
+                            rev,
+                        );
+                        let left = 5 + (u * (width - sw - 10) as f64) as i32;
+                        let top = height * (if rev { 64 } else { 31 }) / 100 - sh / 2;
+                        let sx = ((i % 3) * 4 + ((time * 6.) as i32 + i) % 4) * 38;
+                        for y in 0..sh {
+                            for x in 0..sw {
+                                let a = x * 38 / sw;
+                                blend(
+                                    left + x,
+                                    top + y,
+                                    img.at(sx + if flip { 37 - a } else { a }, 78 + y * 24 / sh),
+                                );
+                            }
+                        }
                     }
                 }
             }
+            let radius = (height * 18 + 30) / 60;
+            bar::finish_dock(&mut dock, width, height, radius, 1, paint, self.scene == 4);
+            for x in 0..w {
+                let u = x as f32 / w as f32;
+                let ridge = (0.57
+                    + 0.085 * (u * 9.).sin()
+                    + 0.028 * (u * 28.).sin()
+                    + 0.012 * (u * 74.).cos())
+                    * h as f32;
+                let front =
+                    (0.72 + 0.092 * (u * 7.5 + 1.8).sin() + 0.018 * (u * 41.).sin()) * h as f32;
+                for y in 0..h {
+                    let horizon = (100 * y / h) as u32;
+                    let mut c = if self.scene == 4 {
+                        mix(0x122440, 0x92b7d1, horizon)
+                    } else {
+                        mix(0x19223a, 0x56728a, horizon)
+                    };
+                    if y as f32 > ridge {
+                        c = mix(c, 0x182944, 48);
+                    }
+                    if y as f32 > front {
+                        c = mix(c, 0x0d192e, 63);
+                    }
+                    let (px, py) = (x - l, y - t);
+                    let base = 0xff000000 | c;
+                    let out = if (0..width).contains(&px) && (0..height).contains(&py) {
+                        bar::over(dock[(py * width + px) as usize], base)
+                    } else {
+                        base
+                    };
+                    put(x, y, out);
+                }
+            }
         } else if let Some((_, img)) = &self.preview {
-            if self.scene == 1 {
-                for y in 0..h {
-                    for x in 0..w {
-                        put(x, y, img.at(x * 468 / w, y * 78 / h))
-                    }
-                }
-                let (density, moving, bubbles) = self.reef_controls();
-                let t = if moving { self.tick as f64 * 0.04 } else { 0. };
-                if bubbles {
-                    bar::bubbles(w as f64, h as f64, 1., t, &mut put);
-                }
-                let n = (density.clamp(1, 3) * 2) as i32;
-                let (sw, sh) = if sample {
-                    (38, 24)
-                } else if catalog {
-                    (57, 36)
-                } else {
-                    (48, 30)
-                };
-                for i in 0..n {
-                    let start_left = i % 2 == 1;
-                    let fraction = (i as f64 + 0.5) / n as f64;
-                    let initial = if start_left { 1. - fraction } else { fraction };
-                    let (u, flip, _) =
-                        bar::swim(initial + t / (19. + (i * 7 % 5) as f64), start_left);
-                    let left = (u * (w - sw - 12) as f64).round() as i32 + 6;
-                    let base = if start_left { 0.69 } else { 0.27 };
-                    let top =
-                        (h as f64 * base + 3. * (i as f64 + t * 1.8).sin()).round() as i32 - sh / 2;
-                    let sx = ((i % 3) * 4 + ((t * 6.) as i32 + i) % 4) * 38;
-                    for y in 0..sh {
-                        for x in 0..sw {
-                            let px = x * 38 / sw;
-                            put(
-                                left + x,
-                                top + y,
-                                img.at(sx + if flip { 37 - px } else { px }, 78 + y * 24 / sh),
-                            )
-                        }
-                    }
-                }
+            // A centred sample keeps each bevel readable even on long docks.
+            let count = if catalog {
+                5
             } else {
-                // A centred sample keeps each bevel readable even on long docks.
-                let count = if catalog {
-                    5
-                } else {
-                    setting("VisibleCount", 12).clamp(1, 7) as i32
-                };
-                let tile = if catalog {
-                    ((w - 12) / count).min(96)
-                } else {
-                    (78 * bar::size_percent(setting("DockSize", 2)) / 100).min((w - 12) / count)
-                };
-                let cast = img.at(44 + 21, 40);
-                for y in 0..h {
-                    for x in 0..w {
-                        let edge = (2 * x - w).abs() * 100 / w;
-                        let light =
-                            (100 - edge).max(0) * (100 - (2 * y - h).abs() * 100 / h).max(0) / 540;
-                        let ground = mix(0x0e1118, cast, light as u32);
-                        put(x, y, 0xff000000 | ground);
-                    }
+                setting("VisibleCount", 12).clamp(1, 7) as i32
+            };
+            let tile = if catalog {
+                ((w - 12) / count).min(96)
+            } else {
+                (78 * bar::size_percent(setting("DockSize", 2)) / 100).min((w - 12) / count)
+            };
+            let cast = img.at(44 + 21, 40);
+            for y in 0..h {
+                for x in 0..w {
+                    let edge = (2 * x - w).abs() * 100 / w;
+                    let light =
+                        (100 - edge).max(0) * (100 - (2 * y - h).abs() * 100 / h).max(0) / 540;
+                    let ground = mix(0x0e1118, cast, light as u32);
+                    put(x, y, 0xff000000 | ground);
                 }
-                for i in 0..count {
-                    for y in 0..tile {
-                        for x in 0..tile {
-                            put(
-                                (w - count * tile) / 2 + i * tile + x,
-                                (h - tile) / 2 + y,
-                                img.at(
-                                    if i == count / 2 { 44 } else { 0 } + x * 44 / tile,
-                                    y * 44 / tile,
-                                ),
-                            )
-                        }
+            }
+            for i in 0..count {
+                for y in 0..tile {
+                    for x in 0..tile {
+                        put(
+                            (w - count * tile) / 2 + i * tile + x,
+                            (h - tile) / 2 + y,
+                            img.at(
+                                if i == count / 2 { 44 } else { 0 } + x * 44 / tile,
+                                y * 44 / tile,
+                            ),
+                        )
                     }
                 }
             }
@@ -2590,7 +2616,6 @@ impl Ui {
 
     fn appearance_accent(&self, scene: u32) -> u32 {
         match scene {
-            3 => self.accent,
             1 => {
                 if self.light {
                     0x006e8a
@@ -2605,13 +2630,7 @@ impl Ui {
                     0xffbf85
                 }
             }
-            _ => {
-                if self.light {
-                    0x285983
-                } else {
-                    mix(0x98caff, self.accent, 32)
-                }
-            }
+            _ => self.accent,
         }
     }
     // One track for each global control. Painting and pointer hit tests share the same stops.
@@ -2869,58 +2888,17 @@ impl Ui {
             themes::CATALOG[index].title
         }
     }
-    // The shop and both back actions share one target, including in RTL layouts.
-    fn theme_nav(&mut self, dc: HDC) {
-        let id = if self.store { 56 } else { 53 };
-        let back = self.store || self.preview_row.is_some();
-        let title = if self.store {
-            self.t("Appearance", "المظهر")
-        } else if back {
-            self.t("Back to store", "العودة للمتجر")
-        } else {
-            self.t("Theme store", "متجر المظاهر")
-        };
-        let fill = mix(
-            self.card(),
-            self.accent,
-            if back {
-                self.hover(id) * 9 / 100
-            } else {
-                10 + self.hover(id) * 9 / 100
-            },
-        );
-        self.tile(dc, id, [599, 21, 174, 36], false, fill);
-        let glyph = if !back {
-            "\u{e719}"
-        } else if self.en {
-            "\u{e72b}"
-        } else {
-            "\u{e72a}"
-        };
-        self.text(dc, [609, 21, 24, 36], glyph, 16, false, self.accent, true);
-        self.text(
-            dc,
-            [642, 21, if back { 126 } else { 108 }, 36],
-            title,
-            14,
-            true,
-            self.fg(),
-            false,
-        );
-        if !back {
-            self.forward(dc, id, 740, 21, 36, self.accent);
-        }
-    }
     fn store_ids(&self) -> Vec<usize> {
-        (1..themes::CATALOG.len())
-            .rev()
-            .chain([0])
+        std::iter::once(0)
+            .chain((1..themes::CATALOG.len()).rev())
             .filter(|&id| !self.owned_only || self.owned[id])
             .collect()
     }
     fn scroll_bottom(&self) -> i32 {
         if self.page == 3 && self.store {
             STORE_BOTTOM
+        } else if self.on_gallery() {
+            BANNER_Y - 8
         } else {
             BOTTOM
         }
@@ -2969,6 +2947,8 @@ impl Ui {
     fn set_owned(&mut self, owned: [bool; themes::CATALOG.len()]) {
         if self.owned != owned {
             self.owned = owned;
+            self.fx.stop_page();
+            self.page_wheel = 0;
             self.orbit_view = None;
             if !owned[3] {
                 self.orbit_tab = None
@@ -2987,13 +2967,19 @@ impl Ui {
         }
     }
     fn pick_theme(&mut self, scene: u32) {
+        self.fx.stop_page();
+        self.page_wheel = 0;
+        self.limit = 0;
         self.orbit_tab = None;
+        self.editing = false;
+        self.editor_origin = None;
         self.orbit_view = None;
         self.store = false;
+        self.film_slot = None;
         self.preview_row = None;
         self.samples.clear();
         self.scene = scene;
-        self.look_more = false;
+
         self.offset = 0;
         self.tick = 0;
         self.preview = None;
@@ -3001,12 +2987,14 @@ impl Ui {
         self.focus = 0;
     }
     fn browse(&mut self) {
+        self.editing = false;
+        self.editor_origin = None;
         self.orbit_tab = None;
         self.orbit_view = None;
         self.store = true;
         self.store_wheel = 0;
         let row = self.preview_row.take();
-        self.look_more = false;
+
         self.offset = 0;
         self.preview = None;
         self.samples.clear();
@@ -3018,20 +3006,28 @@ impl Ui {
         };
     }
     fn sample(&mut self, dc: HDC, id: usize, y: i32, background: u32) {
-        const SW: i32 = 266;
-        const SH: i32 = 92;
+        const SW: i32 = SAMPLE_W;
+        const SH: i32 = SAMPLE_H;
+        if id == 3 {
+            self.film_slot = Some((y, background));
+        }
         if !self.samples.iter().any(|s| s.id == id) {
-            let mut demo = Ui {
-                scene: id as u32,
-                tint: self.tint,
-                accent: self.accent,
-                light: self.light,
-                owned: self.owned,
-                reef_demo: Some((2, false, true)),
-                demo: [0, 0, 1, 1],
-                ..Default::default()
+            let buf = if id == 3 {
+                self.catalog_pixels(SW, SH)
+            } else {
+                let mut demo = Ui {
+                    scene: id as u32,
+                    tint: self.tint,
+                    accent: self.accent,
+                    light: self.light,
+                    owned: self.owned,
+                    dock_demo: self.dock_demo,
+                    reef_demo: Some((2, false, true)),
+                    demo: [0, 0, 1, 1],
+                    ..Default::default()
+                };
+                demo.preview_pixels(SW, SH)
             };
-            let buf = demo.preview_pixels(SW, SH);
             self.samples.push(StoreSample::new(id, buf, SW, SH));
         }
         let x = self.dim(self.x(221, SW));
@@ -3041,7 +3037,20 @@ impl Ui {
             bitmap(dc, x, y, w, h, SW, SH, image.on(background));
         }
     }
+    fn winter_label(&self) -> String {
+        let s = themes::winter_remaining();
+        if s == 0 {
+            return self.t("Offer ended", "انتهى العرض").into();
+        }
+        let (d, h, m, sec) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
+        if self.en {
+            format!("Limited time  ·  {d}d  {h:02}:{m:02}:{sec:02}")
+        } else {
+            format!("لفترة محدودة  ·  {d} يوم  {h:02}:{m:02}:{sec:02}")
+        }
+    }
     fn market(&mut self, dc: HDC) {
+        self.film_slot = None;
         let ids = self.store_ids();
         for (n, x, w, label) in [
             (120, 209, 112, self.t("All themes", "كل المظاهر")),
@@ -3051,7 +3060,7 @@ impl Ui {
             self.tile(
                 dc,
                 n,
-                [x, 120, w, 33],
+                [x, STORE_TABS, w, 33],
                 false,
                 mix(
                     self.bg(),
@@ -3061,7 +3070,7 @@ impl Ui {
             );
             self.text(
                 dc,
-                [x, 120, w, 33],
+                [x, STORE_TABS, w, 33],
                 label,
                 14,
                 on,
@@ -3072,13 +3081,13 @@ impl Ui {
         self.box_at(
             dc,
             self.store_indicator(self.owned_only),
-            151,
+            STORE_TABS + 31,
             36,
             3,
             1,
             self.accent,
         );
-        self.theme_actions(dc, 120, self.accent);
+        self.theme_actions(dc, STORE_TABS, self.accent);
         self.start = STORE_TOP;
         self.limit = ids.len().saturating_sub(STORE_ROWS) as i32 * CARD_STEP;
         self.offset = self.offset.clamp(0, self.limit);
@@ -3111,7 +3120,7 @@ impl Ui {
             self.sample(dc, id, y + 14, self.tile_fill(cmd, c));
             self.text(
                 dc,
-                [505, y + 12, 270, 29],
+                [505, y + 18, 270, 29],
                 self.theme_name(id),
                 18,
                 true,
@@ -3120,38 +3129,51 @@ impl Ui {
             );
             self.text(
                 dc,
-                [505, y + 43, 283, 22],
-                item.description[usize::from(!self.en)],
+                [505, y + 50, 283, 22],
+                &if id == 4 && !self.owned[4] {
+                    self.winter_label()
+                } else {
+                    item.description[usize::from(!self.en)].to_string()
+                },
                 13,
                 false,
                 self.muted(),
                 false,
             );
-            let (badge, tint) = if id == active {
+            let (badge, tint) = if id == active && id != 3 {
                 (
                     self.t("Active", "مفعّل"),
                     if self.light { 0x06744c } else { 0x80e5bd },
+                )
+            } else if id == 4 && !self.owned[4] {
+                (
+                    if themes::winter_remaining() > 0 {
+                        self.t("Claim Free", "استلم مجاناً")
+                    } else {
+                        self.t("Ended", "انتهى")
+                    },
+                    self.accent,
                 )
             } else if self.owned[id] {
                 (self.t("Owned", "مملوك"), self.accent)
             } else {
                 (item.price, self.appearance_accent(id as u32))
             };
-            self.box_at(dc, 505, y + 76, 83, 29, 12, mix(c, tint, 14));
+            self.box_at(dc, 505, y + 84, 83, 29, 12, mix(c, tint, 14));
             self.text(
                 dc,
-                [505, y + 76, 83, 29],
+                [505, y + 84, 83, 29],
                 badge,
-                if self.owned[id] { 13 } else { 16 },
+                if self.owned[id] || id == 4 { 13 } else { 16 },
                 true,
                 tint,
                 true,
             );
             let heat = self.hover(cmd);
             if heat > 0 {
-                self.box_at(dc, 759, y + 73, 36, 34, 12, mix(c, tone, heat * 13 / 100));
+                self.box_at(dc, 759, y + 81, 36, 34, 12, mix(c, tone, heat * 13 / 100));
             }
-            self.forward(dc, cmd, 763, y + 73, 34, tone);
+            self.forward(dc, cmd, 763, y + 81, 34, tone);
         }
         unsafe {
             RestoreDC(dc, saved);
@@ -3165,43 +3187,176 @@ impl Ui {
             self.spot(96, [822, y, 15, thumb]);
         }
     }
+    fn on_gallery(&self) -> bool {
+        self.page == 3 && !self.store && self.preview_row.is_none() && !self.theme_editor()
+    }
+    fn theme_editor(&self) -> bool {
+        self.page == 3
+            && !self.store
+            && self.preview_row.is_none()
+            && (self.editing || self.orbit_editor())
+    }
+    fn edit_theme(&mut self) {
+        if self.page != 3
+            || self.store
+            || !self.owned[self.scene as usize]
+            || self.scene != self.active()
+        {
+            return;
+        }
+        let origin = self.preview_row;
+        self.pick_theme(self.scene);
+        self.editor_origin = origin;
+        if self.scene == 3 {
+            self.orbit_tab = Some(0);
+        } else {
+            self.editing = true;
+        }
+        self.info.clear();
+    }
+    fn close_editor(&mut self) {
+        let origin = self.editor_origin;
+        self.pick_theme(self.scene);
+        self.preview_row = origin;
+    }
+    fn my_themes(&self) -> Vec<usize> {
+        self.store_ids()
+            .into_iter()
+            .filter(|&i| self.owned[i])
+            .collect()
+    }
+    fn theme_target(&self, id: u32) -> Option<(u32, i32)> {
+        if !self.on_gallery() {
+            return None;
+        }
+        let pages = self.my_themes();
+        let n = pages.len();
+        if n < 2 {
+            return None;
+        }
+        let current = pages.iter().position(|&i| i == self.scene as usize)?;
+        let (next, direction) = match id {
+            PREVIOUS_THEME => ((current + n - 1) % n, -1),
+            NEXT_THEME => ((current + 1) % n, 1),
+            THEME_MARK..=LAST_MARK => {
+                let next = pages.iter().position(|&i| i as u32 == id - THEME_MARK)?;
+                (next, if next > current { 1 } else { -1 })
+            }
+            _ => return None,
+        };
+        (current != next).then_some((
+            pages[next] as u32,
+            if self.en { direction } else { -direction },
+        ))
+    }
+    fn turn_page(&mut self, id: u32) {
+        let Some((next, dir)) = self.theme_target(id) else {
+            return;
+        };
+        // Revalidate just the target, including time-limited grants. Never route
+        // a stale page indicator to a purchase when the owned set changes.
+        if themes::owned(next).is_none() {
+            self.refresh_ownership();
+            return;
+        }
+        let last = if bar::animations() {
+            let mut frame = self.preview_pixels(586, PREVIEW_H);
+            self.fx.composite_page(&mut frame, 586);
+            Some(frame)
+        } else {
+            None
+        };
+        let keyboard = self.focus != 0;
+        self.info.clear();
+        bridge::set("DockScene", next);
+        self.pick_theme(next);
+        if let Some(pixels) = last {
+            self.fx.slide_page(dir * 586, pixels);
+        }
+        self.fx.clear_hover();
+        self.refresh_pointer = !keyboard;
+        if keyboard {
+            self.focus = id;
+        }
+        post(APPLY);
+    }
+    fn pager(&mut self, dc: HDC) {
+        let pages = self.my_themes();
+        if pages.len() < 2 {
+            return;
+        }
+        let span = 24 * pages.len() as i32;
+        let start = X + (W - span) / 2;
+        for (id, x) in [(PREVIOUS_THEME, start - 41), (NEXT_THEME, start + 7 + span)] {
+            let level = self.hover(id);
+            let fill = mix(self.card(), self.accent, 10 + 22 * level / 100);
+            self.tile(dc, id, [x, 421, 34, 34], false, fill);
+            let left = (id == PREVIOUS_THEME) == self.en;
+            let push = if id == PREVIOUS_THEME { -1 } else { 1 } * (level as i32 / 60);
+            self.text(
+                dc,
+                [x + push, 421, 34, 34],
+                if left { "\u{e76b}" } else { "\u{e76c}" },
+                14,
+                false,
+                self.fg(),
+                true,
+            );
+        }
+        for (i, scene) in pages.into_iter().enumerate() {
+            let id = THEME_MARK + scene as u32;
+            let x = start + i as i32 * 24;
+            let active = scene == self.scene as usize;
+            let level = if self.focus == id {
+                100
+            } else {
+                self.hover(id)
+            };
+            let width = if active { 20 } else { 8 + level as i32 / 24 };
+            let color = if active {
+                self.accent
+            } else {
+                mix(self.rail(), self.fg(), level)
+            };
+            self.box_at(dc, x + 12 - width / 2, 434, width, 8, 4, color);
+            self.spot(id, [x, 422, 24, 32]);
+        }
+    }
     fn gallery(&mut self, dc: HDC) {
         self.dock_position(dc);
         self.dock_slider(dc, 27);
         self.dock_slider(dc, 26);
-        self.box_at(dc, X, 205, W, 172, 16, self.card());
+        self.box_at(dc, X, 205, W, 268, 16, self.card());
         self.preview(dc);
-        let c = if self.light { 0x06744c } else { 0x80e5bd };
+        self.pager(dc);
         self.text(
             dc,
-            [224, 335, 278, 32],
+            [227, 418, 180, 39],
             self.theme_name(self.scene as usize),
-            18,
+            19,
             true,
             self.fg(),
             false,
         );
-        self.box_at(dc, 716, 338, 88, 26, 13, mix(self.card(), c, 12));
-        self.text(dc, [724, 338, 16, 26], "\u{e73e}", 12, true, c, true);
-        self.text(
+        self.action(
             dc,
-            [740, 338, 58, 26],
-            self.t("Active", "مفعّل"),
-            13,
-            true,
-            c,
-            true,
+            601,
+            [656, 418, 149, 40],
+            "\u{e713}",
+            self.t("Customize", "تخصيص"),
+            false,
         );
     }
     fn store_detail(&mut self, dc: HDC) {
-        self.box_at(dc, X, 123, W, 252, 16, self.card());
+        let (_, height) = self.preview_layout();
+        self.box_at(dc, X, 80, W, height + 120, 16, self.card());
         self.preview(dc);
         let i = self.scene as usize;
         let owned = self.owned[i];
         let current = self.active() == self.scene;
         let name = self.theme_name(i);
         let tone = self.appearance_accent(self.scene);
-        let y = 295;
+        let y = 91 + height + 21;
         self.text(dc, [228, y, 346, 32], name, 20, true, self.fg(), false);
         self.text(
             dc,
@@ -3213,10 +3368,57 @@ impl Ui {
             false,
         );
         let bx = 647;
+        if i == 4 && !owned {
+            let open = themes::winter_remaining() > 0;
+            if open {
+                self.btn(
+                    dc,
+                    89,
+                    [bx, y + 10, 156, 40],
+                    self.t("Claim Free", "استلم مجاناً"),
+                    true,
+                );
+            }
+            self.box_at(dc, X, y + 98, W, 112, 16, self.card());
+            self.text(
+                dc,
+                [228, y + 107, 564, 36],
+                &self.winter_label(),
+                18,
+                true,
+                self.accent,
+                false,
+            );
+            self.text(
+                dc,
+                [228, y + 145, 564, 25],
+                self.t(
+                    "Ends 28 February 2027 at 23:59 Kuwait time",
+                    "ينتهي العرض في ٢٨ فبراير ٢٠٢٧ الساعة ١١:٥٩ مساءً بتوقيت الكويت",
+                ),
+                14,
+                false,
+                self.fg(),
+                false,
+            );
+            self.text(
+                dc,
+                [228, y + 173, 564, 25],
+                self.t(
+                    "Once claimed, Snowcap stays on this Windows profile.",
+                    "بعد الاستلام يبقى المظهر محفوظاً في حساب ويندوز على هذا الجهاز.",
+                ),
+                14,
+                false,
+                self.muted(),
+                false,
+            );
+            return;
+        }
         if current {
             self.btn(
                 dc,
-                56,
+                601,
                 [bx, y + 10, 156, 40],
                 self.t("Customize", "تخصيص"),
                 false,
@@ -3394,7 +3596,10 @@ impl Ui {
         })
     }
     fn choices(&mut self, dc: HDC, y: i32, title: &str, id: u32, opts: &[(&str, u32)], ix: usize) {
-        self.box_at(dc, X, y, W, 56, 13, self.card());
+        let compact = matches!(self.scene, 0 | 4) && self.dock_mode() == 2;
+        let height = if compact { 42 } else { 56 };
+        self.box_at(dc, X, y, W, height, 13, self.card());
+        let y = y - (56 - height) / 2;
         let start = if opts.len() == 4 { 333 } else { 366 };
         self.text(
             dc,
@@ -3419,14 +3624,15 @@ impl Ui {
                 mix(self.card(), color, if on { 21 } else { 7 })
             };
             let inner = self.tile_fill(n, mix(fill, self.fg(), self.hover(n) * 9 / 100));
-            self.spot(n, [x, y + 9, w, 38]);
+            let inset = if compact { 2 } else { 0 };
+            self.spot(n, [x, y + 9 + inset, w, 38 - 2 * inset]);
             if on || hot {
                 self.box_at(
                     dc,
                     x,
-                    y + 9,
+                    y + 9 + inset,
                     w,
-                    38,
+                    38 - 2 * inset,
                     10,
                     if hot {
                         self.fg()
@@ -3435,7 +3641,7 @@ impl Ui {
                     },
                 )
             }
-            self.box_at(dc, x + 1, y + 10, w - 2, 36, 9, inner);
+            self.box_at(dc, x + 1, y + 10 + inset, w - 2, 36 - 2 * inset, 9, inner);
             if habitat {
                 let icon_x = x + 13;
                 for k in 0..10 {
@@ -3482,70 +3688,12 @@ impl Ui {
             );
         }
     }
-    fn more_link(&mut self, dc: HDC, id: u32, y: i32, expanded: bool) {
-        self.spot(id, [X, y, W, 38]);
-        self.tile_fill_only(
-            dc,
-            id,
-            [X, y, W, 38],
-            mix(self.bg(), self.accent, self.hover(id) * 8 / 100),
-        );
-        self.text(
-            dc,
-            [219, y, 22, 38],
-            if expanded { "\u{e70e}" } else { "\u{e70d}" },
-            15,
-            false,
-            self.accent,
-            true,
-        );
-        self.text(
-            dc,
-            [246, y, 490, 38],
-            self.t("More options", "خيارات إضافية"),
-            14,
-            false,
-            self.accent,
-            false,
-        );
-    }
     fn look(&mut self, dc: HDC) -> i32 {
-        let y = 387 - self.offset;
+        let y = self.start + 3 - self.offset;
         let (v, p) = self.look_values();
         let mut end = match self.scene {
-            3 => {
-                self.tile(dc, 601, [X, y, W, 56], false, self.surface(601, false));
-                self.text(
-                    dc,
-                    [X + 14, y, 26, 56],
-                    "\u{e713}",
-                    18,
-                    false,
-                    self.appearance_accent(3),
-                    true,
-                );
-                self.text(
-                    dc,
-                    [X + 50, y, 410, 56],
-                    self.t("Customize Black Hole", "تخصيص Black Hole"),
-                    16,
-                    true,
-                    self.fg(),
-                    false,
-                );
-                self.forward(dc, 601, X + W - 45, y, 56, self.appearance_accent(3));
-                self.label(
-                    dc,
-                    y + 64,
-                    self.t(
-                        "Spin with the wheel or drag the disk. Drag an icon to reorder it.",
-                        "مرّر العجلة أو اسحب القرص لتدويره. اسحب الأيقونة لتغيير ترتيبها.",
-                    ),
-                );
-                y + 90
-            }
-            0 => {
-                let ix = (setting("Theme", 3).min(3) + 1) % 4;
+            0 | 4 => {
+                let ix = (self.dock_mode() + 1) % 4;
                 self.choices(
                     dc,
                     y,
@@ -3559,7 +3707,7 @@ impl Ui {
                     ],
                     ix as usize,
                 );
-                let mut pos = y + 64;
+                let mut pos = y + 48;
                 if ix == 3 {
                     let grad = preference("Gradient", true);
                     self.choices(
@@ -3573,10 +3721,8 @@ impl Ui {
                         ],
                         grad as usize,
                     );
-                    pos += 64;
-                    self.more_link(dc, 73, pos, self.look_more);
-                    pos += 47;
-                    if self.look_more {
+                    pos += 48;
+                    {
                         if grad {
                             self.choices(
                                 dc,
@@ -3589,9 +3735,9 @@ impl Ui {
                                 ],
                                 self.colour as usize,
                             );
-                            pos += 64;
+                            pos += 48;
                         }
-                        let paint = bar::paint_for(self.light, self.tint);
+                        let paint = bar::paint_for(self.dock_mode(), self.tint);
                         let stripe: Vec<_> = (0..606)
                             .map(|x| bar::over(paint.at(x, 605), 0xff000000 | self.bg()))
                             .collect();
@@ -3616,91 +3762,88 @@ impl Ui {
                         }
                     }
                 }
-                pos - 8
+                if ix == 3 { pos - 6 } else { y + 56 }
             }
             1 => {
-                if self.look_more {
-                    let (density, moving, bubbles) = self.reef_controls();
-                    self.choices(
+                self.choices(
+                    dc,
+                    y,
+                    self.t("Habitat", "البيئة"),
+                    64,
+                    &[
+                        (self.t("Ocean · Saltwater", "محيط · مياه مالحة"), 0x37b9f9),
+                        (self.t("River · Freshwater", "نهر · مياه عذبة"), 0x46c89a),
+                    ],
+                    v as usize,
+                );
+                self.choices(
+                    dc,
+                    y + 64,
+                    self.t("Water palette", "لون الماء"),
+                    70,
+                    &[
+                        if v == 0 {
+                            (self.t("Lagoon", "بحيرة"), 0x37d6e6)
+                        } else {
+                            (self.t("Spring", "ينبوع"), 0x73d8a3)
+                        },
+                        (self.t("Dusk", "غسق"), 0xa691eb),
+                        (self.t("Jade", "يشم"), 0x38c7a0),
+                    ],
+                    p as usize,
+                );
+                let y = y + 128;
+                let (density, moving, bubbles) = self.reef_controls();
+                self.choices(
+                    dc,
+                    y,
+                    self.t("School size", "حجم السرب"),
+                    76,
+                    &[
+                        (self.t("Sparse", "قليل"), 0x8ac5ed),
+                        (self.t("Medium", "متوسط"), 0x63c9ee),
+                        (self.t("Full", "كبير"), 0x4dd6b3),
+                    ],
+                    density as usize - 1,
+                );
+                for (x, id, title, on) in [
+                    (X, 74, self.t("Aquarium motion", "حركة الحوض"), moving),
+                    (X + 310, 75, self.t("Air bubbles", "فقاعات الهواء"), bubbles),
+                ] {
+                    let accent = self.appearance_accent(1);
+                    let fill = mix(self.card(), accent, self.hover(id) * 8 / 100);
+                    let stage = self.toggle_level(id);
+                    let amount = if on { stage } else { 100 - stage };
+                    self.tile(dc, id, [x, y + 64, 302, 56], false, fill);
+                    self.text(
                         dc,
-                        y,
-                        self.t("School size", "حجم السرب"),
-                        76,
-                        &[
-                            (self.t("Sparse", "قليل"), 0x8ac5ed),
-                            (self.t("Medium", "متوسط"), 0x63c9ee),
-                            (self.t("Full", "كبير"), 0x4dd6b3),
-                        ],
-                        density as usize - 1,
+                        [x + 15, y + 64, 222, 56],
+                        title,
+                        14,
+                        true,
+                        self.fg(),
+                        false,
                     );
-                    for (x, id, title, on) in [
-                        (X, 74, self.t("Aquarium motion", "حركة الحوض"), moving),
-                        (X + 310, 75, self.t("Air bubbles", "فقاعات الهواء"), bubbles),
-                    ] {
-                        let accent = self.appearance_accent(1);
-                        let fill = mix(self.card(), accent, self.hover(id) * 8 / 100);
-                        let stage = self.toggle_level(id);
-                        let amount = if on { stage } else { 100 - stage };
-                        self.tile(dc, id, [x, y + 64, 302, 56], false, fill);
-                        self.text(
-                            dc,
-                            [x + 15, y + 64, 222, 56],
-                            title,
-                            14,
-                            true,
-                            self.fg(),
-                            false,
-                        );
-                        self.box_at(
-                            dc,
-                            x + 248,
-                            y + 82,
-                            38,
-                            20,
-                            10,
-                            mix(self.rail(), accent, amount),
-                        );
-                        self.box_at(
-                            dc,
-                            x + 251 + (18 * amount as i32 + 50) / 100,
-                            y + 85,
-                            14,
-                            14,
-                            7,
-                            self.bg(),
-                        );
-                    }
-                } else {
-                    self.choices(
+                    self.box_at(
                         dc,
-                        y,
-                        self.t("Habitat", "البيئة"),
-                        64,
-                        &[
-                            (self.t("Ocean · Saltwater", "محيط · مياه مالحة"), 0x37b9f9),
-                            (self.t("River · Freshwater", "نهر · مياه عذبة"), 0x46c89a),
-                        ],
-                        v as usize,
+                        x + 248,
+                        y + 82,
+                        38,
+                        20,
+                        10,
+                        mix(self.rail(), accent, amount),
                     );
-                    self.choices(
+                    self.box_at(
                         dc,
-                        y + 64,
-                        self.t("Water palette", "لون الماء"),
-                        70,
-                        &[
-                            if v == 0 {
-                                (self.t("Lagoon", "بحيرة"), 0x37d6e6)
-                            } else {
-                                (self.t("Spring", "ينبوع"), 0x73d8a3)
-                            },
-                            (self.t("Dusk", "غسق"), 0xa691eb),
-                            (self.t("Jade", "يشم"), 0x38c7a0),
-                        ],
-                        p as usize,
+                        x + 251 + (18 * amount as i32 + 50) / 100,
+                        y + 85,
+                        14,
+                        14,
+                        7,
+                        self.bg(),
                     );
                 }
-                self.more_link(dc, 73, y + 128, self.look_more);
-                y + 167
+                y + 120
             }
             _ => {
                 self.choices(
@@ -3801,7 +3944,7 @@ impl Ui {
                 }
                 self.refresh_ownership();
                 self.pick_theme(self.active());
-                self.look_more = false;
+
                 self.open_subpage(Subpage::Home);
                 self.offset = 0;
                 self.preview = None;
@@ -3817,14 +3960,14 @@ impl Ui {
                 if self.page == 3
                     && !self.store
                     && self.preview_row.is_none()
-                    && !self.orbit_editor() =>
+                    && !self.theme_editor() =>
             {
                 position::DockPosition::Grid(id - 310).save()
             }
             319 if self.page == 3
                 && !self.store
                 && self.preview_row.is_none()
-                && !self.orbit_editor() =>
+                && !self.theme_editor() =>
             {
                 if !position::edit_dock(h) {
                     alert(
@@ -3835,10 +3978,6 @@ impl Ui {
                         ),
                     );
                 }
-                return;
-            }
-            29 => {
-                self.act(h, 4);
                 return;
             }
             26 | 112 | 113 if self.scene == 3 => return,
@@ -3915,11 +4054,6 @@ impl Ui {
                         post(RELOAD)
                     }
                 }
-                return;
-            }
-            33 => {
-                bridge::put(r"Software\GameDock\Hidden", &bridge::order_key(), &[]);
-                post(RELOAD);
                 return;
             }
             40 => flip("GameMode", true),
@@ -4018,8 +4152,16 @@ impl Ui {
                 self.scan();
                 return;
             }
-            601..=770 if self.orbit_open() => {
+            601 => {
+                self.edit_theme();
+                return;
+            }
+            602..=770 if self.orbit_editor() => {
                 self.orbit_actions(id);
+                return;
+            }
+            46 if self.theme_editor() => {
+                self.close_editor();
                 return;
             }
             46 => {
@@ -4096,6 +4238,10 @@ impl Ui {
                 }
                 return;
             }
+            PREVIOUS_THEME | NEXT_THEME | THEME_MARK..=LAST_MARK if self.on_gallery() => {
+                self.turn_page(id);
+                return;
+            }
             53 => {
                 self.browse();
                 return;
@@ -4112,9 +4258,10 @@ impl Ui {
                 self.samples.clear();
                 return;
             }
+            60..=85 if !self.theme_editor() => return,
             60..=63 => {
                 self.offset = 0;
-                self.look_more = false;
+
                 set("Theme", (id - 60 + 3) % 4)
             }
             64..=68 | 70..=72 => {
@@ -4132,16 +4279,6 @@ impl Ui {
                     self.demo[i] = n;
                     return;
                 }
-            }
-            73 => {
-                self.look_more = !self.look_more;
-                if self.look_more && self.scene == 0 {
-                    self.limit = self.limit.max(128);
-                    self.scroll_to(128);
-                } else {
-                    self.offset = 0;
-                }
-                return;
             }
             74..=78 if !self.owned[1] => {
                 let (mut d, mut m, mut b) = self.reef_controls();
@@ -4208,6 +4345,27 @@ impl Ui {
                 if self.owned[self.scene as usize] != was_owned {
                     return;
                 }
+                if self.scene == 4 && !was_owned {
+                    let ok = themes::claim_winter();
+                    self.refresh_ownership();
+                    alert(
+                        h,
+                        if ok {
+                            self.t(
+                                "Snowcap is yours! Select Apply to use it.",
+                                "تم استلام Snowcap مجاناً. اختر تطبيق لاستخدامه.",
+                            )
+                        } else if themes::winter_remaining() == 0 {
+                            self.t("The winter offer has ended.", "انتهى العرض الشتوي.")
+                        } else {
+                            self.t(
+                                "Could not save Snowcap. Try again.",
+                                "تعذّر حفظ المظهر. حاول مجدداً.",
+                            )
+                        },
+                    );
+                    return;
+                }
                 if was_owned {
                     if self.active() == self.scene {
                         return;
@@ -4227,16 +4385,11 @@ impl Ui {
                     return;
                 }
             }
-            185 => {
-                update::test_alert();
-                return;
-            }
-            186 => {
-                url("ms-settings:notifications");
-                return;
-            }
             90 => {
                 flip("CheckUpdatesAtStartup", true);
+                if preference("CheckUpdatesAtStartup", true) && update::blocked() {
+                    url("ms-settings:notifications");
+                }
                 post(NEW_VERSION);
                 update::auto();
                 return;
@@ -4444,7 +4597,18 @@ impl PanelSurface {
     fn paint(&mut self, u: &mut Ui, dirty: Option<RECT>) {
         let (w, h) = (self.w, self.h);
         if let Some(r) = dirty {
-            u.preview(self.dc);
+            if u.store
+                && let Some((y, c)) = u.film_slot
+            {
+                unsafe {
+                    let saved = SaveDC(self.dc);
+                    IntersectClipRect(self.dc, r.left, r.top, r.right, r.bottom);
+                    u.sample(self.dc, 3, y, c);
+                    RestoreDC(self.dc, saved);
+                }
+            } else {
+                u.preview(self.dc);
+            }
             unsafe {
                 GdiFlush();
             }
@@ -4565,6 +4729,15 @@ fn invalidate(h: HWND) {
 fn sync_timer(h: HWND, u: &Ui) {
     unsafe {
         // A non-active theme can expire while its preview or the Owned list is open.
+        KillTimer(h, 11);
+        if u.page == 3
+            && !u.owned[4]
+            && ((u.store && !u.owned_only) || (u.scene == 4 && u.preview_row.is_some()))
+            && themes::winter_remaining() > 0
+            && IsIconic(h) == 0
+        {
+            SetTimer(h, 11, 1000, None);
+        }
         KillTimer(h, EXPIRY_TIMER);
         if u.page == 3
             && let Some(end) = u.next_expiry
@@ -4576,7 +4749,9 @@ fn sync_timer(h: HWND, u: &Ui) {
         if u.page == 3
             && !u.store
             && bar::animations()
-            && ((u.scene == 3 && u.orbit_view.as_ref().is_none_or(|v| v.running()))
+            && ((u.scene == 3
+                && u.preview_row.is_none()
+                && u.orbit_view.as_ref().is_none_or(|v| v.running()))
                 || (u.scene == 1 && u.reef_controls().1))
             && IsIconic(h) == 0
         {
@@ -4661,12 +4836,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                 }
                                 if let Some(s) = slot {
                                     let rect = ps.rcPaint;
-                                    let preview = u.preview_rect();
+                                    let movie = u.film_rect();
+                                    let preview = movie.unwrap_or_else(|| u.preview_rect());
                                     let small = !fresh
                                         && u.enter_y() == 0
                                         && u.page == 3
-                                        && !u.store
-                                        && matches!(u.scene, 1 | 3)
+                                        && (movie.is_some()
+                                            || (!u.store && matches!(u.scene, 1 | 3)))
                                         && u.menu == 0
                                         && rect.left >= preview.left
                                         && rect.top >= preview.top
@@ -4674,6 +4850,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                         && rect.bottom <= preview.bottom;
                                     let dirty = small.then_some(preview);
                                     s.paint(u, dirty);
+                                    u.sync_film(h, true);
                                     s.show(h, dirty);
                                     // Refresh hover once the final scrolled frame has rebuilt the hit boxes.
                                     if u.refresh_pointer
@@ -4703,9 +4880,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 EndPaint(h, &ps);
                 return 0;
             }
-            0x02a3 | WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_LBUTTONUP | WM_MOUSEMOVE
-            | WM_LBUTTONDOWN | WM_KEYDOWN | WM_TIMER | WM_THEMECHANGED | WM_SETTINGCHANGE
-            | WM_DISPLAYCHANGE | WM_SIZE | SELECT | REFRESH_THEMES => {}
+            0x02a3
+            | WM_CAPTURECHANGED
+            | WM_MOUSEWHEEL
+            | WM_LBUTTONUP
+            | WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_KEYDOWN
+            | WM_TIMER
+            | WM_THEMECHANGED
+            | WM_SETTINGCHANGE
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_DISPLAYCHANGE
+            | WM_SIZE
+            | SELECT
+            | REFRESH_THEMES => {}
             x if x == WM_APP + 70 => {}
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -4722,8 +4911,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_APP + 70 && ui.page == 5 && !display_ui::slider(ui.down) {
             ui.displays = brightness::list()
         }
-        let x = (l as i16 as i32) * 96 / ui.scale;
-        let y = ((l >> 16) as i16 as i32) * 96 / ui.scale;
+        let mut pointer = POINT {
+            x: l as i16 as i32,
+            y: (l >> 16) as i16 as i32,
+        };
+        if m == WM_MOUSEWHEEL {
+            ScreenToClient(h, &mut pointer);
+        }
+        let x = pointer.x * 96 / ui.scale;
+        let y = pointer.y * 96 / ui.scale;
+        let on_card = ui.on_gallery()
+            && ui.menu == 0
+            && (ui.x(X, W)..ui.x(X, W) + W).contains(&x)
+            && (205..473).contains(&(y - ui.enter_y()));
         let hit = ui
             .spots
             .iter()
@@ -4764,7 +4964,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_LBUTTONDOWN => {
                 ui.focus = 0;
                 ui.fx.stop_scroll();
-                ui.down = hit;
+                ui.down = if hit == 0 && on_card && ui.my_themes().len() > 1 {
+                    SWIPE_THEME
+                } else {
+                    hit
+                };
+                ui.drag_x = x;
                 if ui.menu != 0 && hit == 0 {
                     ui.menu = 0
                 }
@@ -4796,6 +5001,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if ui.page == 5 && display_ui::slider(old) {
                     ui.adjust_light(old, x);
                     ui.displays = brightness::list()
+                } else if old == SWIPE_THEME && ui.on_gallery() {
+                    let dx = x - ui.drag_x;
+                    if dx.abs() >= 36 && dx.abs() > (y - ui.drag_y).abs() {
+                        ui.turn_page(if (dx < 0) == ui.en {
+                            NEXT_THEME
+                        } else {
+                            PREVIOUS_THEME
+                        });
+                    }
                 } else if hit == old && hit != 0 && hit != 999 {
                     ui.act(h, hit);
                     ui.released(hit);
@@ -4808,7 +5022,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_MOUSEWHEEL if ui.down != 0 => redraw = false,
-            WM_MOUSEWHEEL if ui.orbit_open() => {
+            WM_MOUSEWHEEL
+                if on_card && (!ui.orbit_open() || y - ui.enter_y() >= PREVIEW_Y + PREVIEW_H) =>
+            {
+                ui.focus = 0;
+                ui.page_wheel += (w >> 16) as i16 as i32;
+                if ui.page_wheel.abs() >= 120 {
+                    let d = ui.page_wheel;
+                    ui.turn_page(if d < 0 { NEXT_THEME } else { PREVIOUS_THEME });
+                    ui.page_wheel = d % 120;
+                    sync_timer(h, &ui);
+                }
+            }
+            WM_MOUSEWHEEL if ui.orbit_open() && (!ui.on_gallery() || on_card) => {
                 ui.orbit_spin(-((w >> 16) as i16 as f64) / 120.);
                 sync_timer(h, &ui);
             }
@@ -4856,11 +5082,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     redraw = true
                 }
-                if hit != 0 {
+                if ui.down == SWIPE_THEME {
+                    SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                } else if hit != 0 {
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 }
             }
+            WM_TIMER if w == catalog::TIMER => {
+                ui.advance_film(h);
+                redraw = false;
+            }
             WM_TIMER if w == MOTION_TIMER => ui.animate(Instant::now()),
+            WM_TIMER if w == 11 => {
+                if themes::winter_remaining() == 0 {
+                    KillTimer(h, 11);
+                }
+            }
             WM_TIMER if w == EXPIRY_TIMER => {
                 KillTimer(h, EXPIRY_TIMER);
                 ui.refresh_ownership();
@@ -4897,9 +5134,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.orbit_spin(if w as u16 == VK_RIGHT { 1. } else { -1. });
                     sync_timer(h, &ui);
                 }
-                VK_ESCAPE if ui.orbit_editor() => {
-                    ui.orbit_tab = None;
-                    ui.focus = 0;
+                VK_ESCAPE if ui.theme_editor() => {
+                    ui.close_editor();
+                    sync_timer(h, &ui);
                 }
                 VK_ESCAPE if ui.subpage != Subpage::Home => {
                     ui.open_subpage(Subpage::Home);
@@ -4940,6 +5177,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         },
                     );
                     post(APPLY)
+                }
+                VK_LEFT | VK_RIGHT if ui.on_gallery() && ui.menu == 0 => {
+                    let id = if (w as u16 == VK_RIGHT) == ui.en {
+                        NEXT_THEME
+                    } else {
+                        PREVIOUS_THEME
+                    };
+                    ui.focus = id;
+                    ui.turn_page(id);
+                    sync_timer(h, &ui);
                 }
                 VK_ESCAPE => {
                     PostMessageW(h, WM_CLOSE, 0, 0);
@@ -4988,7 +5235,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ui.pick_theme(ui.active());
                 sync_timer(h, &ui);
             }
-            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 ui.colours();
                 ui.orbit_view = None;
                 ui.daylight = None;
@@ -5017,7 +5264,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     );
                 }
             }
-            WM_SIZE => sync_timer(h, &ui),
+            WM_SIZE => {
+                ui.sync_film(h, IsIconic(h) == 0);
+                sync_timer(h, &ui);
+            }
             _ => {
                 if m != REFRESH_THEMES {
                     ui.info.clear();
@@ -5222,13 +5472,17 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for shot in 0..34 {
+            for shot in 0..45 {
                 let i = match shot {
                     18..=20 | 22..=26 => 0,
                     21 => 2,
                     27..=31 => 3,
                     32 => 1,
                     33 => 2,
+                    34..=36 | 38..=42 => 3,
+                    43 => 12,
+                    44 => 3,
+                    37 => 7,
                     _ => shot,
                 };
                 ui.open_subpage(match shot {
@@ -5298,8 +5552,11 @@ pub fn check() {
                     }
                 }
                 ui.scene = [0, 0, 0, 0, 1, 2, 0, 1, 1, 2, 1, 2, 0, 1, 0, 0, 0, 0][i];
+                if shot == 34 {
+                    ui.scene = 4;
+                }
                 ui.owned = std::array::from_fn(|idx| match idx {
-                    0 => true,
+                    0 | 4 => true,
                     1 => (7..10).contains(&i) || i == 13,
                     2 => (7..11).contains(&i),
                     _ => false,
@@ -5321,7 +5578,8 @@ pub fn check() {
                 if i == 14 {
                     ui.scene = ui.active();
                 }
-                ui.look_more = i == 7;
+                ui.editing = false;
+                ui.editor_origin = None;
                 ui.offset = 0;
                 ui.preview = None;
                 ui.demo = match i {
@@ -5373,6 +5631,37 @@ pub fn check() {
                     ui.orbit_tab = (shot >= 29).then(|| shot - 29);
                 }
                 ui.light = false;
+                ui.tint = match shot {
+                    35 => 0x2178dd,
+                    36 => 0x8545ca,
+                    _ => accent(),
+                };
+                if shot >= 35 {
+                    ui.owned.fill(true);
+                }
+                if shot == 44 {
+                    ui.scene = 4;
+                    ui.preview_row = Some(STORE_CARD + 1);
+                }
+                if matches!(shot, 12 | 44) {
+                    ui.owned[4] = false;
+                }
+                if shot == 36 {
+                    ui.scene = 4;
+                    ui.hot = 53;
+                }
+                if shot == 37 {
+                    ui.offset = 1000;
+                }
+                ui.dock_demo = match shot {
+                    38 | 39 | 43 => Some(0),
+                    42 => Some(2),
+                    _ => None,
+                };
+                if (38..=42).contains(&shot) {
+                    ui.scene = [0, 4, 1, 2, 4][shot - 38];
+                    ui.editing = true;
+                }
                 ui.recolor();
                 surface.paint(&mut ui, None);
                 if ui.page == 5 {
@@ -5392,6 +5681,19 @@ pub fn check() {
                         assert!(ui.spots.iter().any(|s| s.id == id));
                     }
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 87..=89)));
+                } else if ui.theme_editor() {
+                    let has = |id| ui.spots.iter().any(|s| s.id == id);
+                    assert!(has(46));
+                    assert!(![53, 56, 601, 26, 27].into_iter().any(has));
+                    let controls: &[u32] = match ui.scene {
+                        0 | 4 => &[60, 61, 62, 63],
+                        1 => &[64, 65, 70, 71, 72, 74, 75, 76, 77, 78],
+                        2 => &[66, 67, 68, 70, 71, 72],
+                        _ => unreachable!(),
+                    };
+                    for &id in controls {
+                        assert!(has(id), "missing control {id} for theme {}", ui.scene);
+                    }
                 } else if ui.store {
                     assert_eq!(
                         ui.limit,
@@ -5403,18 +5705,12 @@ pub fn check() {
                     }
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 26 | 27 | 89)));
                 } else if ui.page == 3 {
-                    if ui.look_more {
-                        assert_eq!(ui.limit, 0);
-                        for id in 73..=78 {
-                            assert!(
-                                ui.spots
-                                    .iter()
-                                    .any(|s| s.id == id && s.y >= 383 && s.y + s.h <= BOTTOM)
-                            );
-                        }
-                    } else {
-                        assert_eq!(ui.limit, 0, "basic theme settings should fit");
-                        assert!(!ui.spots.iter().any(|s| matches!(s.id, 74..=78)))
+                    if ui.preview_row.is_none() {
+                        assert!(
+                            ui.spots
+                                .iter()
+                                .all(|s| s.id == 53 || s.y + s.h <= 482 || s.x < 185 || s.x > 650)
+                        );
                     }
                     let detail = ui.preview_row.is_some();
                     assert!(ui.spots.iter().any(|s| s.id == 53));
@@ -5432,7 +5728,9 @@ pub fn check() {
                     }
                     assert_eq!(
                         ui.spots.iter().any(|s| s.id == 89),
-                        detail && ui.scene != ui.active()
+                        detail
+                            && ui.scene != ui.active()
+                            && (ui.scene != 4 || ui.owned[4] || themes::winter_remaining() > 0)
                     );
                     assert!(!ui.spots.iter().any(|s| s.id >= STORE_CARD));
                 }
@@ -5570,8 +5868,8 @@ mod surface_tests {
                         .any(|s| matches!(s.id,41..=44|150..=156|158|160..=163))
                 );
                 assert_eq!(ui.limit, 0);
-                assert!(has(&ui, 22) && has(&ui, 29) && !has(&ui, 24));
-                ui.act(null_mut(), 29);
+                assert!(has(&ui, 22) && !has(&ui, 29) && !has(&ui, 24));
+                ui.act(null_mut(), 4);
                 surface.paint(&mut ui, None);
                 assert_eq!(ui.page, 3);
                 assert!((310..=319).all(|id| has(&ui, id)) && has(&ui, 24));
@@ -5646,7 +5944,11 @@ mod surface_tests {
                     assert_eq!((ui.focus, ui.down, ui.hot), (0, 0, 0));
                     surface.paint(&mut ui, None);
                     assert!(!has(&ui, 87) && !has(&ui, 88));
-                    assert_eq!(has(&ui, 89), ui.scene != ui.active());
+                    assert_eq!(
+                        has(&ui, 89),
+                        ui.scene != ui.active()
+                            && (id != 4 || owned[4] || themes::winter_remaining() > 0)
+                    );
                     assert!(
                         !ui.spots
                             .iter()
@@ -5692,8 +5994,8 @@ mod surface_tests {
                 [b.x, b.y, b.w, b.h]
             };
             s.paint(&mut ui, None);
-            let nav = bounds(&ui, 53);
-            assert_eq!(nav, [ui.x(599, 174), 21, 174, 36]);
+            assert_eq!(bounds(&ui, 53), [ui.x(X, W), 490, W, 78]);
+            let nav = [ui.x(X, 36), 21, 36, 36];
             ui.act(h, 53);
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 56));
@@ -5708,7 +6010,7 @@ mod surface_tests {
                     let y = STORE_TOP + 14 + CARD_STEP * i as i32;
                     let pixel = |a: i32, b: i32| unsafe { *s.pixels.add((b * WIDTH + a) as usize) };
                     for px in [x, x + 265] {
-                        for py in [y, y + 91] {
+                        for py in [y, y + SAMPLE_H - 1] {
                             assert_eq!(pixel(px, py), pixel(px, y - 3), "row {i}");
                         }
                     }
@@ -5723,7 +6025,7 @@ mod surface_tests {
                     .iter()
                     .any(|s| matches!(s.id,26|27|60..=85|110..=113))
             );
-            assert_eq!(ui.preview_rect().top, 136);
+            assert_eq!(ui.preview_rect().top, 91);
             ui.act(h, 53);
             s.paint(&mut ui, None);
             ui.scroll_store(-60);
@@ -5736,7 +6038,7 @@ mod surface_tests {
             assert_eq!(ui.store_offset, CARD_STEP);
             ui.act(h, STORE_CARD + 3);
             s.paint(&mut ui, None);
-            assert_eq!(ui.scene, 0);
+            assert_eq!(ui.scene, 2);
             assert!(
                 !ui.spots
                     .iter()
@@ -5749,13 +6051,106 @@ mod surface_tests {
             ui.store_key(VK_HOME);
             assert_eq!(ui.store_offset, 0);
             ui.store_key(VK_END);
-            assert_eq!(ui.focus, STORE_CARD + 3);
+            assert_eq!(ui.focus, STORE_CARD + 4);
             ui.act(h, 120);
             assert_eq!(ui.store_offset, 0);
             assert_eq!(nav, bounds(&ui, 56));
             ui.act(h, 56);
             assert!(!ui.store);
             assert_eq!(ui.active(), ui.scene);
+        }
+    }
+    #[test]
+    fn pager_wraps_owned_themes_in_both_reading_directions() {
+        for en in [true, false] {
+            let dir = if en { 1 } else { -1 };
+            let mut ui = Ui {
+                page: 3,
+                en,
+                owned: [true, false, true, false, true],
+                ..Default::default()
+            };
+            assert_eq!(ui.my_themes(), [0, 4, 2]);
+            assert_eq!(ui.theme_target(PREVIOUS_THEME), Some((2, -dir)));
+            assert_eq!(ui.theme_target(NEXT_THEME), Some((4, dir)));
+            assert_eq!(ui.theme_target(THEME_MARK + 1), None);
+            assert_eq!(ui.theme_target(THEME_MARK + 3), None);
+            assert_eq!(ui.theme_target(THEME_MARK + 2), Some((2, dir)));
+            ui.pick_theme(2);
+            assert_eq!(ui.theme_target(NEXT_THEME), Some((0, dir)));
+            ui.preview_row = Some(STORE_CARD);
+            assert_eq!(ui.theme_target(NEXT_THEME), None);
+            ui.browse();
+            assert_eq!(ui.theme_target(NEXT_THEME), None);
+        }
+    }
+    #[test]
+    fn customize_returns_to_its_origin() {
+        let mut ui = Ui {
+            page: 3,
+            owned: [true; themes::CATALOG.len()],
+            ..Default::default()
+        };
+        for origin in [None, Some(STORE_CARD)] {
+            ui.pick_theme(ui.active());
+            ui.preview_row = origin;
+            ui.act(null_mut(), 601);
+            assert!(ui.theme_editor());
+            assert!(!ui.on_gallery());
+            assert!(ui.preview_row.is_none());
+            ui.act(null_mut(), 46);
+            assert!(!ui.theme_editor());
+            assert_eq!(ui.preview_row, origin);
+            assert_eq!(ui.on_gallery(), origin.is_none());
+        }
+    }
+    #[test]
+    fn banner_stays_fixed_across_themes_and_scroll() {
+        let _token = GraphicsToken::new();
+        for en in [true, false] {
+            for scale in [96, 144] {
+                let mut ui = Ui {
+                    page: 3,
+                    en,
+                    scale,
+                    owned: [true; themes::CATALOG.len()],
+                    tint: 0x3575ea,
+                    ..Default::default()
+                };
+                ui.recolor();
+                let mut surface = PanelSurface::new(ui.dim(WIDTH), ui.dim(HEIGHT)).unwrap();
+                let mut snapshot = None;
+                for scene in [0, 4, 2, 1, 3] {
+                    ui.pick_theme(scene);
+                    for offset in [0, 999] {
+                        ui.offset = offset;
+                        surface.paint(&mut ui, None);
+                        let mut spots = ui.spots.iter().filter(|s| s.id == 53);
+                        let b = spots.next().unwrap();
+                        assert!(spots.next().is_none());
+                        assert_eq!([b.x, b.y, b.w, b.h], [ui.x(X, W), BANNER_Y, W, 78]);
+                        let row = ui.dim(BANNER_Y + 26) * surface.w + ui.dim(b.x);
+                        let pixels = unsafe {
+                            std::slice::from_raw_parts(
+                                surface.pixels.add(row as usize),
+                                ui.dim(W) as usize,
+                            )
+                        };
+                        assert_eq!(
+                            snapshot.get_or_insert_with(|| pixels.to_vec()).as_slice(),
+                            pixels
+                        );
+                        for id in [PREVIOUS_THEME, NEXT_THEME, THEME_MARK + scene] {
+                            assert!(ui.spots.iter().any(|s| s.id == id));
+                        }
+                        assert!(ui.spots.iter().any(|s| s.id == 601));
+                        assert!(!ui.spots.iter().any(|s| matches!(s.id, 60..=85)));
+                        if scene == 1 || scene == 2 {
+                            assert_eq!(ui.limit, 0);
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]
@@ -5772,14 +6167,14 @@ mod surface_tests {
         assert!(ui.store);
         assert!(ui.store_ids().contains(&1));
         ui.act(h, 121);
-        assert_eq!(ui.store_ids(), vec![2, 0]);
-        ui.act(h, STORE_CARD);
+        assert_eq!(ui.store_ids(), vec![0, 2]);
+        ui.act(h, STORE_CARD + 1);
         assert!(!ui.store);
         assert_eq!(ui.scene, 2);
         ui.act(h, 53);
         ui.act(h, 120);
         ui.act(h, STORE_CARD);
-        assert_eq!(ui.scene, 3);
+        assert_eq!(ui.scene, 0);
         ui.act(h, 56);
         assert_eq!(ui.scene, active);
         assert!(!ui.store);
@@ -5893,7 +6288,7 @@ mod surface_tests {
                         left,
                         top,
                         right: left + ui.dim(586),
-                        bottom: top + ui.dim(116),
+                        bottom: top + ui.dim(PREVIEW_H),
                     });
                     ui.tick += 1;
                     s.paint(&mut ui, clip);

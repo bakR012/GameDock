@@ -47,6 +47,15 @@ pub const CATALOG: &[Listing] = &[
         price: "$4.99",
         url: "https://bakr012.itch.io/gamedock-black-hole",
     },
+    Listing {
+        title: "Snowcap",
+        description: [
+            "A soft layer of fresh snow",
+            "طبقة خفيفة من الثلج على الشريط",
+        ],
+        price: "",
+        url: "",
+    },
 ];
 pub fn purchase_url(id: u32) -> Option<&'static str> {
     let entry = CATALOG.get(id as usize)?;
@@ -118,6 +127,7 @@ impl Image {
 pub enum Skin {
     #[default]
     Standard,
+    Snow,
     Aqua(Image),
     Forge([u32; 15]),
     Orbit(bar::orbit::Palette),
@@ -166,7 +176,38 @@ fn bounded(file: &Path) -> Option<Vec<u8>> {
 pub fn load(id: u32) -> Option<Skin> {
     owned(id).map(|x| x.0)
 }
+// End of 28 Feb 2027 in Kuwait. This free promotion is local, independent of paid licenses.
+pub const WINTER_END: u64 = 1_803_848_400;
+pub fn winter_remaining() -> u64 {
+    WINTER_END.saturating_sub(license_net::now())
+}
+fn save_winter(now: u64, save: impl FnOnce() -> bool) -> bool {
+    now < WINTER_END && save()
+}
+pub fn claim_winter() -> bool {
+    save_winter(license_net::now(), || {
+        bridge::set("SnowcapWinter2026", 1);
+        preference("SnowcapWinter2026", false)
+    })
+}
+#[test]
+fn free_winter_claim_stops_at_kuwait_midnight_and_keeps_existing_claims() {
+    let mut claimed = false;
+    assert!(save_winter(WINTER_END - 1, || {
+        claimed = true;
+        true
+    }));
+    assert!(!save_winter(WINTER_END, || panic!(
+        "expired offer must not write"
+    )));
+    assert!(claimed);
+    assert!(!save_winter(WINTER_END - 5, || false));
+    assert_eq!(purchase_url(4), None);
+}
 pub fn owned(id: u32) -> Option<(Skin, u64)> {
+    if id == 4 {
+        return preference("SnowcapWinter2026", false).then_some((Skin::Snow, 0));
+    }
     imported(id)
         .map(|s| (s, 0))
         .or_else(|| crate::license::load(id))

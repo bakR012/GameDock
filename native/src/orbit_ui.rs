@@ -33,19 +33,13 @@ fn preview_games(choices: Vec<position::Choice>) -> bridge::Library {
 }
 impl Ui {
     pub(super) fn orbit_open(&self) -> bool {
-        self.page == 3 && self.scene == 3 && !self.store
+        self.page == 3 && self.scene == 3 && !self.store && self.preview_row.is_none()
     }
     pub(super) fn orbit_editor(&self) -> bool {
         self.orbit_open() && self.orbit_tab.is_some() && self.preview_row.is_none() && self.owned[3]
     }
     pub(super) fn orbit_rect(&self) -> RECT {
-        let (y, height) = if self.orbit_editor() {
-            (77, 169)
-        } else if self.preview_row.is_some() {
-            (136, 146)
-        } else {
-            (213, 116)
-        };
+        let (y, height) = self.preview_layout();
         let left = self.dim(self.x(222, 586));
         let top = self.dim(y);
         RECT {
@@ -137,12 +131,6 @@ impl Ui {
     }
     pub(super) fn orbit_actions(&mut self, id: u32) {
         if self.preview_row.is_some() || !self.owned[3] || self.active() != 3 {
-            return;
-        }
-        if id == 601 {
-            self.orbit_tab = Some(0);
-            self.focus = 0;
-            self.offset = 0;
             return;
         }
         if !self.orbit_editor() {
