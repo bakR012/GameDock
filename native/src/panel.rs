@@ -19,6 +19,8 @@ const REFRESH_THEMES: u32 = WM_APP + 71;
 const EXPIRY_TIMER: usize = 8;
 const MOTION_TIMER: usize = 9;
 const CHOICE_ROWS: usize = 7;
+#[path = "collection.rs"]
+mod collection;
 #[path = "display_ui.rs"]
 mod display_ui;
 #[path = "panel_motion.rs"]
@@ -50,9 +52,14 @@ fn try_url(s: &str) -> bool {
     }
 }
 pub fn choose(h: HWND, theme: bool) -> Option<PathBuf> {
+    choose_with_filter(h, theme, false)
+}
+fn choose_with_filter(h: HWND, theme: bool, companion: bool) -> Option<PathBuf> {
     unsafe {
         let mut buf = [0u16; 8192];
-        let filter = wide(if theme {
+        let filter = wide(if companion {
+            "Applications & shortcuts\0*.exe;*.lnk\0"
+        } else if theme {
             "GameDock theme\0*.gdtheme\0"
         } else {
             "Applications & shortcuts\0*.exe;*.lnk;*.url;*.jar\0All files\0*.*\0"
@@ -214,6 +221,8 @@ enum Subpage {
     Home,
     Performance,
     Minecraft,
+    League,
+    Discovery,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
@@ -224,6 +233,8 @@ enum Mark {
 
 #[derive(Default)]
 struct Ui {
+    selection: collection::Selection,
+    badges: collection::Badges,
     about_marks: [Option<image::RgbaImage>; 3],
     page: u32,
     scene: u32,
@@ -258,7 +269,6 @@ struct Ui {
     tick: i32,
     screen: Vec<Screen>,
     info: String,
-    more: bool,
     look_more: bool,
     reef_demo: Option<(u32, bool, bool)>,
     hud_demo: Option<(bool, counter::Layout)>,
@@ -267,7 +277,6 @@ struct Ui {
     hud_start: usize,
     hud_preview: counter::Preview,
     subpage: Subpage,
-    hud_scene: Option<StoreSample>,
     advanced_hud: bool,
     fps_access: performance_access::Access,
     launchers: Vec<(String, String)>,
@@ -1120,6 +1129,10 @@ impl Ui {
                 "Black Hole"
             } else if self.page == 3 && (self.store || self.preview_row.is_some()) {
                 self.t("Theme store", "متجر المظاهر")
+            } else if self.subpage == Subpage::League {
+                "League of Legends"
+            } else if self.subpage == Subpage::Discovery {
+                self.t("Review games", "مراجعة الألعاب")
             } else if nested && self.subpage == Subpage::Minecraft {
                 "Minecraft"
             } else if nested {
@@ -1132,6 +1145,9 @@ impl Ui {
             self.fg(),
             false,
         );
+        if self.page == 3 && !self.orbit_editor() {
+            self.theme_nav(dc);
+        }
         if self.page == 5 {
             self.action(
                 dc,
@@ -1197,7 +1213,10 @@ impl Ui {
             }
             return;
         }
-        self.start = if self.page == 3 {
+        self.start = if self.collecting() {
+            self.collection_header(dc);
+            156
+        } else if self.page == 3 {
             self.gallery(dc);
             383
         } else {
@@ -1215,13 +1234,17 @@ impl Ui {
             );
             s
         };
-        let mut y = match self.page {
-            0 => self.general(dc),
-            1 => self.library(dc),
-            2 => self.games(dc),
-            3 => self.look(dc),
-            5 => self.brightness_page(dc),
-            _ => self.about(dc),
+        let mut y = if self.collecting() {
+            self.collection_rows(dc)
+        } else {
+            match self.page {
+                0 => self.general(dc),
+                1 => self.library(dc),
+                2 => self.games(dc),
+                3 => self.look(dc),
+                5 => self.brightness_page(dc),
+                _ => self.about(dc),
+            }
         };
         if self.page != 3 && !self.info.is_empty() {
             self.label(dc, y + 6, &self.info);
@@ -1251,95 +1274,74 @@ impl Ui {
         if self.subpage == Subpage::Performance {
             return self.performance_page(dc, y);
         }
-        self.box_at(dc, X, y, W, 126, 16, self.card());
-        self.text(
-            dc,
-            [225, y + 11, 565, 23],
-            self.t("Dock position", "مكان الشريط"),
-            14,
-            true,
-            self.fg(),
-            false,
-        );
-        let side = setting("DockEdge", 3).min(3);
-        let names = [
-            self.t("Left", "يسار"),
-            self.t("Top", "أعلى"),
-            self.t("Right", "يمين"),
-            self.t("Bottom", "أسفل"),
-        ];
-        for i in 0..4 {
-            let x = 224 + 146 * if self.en { i } else { 3 - i };
-            let top = y + 42;
-            let on = i as u32 == side;
-            let id = 10 + i as u32;
-            self.tile(dc, id, [x, top, 142, 69], on, self.surface(id, on));
-            self.box_at(dc, x + 45, top + 9, 52, 31, 7, self.rail());
-            self.box_at(dc, x + 46, top + 10, 50, 29, 6, self.bg());
-            let (a, b, w, h) = [
-                (49, 17, 4, 16),
-                (58, 13, 27, 4),
-                (89, 17, 4, 16),
-                (58, 32, 27, 4),
-            ][i as usize];
-            self.box_at(
-                dc,
-                x + if self.en { a } else { 142 - a - w },
-                top + b,
-                w,
-                h,
-                2,
-                if on { self.accent } else { self.muted() },
-            );
-            self.text(
-                dc,
-                [x, top + 40, 142, 26],
-                names[i as usize],
-                14,
-                false,
-                self.fg(),
-                true,
-            );
-        }
         self.control(
             dc,
             20,
-            y + 134,
+            y,
             self.t("Start with Windows", "تشغيل مع ويندوز"),
             "win",
             this_build_starts_with_windows(),
         );
-        self.dropdown(
-            dc,
-            24,
-            y + 188,
-            self.t("Display", "الشاشة"),
-            "\u{e7f4}",
-            if self.en { 143 } else { 160 },
-        );
         self.control(
             dc,
             21,
-            y + 248,
+            y + 54,
             self.t("Always on top", "دائمًا في المقدّمة"),
             "\u{e718}",
             preference("AlwaysOnTop", false),
         );
-        self.dropdown(dc, 25, y + 302, self.t("Language", "اللغة"), "\u{e774}", 93);
-        self.subpage_row(dc, y + 362, Subpage::Performance);
-        self.more_link(dc, 28, y + 440, self.more);
-        if !self.more {
-            return y + 478;
-        }
         self.dropdown(
             dc,
             22,
-            y + 484,
+            y + 108,
             self.t("Settings access", "فتح الإعدادات"),
             "\u{e713}",
             204,
         );
-        y + 536
+        self.dropdown(dc, 25, y + 168, self.t("Language", "اللغة"), "\u{e774}", 93);
+        self.subpage_row(dc, y + 238, Subpage::Performance);
+        self.tile(dc, 29, [X, y + 316, W, 70], false, self.card());
+        self.box_at(
+            dc,
+            X + 16,
+            y + 332,
+            38,
+            38,
+            10,
+            mix(self.card(), self.accent, 16),
+        );
+        self.text(
+            dc,
+            [X + 16, y + 332, 38, 38],
+            "\u{e7f4}",
+            19,
+            false,
+            self.accent,
+            true,
+        );
+        self.text(
+            dc,
+            [X + 70, y + 326, 460, 24],
+            self.t("Dock placement", "موضع الشريط"),
+            15,
+            true,
+            self.fg(),
+            false,
+        );
+        self.text(
+            dc,
+            [X + 70, y + 350, 480, 23],
+            self.t(
+                "Choose a display and move the dock in Appearance",
+                "اختر الشاشة وحرّك الشريط من إعدادات المظهر",
+            ),
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        self.forward(dc, 29, X + W - 45, y + 316, 70, self.accent);
+        y + 386
     }
     fn library(&mut self, dc: HDC) -> i32 {
         let y = 77 - self.offset;
@@ -1470,6 +1472,7 @@ impl Ui {
         end
     }
     fn open_subpage(&mut self, page: Subpage) {
+        self.selection = Default::default();
         self.subpage = page;
         self.menu = 0;
         self.info.clear();
@@ -1480,7 +1483,6 @@ impl Ui {
         self.advanced_hud = false;
         self.fx.clear_hover();
 
-        self.hud_scene = None;
         self.hud_preview = counter::Preview::default();
     }
     fn games(&mut self, dc: HDC) -> i32 {
@@ -1498,13 +1500,15 @@ impl Ui {
         );
         self.label(dc,y+55,self.t("Hide the dock on the game screen and pause animations and background downloads while playing.","يختفي الشريط عن شاشة اللعبة وتتوقف الحركة والتنزيلات في الخلفية أثناء اللعب."));
         self.subpage_row(dc, y + 88, Subpage::Minecraft);
-        y + 158
+        self.subpage_row(dc, y + 166, Subpage::League);
+        y + 236
     }
     fn subpage_row(&mut self, dc: HDC, top: i32, page: Subpage) {
         let id = match page {
             Subpage::Performance => 157,
             Subpage::Minecraft => 45,
-            Subpage::Home => return,
+            Subpage::League => 180,
+            Subpage::Discovery | Subpage::Home => return,
         };
         let bg = mix(self.card(), self.accent, self.hover(id) * 9 / 100);
         self.tile(dc, id, [X, top, W, 70], false, bg);
@@ -1529,6 +1533,15 @@ impl Ui {
                     "عدّاد الإطارات ومؤشرات الجهاز وموضع الشريط",
                 ),
             )
+        } else if page == Subpage::League {
+            self.league_art(dc, top, bg);
+            (
+                "League of Legends",
+                self.t(
+                    "Choose apps to launch alongside League",
+                    "اختر التطبيقات التي تفتح مع اللعبة",
+                ),
+            )
         } else {
             self.picture(dc, X + 16, top + 16, 38, &artwork::mc(), bg);
             (
@@ -1550,7 +1563,12 @@ impl Ui {
         );
         self.text(
             dc,
-            [X + 70, top + 34, 458, 23],
+            [
+                X + 70,
+                top + 34,
+                if page == Subpage::League { 330 } else { 458 },
+                23,
+            ],
             caption,
             13,
             false,
@@ -1559,47 +1577,6 @@ impl Ui {
         );
         self.forward(dc, id, X + W - 44, top, 70, self.accent);
     }
-    // Preview-only scenery. Cache the background until the user leaves Performance.
-    fn hud_landscape() -> StoreSample {
-        const H: i32 = 111;
-        let mut px = vec![0u32; (W * H) as usize];
-        let mut seed = 741u32;
-        for x in 0..W {
-            let u = x as f32;
-            let ridges = [
-                74. + 12. * (u * 0.022).sin() + 6. * (u * 0.049).sin()
-                    - 20. * (-((u - 490.) / 85.).powi(2)).exp(),
-                84. + 12. * (u * 0.015 + 2.).sin()
-                    + 3. * (u * 0.061).cos()
-                    + 4. * (u * 0.037).sin(),
-                99. + 11. * (u * 0.013 - 1.).sin() - 20. * (-((u - 595.) / 99.).powi(2)).exp(),
-            ];
-            for y in 0..H {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                let v = y as f32;
-                let dist = ((u - 417.).powi(2) + (v - 65.).powi(2)).sqrt();
-                let glow = (1. - dist / 181.).clamp(0., 1.);
-                let mut sky = mix(0x142339, 0x577b9a, (y * 100 / 80).min(100) as u32);
-                sky = mix(sky, 0xf5b5a1, (glow * glow * 90.) as u32);
-                if seed >> 23 == 0 && y < 52 {
-                    sky = mix(sky, 0xe3f3ff, 45)
-                }
-                if dist < 14. {
-                    sky = mix(sky, 0xffe0c0, ((14. - dist).min(1.) * 100.) as u32)
-                }
-                for (height, tone) in ridges.into_iter().zip([0x405c79, 0x293e59, 0x172a40]) {
-                    let amount = (v - height + 0.5).clamp(0., 1.);
-                    if amount > 0. {
-                        sky = mix(sky, tone, (amount * 100.) as u32)
-                    }
-                }
-                let bottom = ((y - 70).max(0) * 63 / 41) as u32;
-                px[(y * W + x) as usize] = 0xff000000 | mix(sky, 0x090f1b, bottom);
-            }
-        }
-        StoreSample::new(0, px, W, H)
-    }
-    // Give the two rows a common track. Only the current choice is raised.
     fn hud_metrics(&mut self, dc: HDC, y: i32, mask: u32) {
         self.text(
             dc,
@@ -1840,15 +1817,33 @@ impl Ui {
             "\u{e7f4}",
             enabled,
         );
-        let (x, top, w, h, bg) = (
-            self.dim(self.x(X, W)),
-            self.dim(y + 56),
-            self.dim(W),
-            self.dim(76),
-            self.bg(),
+        // A compact, labelled sample in the same surface as the position controls.
+        let top = y + 58;
+        self.box_at(dc, X, top, W, 138, 14, self.card());
+        self.text(
+            dc,
+            [X + 15, top + 5, 200, 21],
+            self.t("Preview", "معاينة"),
+            12,
+            true,
+            self.muted(),
+            false,
         );
-        let scene = self.hud_scene.get_or_insert_with(Self::hud_landscape);
-        bitmap(dc, x, top, w, h, W, 111, scene.on(bg));
+        self.box_at(
+            dc,
+            X + 11,
+            top + 30,
+            W - 22,
+            40,
+            9,
+            mix(0x131720, self.accent, 12),
+        );
+        let (x, top, w, h) = (
+            self.dim(self.x(X + 11, W - 22)),
+            self.dim(top + 30),
+            self.dim(W - 22),
+            self.dim(40),
+        );
         let anchor = if self.hud_demo.is_some() {
             layout.right.into()
         } else {
@@ -1864,8 +1859,13 @@ impl Ui {
         self.placement_row(dc, y + 144, anchor);
         self.hud_backdrop(dc, y + 206, layout);
         self.hud_metrics(dc, y + 266, layout.fields);
-        self.access_row(dc, y + 387, enabled, layout.fields);
-        let bottom = y + 455;
+        let visible = enabled
+            && layout.fields & metrics::FPS != 0
+            && (self.fps_access != performance_access::Access::Ready || counter::denied());
+        if visible {
+            self.access_row(dc, y + 387, enabled, layout.fields);
+        }
+        let bottom = y + if visible { 455 } else { 394 };
         self.text(
             dc,
             [X + 3, bottom, 24, 27],
@@ -1887,7 +1887,7 @@ impl Ui {
             self.muted(),
             false,
         );
-        y + 482
+        bottom + 27
     }
     fn check_fps_access(&mut self) {
         self.advanced_hud = false;
@@ -1906,18 +1906,6 @@ impl Ui {
         if !enabled || mask & metrics::FPS == 0 {
             return;
         }
-        #[cfg(feature = "frameview")]
-        if frameview::AVAILABLE.load(Ordering::Acquire) {
-            self.label(
-                dc,
-                y + 7,
-                self.t(
-                    "Frame source · NVIDIA FrameView",
-                    "مصدر الإطارات · NVIDIA FrameView",
-                ),
-            );
-            return;
-        }
         use performance_access::Access::*;
         if !self.advanced_hud {
             let state = if self.fps_access == Ready && counter::denied() {
@@ -1927,14 +1915,7 @@ impl Ui {
             };
             let error;
             let (title, hint, button) = match state {
-                Ready => (
-                    self.t("Windows frame events available", "أحداث الإطارات متاحة"),
-                    self.t(
-                        "Focus a game to measure FPS.",
-                        "انتقل إلى اللعبة لقياس الإطارات.",
-                    ),
-                    self.t("Recheck", "إعادة الفحص"),
-                ),
+                Ready => return,
                 SignIn => (
                     self.t("FPS permission saved", "تم حفظ إذن الإطارات"),
                     self.t(
@@ -2355,6 +2336,41 @@ impl Ui {
             "\u{ea8f}",
             preference("CheckUpdatesAtStartup", true),
         );
+        let status = update::test_status();
+        self.action(
+            dc,
+            185,
+            [X, pos + 56, 172, 36],
+            "\u{ea8f}",
+            self.t("Test notification", "تجربة الإشعار"),
+            false,
+        );
+        self.action(
+            dc,
+            186,
+            [X + 180, pos + 56, 174, 36],
+            "\u{e713}",
+            self.t("Windows settings", "إعدادات ويندوز"),
+            false,
+        );
+        let result = match status {
+            1 => self.t("Sending…", "جارٍ الإرسال…"),
+            2 => self.t("In Notification Center", "وصل إلى مركز الإشعارات"),
+            3 => self.t("Blocked by Windows", "حظر ويندوز الإشعارات"),
+            4 => self.t("Sent · delivery unconfirmed", "أُرسل دون تأكيد الاستلام"),
+            5 => self.t("Couldn’t send the alert", "تعذر إرسال الإشعار"),
+            _ => "",
+        };
+        self.text(
+            dc,
+            [X + 364, pos + 56, 246, 36],
+            result,
+            13,
+            false,
+            self.muted(),
+            false,
+        );
+        pos += 48;
         self.text(
             dc,
             [X + 2, pos + 72, W - 4, 24],
@@ -2574,7 +2590,7 @@ impl Ui {
 
     fn appearance_accent(&self, scene: u32) -> u32 {
         match scene {
-            3 => 0xffb260,
+            3 => self.accent,
             1 => {
                 if self.light {
                     0x006e8a
@@ -2601,22 +2617,121 @@ impl Ui {
     // One track for each global control. Painting and pointer hit tests share the same stops.
     fn track(id: u32) -> (i32, i32) {
         match id {
-            27 => (252, 216),
-            26 => (562, 216),
+            26 | 27 => (562, 216),
             _ => (219, 592),
         }
     }
+    fn dock_position(&mut self, dc: HDC) {
+        use position::DockPosition;
+        let pos = DockPosition::load();
+        let panel = self.card();
+        self.box_at(dc, X, 77, 302, 120, 14, panel);
+        let outline = mix(panel, self.muted(), 46);
+        self.box_at(dc, X + 12, 91, 130, 82, 9, outline);
+        self.box_at(dc, X + 14, 93, 126, 78, 7, self.bg());
+        self.box_at(dc, X + 72, 173, 10, 7, 1, outline);
+        self.box_at(dc, X + 54, 180, 46, 3, 2, outline);
+        for n in 0..9 {
+            let id = 310 + n;
+            let row = n as i32 / 3;
+            let col = n as i32 % 3;
+            let x = X + 18 + 40 * if self.en { col } else { 2 - col };
+            let y = 97 + 24 * row;
+            let on = pos == DockPosition::Grid(n);
+            let heat = self.hover(id);
+            self.spot(id, [x - 1, y - 1, 40, 24]);
+            self.box_at(
+                dc,
+                x,
+                y,
+                38,
+                22,
+                4,
+                if self.focus == id {
+                    self.fg()
+                } else if on {
+                    self.accent
+                } else {
+                    mix(panel, self.accent, 5 + heat * 35 / 100)
+                },
+            );
+            let vertical = self.scene != 3 && matches!(n, 3 | 5);
+            let (w, h) = if vertical { (4, 14) } else { (20, 4) };
+            let ink = if on || self.focus == id {
+                self.bg()
+            } else {
+                mix(self.muted(), self.fg(), heat)
+            };
+            self.box_at(
+                dc,
+                x + (38 - w) / 2,
+                y + if vertical { 4 } else { 4 + 5 * row },
+                w,
+                h,
+                2,
+                if on {
+                    ink
+                } else {
+                    mix(panel, ink, 44 + heat * 56 / 100)
+                },
+            );
+        }
+        if let DockPosition::Free(a, b, _) = pos {
+            let px = (a * 109 / 100000) as i32;
+            let x = X + 18 + if self.en { px } else { 109 - px };
+            self.box_at(dc, x, 97 + (b * 61 / 100000) as i32, 9, 9, 5, self.accent)
+        }
+        let x = X + 152;
+        let (names, idx) = self.options(24);
+        let label = if idx > 1 && idx - 2 < self.screen.len() {
+            names[idx].split(" (").next().unwrap_or(&names[idx])
+        } else if idx == 0 {
+            self.t("Primary", "الرئيسية")
+        } else if idx == 1 {
+            self.t("All displays", "كل الشاشات")
+        } else {
+            self.t("Disconnected", "غير متصلة")
+        };
+        self.text(
+            dc,
+            [x + 3, 83, 144, 23],
+            self.t("Dock placement", "موضع الشريط"),
+            14,
+            true,
+            self.fg(),
+            false,
+        );
+        self.tile(dc, 24, [x, 110, 138, 34], false, self.surface(24, false));
+        self.text(dc, [x + 7, 110, 102, 34], label, 13, false, self.fg(), true);
+        self.text(
+            dc,
+            [x + 109, 110, 22, 34],
+            "\u{e70d}",
+            11,
+            false,
+            self.muted(),
+            true,
+        );
+        self.action(
+            dc,
+            319,
+            [x, 151, 138, 34],
+            "\u{e7c2}",
+            self.t("Move freely", "تحريك حر"),
+            false,
+        );
+    }
     fn dock_slider(&mut self, dc: HDC, id: u32) {
-        let y = 123;
+        let y = if id == 27 { 77 } else { 141 };
         let size = id == 27;
-        let x = if size { X } else { X + 310 };
+        let x = X + 310;
         let (origin, span) = Self::track(id);
         let (_, n, min, max) = self.slide_info(id);
         let accent = self.accent;
-        self.box_at(dc, x, y, 302, 70, 14, self.card());
+        self.box_at(dc, x, y, 302, 56, 14, self.card());
         self.text(
             dc,
-            [x + 15, y + 7, 19, 21],
+            [x + 15, y + 4, 19, 21],
             if size { "\u{e740}" } else { "\u{e80a}" },
             14,
             false,
@@ -2625,7 +2740,7 @@ impl Ui {
         );
         self.text(
             dc,
-            [x + 41, y + 6, 155, 23],
+            [x + 41, y + 3, 155, 23],
             if size {
                 self.t("Dock size", "حجم الشريط")
             } else {
@@ -2636,6 +2751,30 @@ impl Ui {
             self.fg(),
             false,
         );
+        if !size && self.scene == 3 {
+            self.text(
+                dc,
+                [x + 254, y + 4, 36, 21],
+                "\u{e72e}",
+                13,
+                false,
+                self.muted(),
+                true,
+            );
+            self.text(
+                dc,
+                [x + 15, y + 25, 276, 24],
+                self.t(
+                    "Black Hole fits icons to the orbit",
+                    "يضبط المدار عدد الأيقونات تلقائيًا",
+                ),
+                13,
+                false,
+                self.muted(),
+                false,
+            );
+            return;
+        }
         let nudge = if size { 110 } else { 112 };
         if size {
             let name = [
@@ -2645,11 +2784,11 @@ impl Ui {
                 self.t("Large", "كبير"),
                 self.t("Wide", "واسع"),
             ][n as usize];
-            self.text(dc, [x + 200, y + 6, 90, 23], name, 12, true, accent, true);
+            self.text(dc, [x + 200, y + 3, 90, 23], name, 12, true, accent, true);
         } else {
             self.text(
                 dc,
-                [x + 240, y + 6, 50, 23],
+                [x + 240, y + 3, 50, 23],
                 &n.to_string(),
                 14,
                 true,
@@ -2658,21 +2797,21 @@ impl Ui {
             );
         }
         for (cmd, left, sign) in [(nudge, x + 8, "\u{e738}"), (nudge + 1, x + 267, "\u{e710}")] {
-            self.spot(cmd, [left, y + 31, 27, 29]);
+            self.spot(cmd, [left, y + 22, 27, 29]);
             self.tile_fill_only(
                 dc,
                 cmd,
-                [left, y + 32, 27, 26],
+                [left, y + 23, 27, 26],
                 mix(self.card(), self.accent, self.hover(cmd) * 16 / 100),
             );
-            self.text(dc, [left, y + 31, 27, 29], sign, 12, false, self.fg(), true);
+            self.text(dc, [left, y + 22, 27, 29], sign, 12, false, self.fg(), true);
         }
         let strength = if self.focus == id || self.down == id {
             100
         } else {
             self.hover(id)
         };
-        self.spot(id, [origin - 8, y + 31, span + 16, 30]);
+        self.spot(id, [origin - 8, y + 22, span + 16, 30]);
         let idx = (n - min) as i32;
         let end = (max - min) as i32;
         for i in 0..=end {
@@ -2687,7 +2826,7 @@ impl Ui {
                     self.box_at(
                         dc,
                         line,
-                        y + 44,
+                        y + 35,
                         span / end + 1,
                         3,
                         1,
@@ -2698,16 +2837,16 @@ impl Ui {
                         },
                     )
                 }
-                self.box_at(dc, line - 3, y + 42, 7, 7, 3, color);
+                self.box_at(dc, line - 3, y + 33, 7, 7, 3, color);
             } else {
-                self.box_at(dc, line - 2, y + 40, 5, 11, 2, color);
+                self.box_at(dc, line - 2, y + 31, 5, 11, 2, color);
             }
         }
         let thumb = origin + (span * idx + end / 2) / end;
         self.box_at(
             dc,
             thumb - 8,
-            y + 37,
+            y + 28,
             17,
             17,
             8,
@@ -2716,7 +2855,7 @@ impl Ui {
         self.box_at(
             dc,
             thumb - 4,
-            y + 41,
+            y + 32,
             9,
             9,
             4,
@@ -2750,7 +2889,7 @@ impl Ui {
                 10 + self.hover(id) * 9 / 100
             },
         );
-        self.tile(dc, id, [X, 73, 174, 36], false, fill);
+        self.tile(dc, id, [599, 21, 174, 36], false, fill);
         let glyph = if !back {
             "\u{e719}"
         } else if self.en {
@@ -2758,18 +2897,10 @@ impl Ui {
         } else {
             "\u{e72a}"
         };
+        self.text(dc, [609, 21, 24, 36], glyph, 16, false, self.accent, true);
         self.text(
             dc,
-            [X + 10, 73, 24, 36],
-            glyph,
-            16,
-            false,
-            self.accent,
-            true,
-        );
-        self.text(
-            dc,
-            [X + 43, 73, if back { 126 } else { 108 }, 36],
+            [642, 21, if back { 126 } else { 108 }, 36],
             title,
             14,
             true,
@@ -2777,7 +2908,7 @@ impl Ui {
             false,
         );
         if !back {
-            self.forward(dc, id, X + 141, 73, 36, self.accent);
+            self.forward(dc, id, 740, 21, 36, self.accent);
         }
     }
     fn store_ids(&self) -> Vec<usize> {
@@ -2911,7 +3042,6 @@ impl Ui {
         }
     }
     fn market(&mut self, dc: HDC) {
-        self.theme_nav(dc);
         let ids = self.store_ids();
         for (n, x, w, label) in [
             (120, 209, 112, self.t("All themes", "كل المظاهر")),
@@ -3036,7 +3166,7 @@ impl Ui {
         }
     }
     fn gallery(&mut self, dc: HDC) {
-        self.theme_nav(dc);
+        self.dock_position(dc);
         self.dock_slider(dc, 27);
         self.dock_slider(dc, 26);
         self.box_at(dc, X, 205, W, 172, 16, self.card());
@@ -3064,7 +3194,6 @@ impl Ui {
         );
     }
     fn store_detail(&mut self, dc: HDC) {
-        self.theme_nav(dc);
         self.box_at(dc, X, 123, W, 252, 16, self.card());
         self.preview(dc);
         let i = self.scene as usize;
@@ -3237,7 +3366,9 @@ impl Ui {
         )
     }
     fn slide_to(&mut self, id: u32, x: i32) {
-        if self.page == 3 && (self.store || self.preview_row.is_some()) {
+        if (self.scene == 3 && id == 26)
+            || self.page == 3 && (self.store || self.preview_row.is_some())
+        {
             return;
         }
         let (key, v, min, max) = self.slide_info(id);
@@ -3656,6 +3787,9 @@ impl Ui {
             post(APPLY);
             return;
         }
+        if self.collection_action(h, id) {
+            return;
+        }
         match id {
             1..=6 => {
                 self.page = id - 1;
@@ -3675,15 +3809,39 @@ impl Ui {
                 self.hot = 0;
                 return;
             }
-            171..=174 if self.page == 5 => {
-                self.light_preset(id);
-                return;
-            }
             170 if self.page == 5 => {
                 brightness::refresh();
                 return;
             }
-            10..=13 => set("DockEdge", id - 10),
+            310..=318
+                if self.page == 3
+                    && !self.store
+                    && self.preview_row.is_none()
+                    && !self.orbit_editor() =>
+            {
+                position::DockPosition::Grid(id - 310).save()
+            }
+            319 if self.page == 3
+                && !self.store
+                && self.preview_row.is_none()
+                && !self.orbit_editor() =>
+            {
+                if !position::edit_dock(h) {
+                    alert(
+                        h,
+                        self.t(
+                            "The dock isn’t ready yet. Try again in a moment.",
+                            "الشريط غير جاهز بعد. حاول بعد لحظات.",
+                        ),
+                    );
+                }
+                return;
+            }
+            29 => {
+                self.act(h, 4);
+                return;
+            }
+            26 | 112 | 113 if self.scene == 3 => return,
             20 => {
                 if bridge::startup(!this_build_starts_with_windows()).is_err() {
                     alert(
@@ -3722,22 +3880,12 @@ impl Ui {
                 self.focus = 1000 + self.options(id).1 as u32;
                 return;
             }
-            28 => {
-                self.more = !self.more;
-                if self.more {
-                    self.limit = (77 + 536 + 10 - BOTTOM).max(0);
-                    self.scroll_to(self.limit);
-                } else {
-                    self.offset = 0;
-                }
-                return;
-            }
-            30 | 31 => {
-                if id == 31 && bridge::folder().is_none() {
+            31 => {
+                if bridge::folder().is_none() {
                     self.act(h, 32);
                     return;
                 }
-                set("AutomaticGames", (id == 30) as u32);
+                set("AutomaticGames", 0);
                 post(RELOAD);
                 return;
             }
@@ -3772,13 +3920,6 @@ impl Ui {
             33 => {
                 bridge::put(r"Software\GameDock\Hidden", &bridge::order_key(), &[]);
                 post(RELOAD);
-                return;
-            }
-            34 => {
-                post(RELOAD);
-                self.info = self
-                    .t("Scanning game folders…", "جاري فحص مجلدات الألعاب…")
-                    .into();
                 return;
             }
             40 => flip("GameMode", true),
@@ -4085,6 +4226,14 @@ impl Ui {
                     }
                     return;
                 }
+            }
+            185 => {
+                update::test_alert();
+                return;
+            }
+            186 => {
+                url("ms-settings:notifications");
+                return;
             }
             90 => {
                 flip("CheckUpdatesAtStartup", true);
@@ -4733,6 +4882,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.focus = ui.menu;
                     ui.menu = 0
                 }
+                VK_HOME | VK_END | VK_UP | VK_DOWN if ui.collecting() => {
+                    ui.navigate_collection(w as u16)
+                }
                 VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_UP | VK_DOWN if ui.menu == 164 => {
                     ui.navigate_choices(w as u16)
                 }
@@ -4771,7 +4923,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     ui.browse();
                     sync_timer(h, &ui);
                 }
-                VK_LEFT | VK_RIGHT if matches!(ui.focus, 26 | 27 | 81..=83) => {
+                VK_LEFT | VK_RIGHT
+                    if matches!(ui.focus, 26 | 27 | 81..=83)
+                        && !(ui.scene == 3 && ui.focus == 26) =>
+                {
+                    if ui.focus == 27 {
+                        ui.orbit_view = None;
+                    }
                     let (key, n, min, max) = ui.slide_info(ui.focus);
                     bridge::set(
                         &key,
@@ -5064,16 +5222,20 @@ pub fn check() {
         }
         for en in [true, false] {
             ui.en = en;
-            for shot in 0..33 {
+            for shot in 0..34 {
                 let i = match shot {
                     18..=20 | 22..=26 => 0,
                     21 => 2,
-                    27..=32 => 3,
+                    27..=31 => 3,
+                    32 => 1,
+                    33 => 2,
                     _ => shot,
                 };
                 ui.open_subpage(match shot {
                     18..=20 | 22..=23 | 26 => Subpage::Performance,
                     21 => Subpage::Minecraft,
+                    32 => Subpage::Discovery,
+                    33 => Subpage::League,
                     _ => Subpage::Home,
                 });
                 ui.hud_demo = Some((
@@ -5169,7 +5331,42 @@ pub fn check() {
                 };
                 ui.orbit_tab = None;
                 ui.orbit_view = None;
-                if shot >= 27 {
+                if shot == 32 {
+                    ui.selection.rows = [
+                        "League of Legends",
+                        "Teamfight Tactics",
+                        "Minecraft",
+                        "ARK",
+                        "Hearthstone",
+                        "Raft",
+                        "VALORANT",
+                        "2XKO",
+                        "Legends of Runeterra",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, name)| {
+                        (
+                            bridge::Entry {
+                                name: name.into(),
+                                id: if matches!(n, 0 | 1 | 6 | 7 | 8) {
+                                    format!("riot-{n}")
+                                } else {
+                                    format!("desktop:{n}")
+                                },
+                                ..Default::default()
+                            },
+                            n % 3 != 1,
+                        )
+                    })
+                    .collect();
+                }
+                if shot == 32 {
+                    for (e, _) in &mut ui.selection.rows {
+                        e.image = bridge::initial(&e.name);
+                    }
+                }
+                if (27..=31).contains(&shot) {
                     ui.scene = 3;
                     ui.owned[3] = shot != 27;
                     ui.preview_row = (shot == 27).then_some(STORE_CARD);
@@ -5180,7 +5377,8 @@ pub fn check() {
                 surface.paint(&mut ui, None);
                 if ui.page == 5 {
                     let has = |id| ui.spots.iter().any(|s| s.id == id);
-                    for id in [170, 171, 172, 173, 174, 500] {
+                    assert!(!(171..=174).any(has));
+                    for id in [170, 500] {
                         assert!(has(id));
                     }
                     assert_eq!(has(501), shot == 24);
@@ -5189,7 +5387,8 @@ pub fn check() {
                     assert_eq!(ui.limit, 0, "three displays should fit");
                 }
                 if ui.orbit_editor() {
-                    for id in 610..=613 {
+                    assert!(!ui.spots.iter().any(|s| matches!(s.id, 613 | 740..=770)));
+                    for id in 610..=612 {
                         assert!(ui.spots.iter().any(|s| s.id == id));
                     }
                     assert!(!ui.spots.iter().any(|s| matches!(s.id, 87..=89)));
@@ -5220,7 +5419,10 @@ pub fn check() {
                     let detail = ui.preview_row.is_some();
                     assert!(ui.spots.iter().any(|s| s.id == 53));
                     for id in [26, 27, 110, 111, 112, 113] {
-                        assert_eq!(ui.spots.iter().any(|s| s.id == id), !detail);
+                        assert_eq!(
+                            ui.spots.iter().any(|s| s.id == id),
+                            !detail && (ui.scene != 3 || !matches!(id, 26 | 112 | 113))
+                        );
                     }
                     if detail {
                         assert!(!ui.spots.iter().any(|s| matches!(s.id, 60..=85)));
@@ -5283,7 +5485,10 @@ mod surface_tests {
                 scale: 96,
                 ..Default::default()
             };
-            for state in [Ready, Setup, SignIn, Blocked(5), Failed, Cancelled] {
+            ui.fps_access = Ready;
+            ui.access_row(surface.dc, 464, true, metrics::FPS);
+            assert!(!ui.spots.iter().any(|s| matches!(s.id, 156 | 158)));
+            for state in [Setup, SignIn, Blocked(5), Failed, Cancelled] {
                 ui.fps_access = state;
                 ui.spots.clear();
                 ui.access_row(surface.dc, 464, true, metrics::FPS);
@@ -5365,19 +5570,15 @@ mod surface_tests {
                         .any(|s| matches!(s.id,41..=44|150..=156|158|160..=163))
                 );
                 assert_eq!(ui.limit, 0);
-                ui.act(null_mut(), 28);
-                // More options enters from below the fold. Exercise the transition
-                // and its final hit boxes without sleeping on the Windows timer.
-                let now = Instant::now();
-                ui.animate(now + Duration::from_millis(50));
+                assert!(has(&ui, 22) && has(&ui, 29) && !has(&ui, 24));
+                ui.act(null_mut(), 29);
                 surface.paint(&mut ui, None);
-                assert!(ui.offset > 0 && ui.offset <= ui.limit);
-                assert!(has(&ui, 28));
-                ui.animate(now + Duration::from_millis(250));
-                surface.paint(&mut ui, None);
-                assert!(has(&ui, 22));
-                assert_eq!(ui.offset, ui.limit);
-                ui.act(null_mut(), 28);
+                assert_eq!(ui.page, 3);
+                assert!((310..=319).all(|id| has(&ui, id)) && has(&ui, 24));
+                let left = ui.spots.iter().find(|s| s.id == 310).unwrap();
+                let right = ui.spots.iter().find(|s| s.id == 312).unwrap();
+                assert!(left.x < right.x);
+                ui.act(null_mut(), 1);
                 ui.act(null_mut(), 157);
                 ui.hud_games = vec![
                     position::Choice::default(),
@@ -5411,7 +5612,6 @@ mod surface_tests {
                 ui.act(null_mut(), 46);
                 assert_eq!(ui.subpage, Subpage::Home);
                 assert_eq!(ui.page, 0);
-                assert!(ui.hud_scene.is_none());
                 ui.page = 2;
                 ui.open_subpage(Subpage::Minecraft);
                 surface.paint(&mut ui, None);
@@ -5493,7 +5693,7 @@ mod surface_tests {
             };
             s.paint(&mut ui, None);
             let nav = bounds(&ui, 53);
-            assert_eq!(nav, [ui.x(X, 174), 73, 174, 36]);
+            assert_eq!(nav, [ui.x(599, 174), 21, 174, 36]);
             ui.act(h, 53);
             s.paint(&mut ui, None);
             assert_eq!(nav, bounds(&ui, 56));

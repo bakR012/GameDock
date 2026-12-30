@@ -5,7 +5,7 @@
 <h3 align="center" dir="rtl">كل ألعابك في شريط واحد</h3>
 <p align="center" dir="rtl">افتح ألعابك من مكتبات مختلفة واجمع معها اختصاراتك المفضلة.<br>تطبيق مجاني ومفتوح المصدر، مبني بلغة Rust لويندوز 64 بت.</p>
 
-<p align="center" dir="rtl"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.7/GameDock-Setup-1.15.7.exe">تحميل لويندوز 64 بت ↓</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">أحدث إصدار</a>　·　<a href="guide.md#العربية">دليل الاستخدام</a></p>
+<p align="center" dir="rtl"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.8/GameDock-Setup-1.15.8.exe">تحميل لويندوز 64 بت ↓</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">أحدث إصدار</a>　·　<a href="guide.md#العربية">دليل الاستخدام</a></p>
 
 <p align="center"><a href="https://github.com/bakR012/GameDock/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/bakR012/GameDock?label=release&amp;color=69cbe8"></a> <a href="https://github.com/bakR012/GameDock/releases"><img alt="Release asset downloads" src="https://img.shields.io/github/downloads/bakR012/GameDock/total?label=downloads&amp;color=70d9bb"></a> <a href="https://github.com/bakR012/GameDock/actions/workflows/release.yml"><img alt="Windows build" src="https://img.shields.io/github/actions/workflow/status/bakR012/GameDock/release.yml?label=windows"></a> <a href="https://github.com/bakR012/GameDock/blob/main/LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-aeb7ef"></a></p>
 
@@ -14,9 +14,10 @@
 
 ## رتّب شريطك
 
-1. **أضف ألعابك.** شغّل المثبّت واختر مجلداً من «المكتبة»، أو اسحب اختصار اللعبة مباشرةً إلى الشريط.
+1. **أضف ألعابك.** افتح «المكتبة» ثم «اكتشاف تلقائي». حدّد الألعاب واضغط «تم». لإضافة ألعاب أخرى اختر «إعادة فحص الألعاب» أو اسحب اختصار اللعبة إلى الشريط.
 2. **رتّب الأيقونات.** اسحب اللعبة إلى مكانها الجديد ومرّر بعجلة الفأرة لرؤية بقية ألعابك. أفلتها على سطح المكتب لإرجاع اختصارها.
-3. **اضبط الحجم.** اختر الشاشة وحافة العرض من «عام». غيّر حجم الشريط وعدد الأيقونات الظاهرة من «المظهر».
+3. **حدّد مكان الشريط.** من «المظهر» اختر الشاشة وأحد المواضع التسعة أو اسحب الشريط عبر «تحريك حر». يضبط Black Hole عدد الأيقونات تلقائيًا.
+4. **افتح تطبيقاتك مع League.** من «الألعاب» اختر League of Legends وأضف البرامج التي تريد فتحها عند تشغيل اللعبة من الشريط.
 
 افتح الإعدادات من زر الشريط أو من أيقونته بجانب الساعة. اضغط بالزر الأيمن لإعادة التشغيل أو الخروج.
 
@@ -29,7 +30,7 @@
 | [السطوع](guide.md#العربية) | [الأداء](performance.md#شريط-الأداء) |
 | ---: | ---: |
 | [![التحكم بسطوع الشاشات](images/brightness-ar.png)](images/brightness-ar.png) | [![موضع شريط الأداء ومؤشراته](images/performance-ar.png)](images/performance-ar.png) |
-| خفّف سطوع الشاشة الثانية وحدها، أو اضبط الشاشات المدعومة معًا. [شاهد الحركة](images/brightness-motion.png) | أبعد العدّاد عن خريطة اللعبة. اختر موضعه مرة واحدة وسيعود إليه كلما فتحتها. |
+| خفّف سطوع الشاشة الثانية وحدها، أو اضبط الشاشات المدعومة معًا. | أبعد العدّاد عن خريطة اللعبة. اختر موضعه مرة واحدة وسيعود إليه كلما فتحتها. |
 
 شريط الأداء معطّل عند التثبيت الأول. الأرقام في المعاينات توضيحية. اضغط على أي لقطة لتكبيرها.
 
@@ -46,9 +47,9 @@
 <details>
 <summary>معاينة إعدادات المدار</summary>
 
-[![تخصيص الميل والعمق وحجم الأيقونات والتباعد](images/black-hole-ar.png)](images/black-hole-ar.png)
+[![اختيار ألوان القرص وخيوط الضوء والتوهج وتفاصيل البكسل](images/black-hole-ar.png)](images/black-hole-ar.png)
 
-من «المظهر» افتح «تخصيص Black Hole» لتغيير الألوان والحركة والميل والعمق وموضع الشريط.
+من «المظهر» افتح «تخصيص Black Hole» لتغيير الألوان والحركة والميل والعمق والتباعد.
 
 </details>
 

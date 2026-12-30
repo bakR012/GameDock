@@ -1,8 +1,8 @@
 # Privacy policy
 
-**27 December 2026 · GameDock for Windows**
+**30 December 2026 · GameDock for Windows**
 
-GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. Saved brightness settings and display identifiers also stay on this PC. The launcher does not upload your game library to the activation service. Frame and sensor samples stay in memory locally during normal operation and are never sent to the activation service.
+GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. Your game selections, League companion paths, dock position, brightness settings and display identifiers also stay on this PC. The launcher does not upload your game library to the activation service. Frame and sensor samples stay in memory locally during normal operation and are never sent to the activation service.
 
 - **Optional connections.** Update checks contact GitHub. Automatic icon lookup can send a missing game's name to Steam and fetch artwork from Steam servers. You can disable automatic checks in About and automatic icon downloads in Library. These services receive network data such as your IP address. Purchases open itch.io, which handles checkout under its own privacy policy.
 - **Theme activation.** Redeeming a key sends the key, a public device key and a flag indicating permanently owned themes to the licensing service. It stores a key digest, device identifier derived from the public key, package, activation period and licence status to enforce device limits and validate access. It uses a time-based hash of the connecting IP to limit requests. Windows protects local receipts and imported theme data. Removing local data does not erase the server record or reset a redeemed key.
@@ -10,7 +10,7 @@ GameDock keeps settings, game paths, shortcuts and cached icons on your Windows 
 
 ### سياسة الخصوصية
 
-يحفظ GameDock الإعدادات ومسارات الألعاب والاختصارات والأيقونات على حساب ويندوز. تبقى مستويات السطوع المحفوظة ومعرّفات الشاشات على الجهاز. لا يرفع التطبيق مكتبة الألعاب إلى خدمة التفعيل. تبقى عينات الأداء في ذاكرة الجهاز أثناء الاستخدام العادي ولا تُرسل إلى خدمة التفعيل.
+يحفظ GameDock الإعدادات ومسارات الألعاب والاختصارات والأيقونات على حساب ويندوز. تبقى اختيارات الألعاب ومسارات التطبيقات المرافقة للعبة League وموضع الشريط ومستويات السطوع ومعرّفات الشاشات على الجهاز. لا يرفع التطبيق مكتبة الألعاب إلى خدمة التفعيل. تبقى عينات الأداء في ذاكرة الجهاز أثناء الاستخدام العادي ولا تُرسل إلى خدمة التفعيل.
 
 - يتصل فحص التحديثات بـ GitHub. قد يرسل البحث التلقائي عن الأيقونات اسم اللعبة إلى Steam لتنزيل صورتها. يمكن إيقاف الميزتين من «عن التطبيق» و«المكتبة». تستقبل هذه الخدمات بيانات الاتصال مثل عنوان الإنترنت. تتم عملية الشراء على itch.io وفق سياسته.
 - عند تفعيل مظهر، يرسل التطبيق الرمز ومفتاحاً عاماً للجهاز ومؤشراً للمظاهر المملوكة دائماً. تحفظ الخدمة بصمة الرمز ومعرّفاً مشتقاً من المفتاح العام والحزمة ومدة التفعيل وحالة الترخيص لتطبيق حدود الأجهزة والتحقق من الاستحقاق. تستخدم بصمة مرتبطة بالوقت لعنوان الإنترنت للحد من الطلبات. يحمي ويندوز بيانات الاستيراد والإيصالات المحلية. حذفها لا يمحو سجل الخادم ولا يعيد تهيئة الرمز.

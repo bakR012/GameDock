@@ -370,6 +370,39 @@ impl Bar {
         }
         i
     }
+    pub fn drop_inside(&self, p: POINT) -> bool {
+        if !self.inside(p) {
+            return false;
+        }
+        let Some(orbit) = &self.orbit else {
+            return true;
+        };
+        let (pixels, width, _) = orbit.frame();
+        // The transparent corners of the orbital canvas belong to the desktop.
+        self.hit(p) >= -1
+            || pixels
+                .get((p.y * width + p.x) as usize)
+                .is_some_and(|c| c >> 24 > 8)
+    }
+
+    pub fn reordered(&mut self, data: &bridge::Library) {
+        self.drag(None);
+        self.cursor_at(None);
+        self.hover_at(-2);
+        self.pushed = None;
+        self.release = None;
+        self.press = 0.;
+        if self.orbital() {
+            self.orbit_step(data);
+        } else {
+            unsafe {
+                SendMessageW(self.tooltip, TTM_POP, 0, 0);
+            }
+            self.tooltips(data);
+            self.paint(data);
+        }
+    }
+
     pub fn gap(&self, p: POINT, n: usize) -> usize {
         if let Some(o) = &self.orbit {
             return o.gap(p).min(n);
@@ -394,7 +427,7 @@ impl Bar {
         }
     }
     pub fn drag_at(&mut self, p: POINT, n: usize) {
-        if !self.inside(p) {
+        if !self.drop_inside(p) {
             self.drag(None);
             return;
         }
@@ -635,6 +668,16 @@ impl Bar {
             || self.pointer.is_some()
     }
 
+    fn placement_flags(&self) -> u32 {
+        // Leave an already visible dock above the desktop shell during a refit.
+        // Re-pinning to HWND_BOTTOM can bury it beneath a replacement desktop.
+        let keep = unsafe {
+            IsWindowVisible(self.hwnd) != 0
+                && (GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)
+                    == preference("AlwaysOnTop", false)
+        };
+        SWP_NOACTIVATE | if keep { SWP_NOZORDER } else { 0 }
+    }
     pub fn fit(&mut self, data: &bridge::Library, offscreen: bool) {
         unsafe {
             if self.hwnd.is_null() {
@@ -649,7 +692,8 @@ impl Bar {
                 setting("ForgePalette", 0).min(2),
             ];
             self.tray = !offscreen && preference("TrayAccess", false);
-            self.edge = setting("DockEdge", 3).min(3);
+            let pos = counter::position::DockPosition::load();
+            self.edge = pos.edge();
             self.light = windows_light();
             let mut area = RECT::default();
             SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
@@ -677,16 +721,7 @@ impl Bar {
                 along,
             );
 
-            let x = match self.edge {
-                0 => area.left + self.dim(8),
-                2 => area.right - self.width - self.dim(8),
-                _ => (area.left + area.right - self.width) / 2,
-            };
-            let y = match self.edge {
-                1 => area.top + self.dim(8),
-                3 => area.bottom - self.height - self.dim(8),
-                _ => (area.top + area.bottom - self.height) / 2,
-            };
+            let POINT { x, y } = pos.point(area, self.width, self.height, self.dim(8));
             SetWindowPos(
                 self.hwnd,
                 if preference("AlwaysOnTop", false) {
@@ -698,7 +733,7 @@ impl Bar {
                 if offscreen { -12000 } else { y },
                 self.width,
                 self.height,
-                SWP_NOACTIVATE,
+                self.placement_flags(),
             );
             self.paint(data);
             self.tooltips(data);
@@ -765,6 +800,26 @@ impl Bar {
             return o.show(self.hwnd);
         }
         self.render(data).upload(self.hwnd);
+    }
+    pub fn snapshot(&self, data: &bridge::Library) -> counter::position::DockImage {
+        let (pixels, w, h) = if let Some(orbit) = &self.orbit {
+            let (buf, w, h) = orbit.frame();
+            (buf.to_vec(), w, h)
+        } else {
+            let c = self.render(data);
+            (c.pixels, c.w, c.h)
+        };
+        let mut rect = RECT::default();
+        unsafe {
+            GetWindowRect(self.hwnd, &mut rect);
+        }
+        counter::position::DockImage {
+            pixels,
+            w,
+            h,
+            rect,
+            dpi: unsafe { GetDpiForWindow(self.hwnd) }.max(96) as i32,
+        }
     }
     fn render(&self, data: &bridge::Library) -> Canvas {
         let (w, h) = (self.width, self.height);
@@ -1566,6 +1621,35 @@ mod parity {
                 }
             }
         }
+    }
+    #[test]
+    fn orbit_drag_ignores_transparent_edges_and_releases_the_next_click() {
+        let mut data = bridge::Library::default();
+        data.games = vec![bridge::Entry::default(); 6];
+        let mut live = orbit::Live::new(orbit::Style::default(), 6, 568, None);
+        live.step(&data, None, false, false);
+        let (_, width, height) = live.frame();
+        let mut b = Bar {
+            width,
+            height,
+            step: 1,
+            orbit: Some(Box::new(live)),
+            ..Default::default()
+        };
+        let outside = POINT {
+            x: 0,
+            y: height - 1,
+        };
+        assert!(!b.drop_inside(outside));
+        let icon = (0..height)
+            .find_map(|y| (0..width).map(|x| POINT { x, y }).find(|&p| b.hit(p) >= 0))
+            .unwrap();
+        b.drag_at(icon, 6);
+        assert!(b.pointer.is_some() && b.gap.is_some());
+        b.drag_at(outside, 6);
+        b.reordered(&data);
+        assert!(b.pointer.is_none() && b.gap.is_none() && b.pushed.is_none());
+        assert!(b.hit(icon) >= 0)
     }
     #[test]
     fn drag_edges_across_rotations_dpi_and_cancel() {

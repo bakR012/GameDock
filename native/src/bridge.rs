@@ -258,6 +258,40 @@ impl Entry {
             Some(&self.app_id)
         }
     }
+    pub fn hidden_by(&self, h: &str) -> bool {
+        h.eq_ignore_ascii_case(&self.id)
+            || !self.id.starts_with("pin:")
+                && (h
+                    .strip_prefix("title:")
+                    .is_some_and(|s| s == key(&self.name))
+                    || !self.minecraft() && self.aliases.iter().any(|a| a.eq_ignore_ascii_case(h)))
+    }
+    fn managed(&self) -> bool {
+        !self.id.starts_with("pin:")
+            && !self.id.starts_with("local:")
+            && self.id != "minecraft:choice"
+    }
+    fn reviewed(&self, known: &[String]) -> bool {
+        known.is_empty() || !self.managed() || known.iter().any(|id| self.hidden_by(id))
+    }
+    fn league(&self) -> bool {
+        let title = key(&self.name);
+        if title == "teamfighttactics"
+            || self.args.to_ascii_lowercase().contains("teamfighttactics")
+        {
+            return false;
+        }
+        title == "leagueoflegends"
+            || self.id == "riot-league_of_legends"
+            || self.aliases.iter().any(|id| id == "riot-league_of_legends")
+            || self.args.split_whitespace().any(|a| {
+                a.trim_matches('"')
+                    .eq_ignore_ascii_case("--launch-product=league_of_legends")
+            })
+            || Path::new(&self.target)
+                .file_name()
+                .is_some_and(|f| f.eq_ignore_ascii_case("LeagueClient.exe"))
+    }
     pub fn minecraft(&self) -> bool {
         self.id == "minecraft:choice"
             || self.id == "prism-minecraft"
@@ -1056,16 +1090,7 @@ impl Library {
             }
             games.push(e)
         }
-        games.retain(|g| {
-            !hidden.iter().any(|h| {
-                h.eq_ignore_ascii_case(&g.id)
-                    || !g.id.starts_with("pin:")
-                        && h.strip_prefix("title:").is_some_and(|s| s == key(&g.name))
-                    || (!g.id.starts_with("pin:")
-                        && !g.minecraft()
-                        && g.aliases.iter().any(|v| v.eq_ignore_ascii_case(h)))
-            })
-        });
+        games.retain(|g| !hidden.iter().any(|h| g.hidden_by(h)));
         games.sort_by_cached_key(|g| {
             (
                 order
@@ -1315,12 +1340,66 @@ impl Library {
         }
     }
     pub fn load() -> io::Result<Self> {
-        Self::scan(preference("AutomaticGames", true))
+        Self::scan(preference("AutomaticGames", true), false)
     }
-    fn scan(auto: bool) -> io::Result<Self> {
+    pub fn review() -> io::Result<Vec<(Entry, bool)>> {
+        let hidden = list(r"Software\GameDock\Hidden", "DetectedGames");
+        let mut games: Vec<_> = Self::scan(true, true)?
+            .games
+            .into_iter()
+            .filter(Entry::managed)
+            .map(|mut g| {
+                if g.image.len() != 4096 {
+                    g.image = initial(&g.name);
+                }
+                let on = !hidden.iter().any(|h| g.hidden_by(h));
+                (g, on)
+            })
+            .collect();
+        let known = list(PREFS, "ReviewedGames");
+        games.sort_by_key(|(g, on)| (g.reviewed(&known), !*on));
+        Ok(games)
+    }
+    fn merge_review(rows: &[(Entry, bool)], hidden: &mut Vec<String>, known: &mut Vec<String>) {
+        if known.is_empty() {
+            known.push("reviewed:v1".into());
+        }
+        for (game, on) in rows {
+            if !game.managed() {
+                continue;
+            }
+            if !game.reviewed(known) {
+                known.push(game.id.clone());
+            }
+            hidden.retain(|h| !game.hidden_by(h));
+            if !on {
+                hidden.push(game.id.clone());
+                if !game.minecraft() && !key(&game.name).is_empty() {
+                    hidden.push(format!("title:{}", key(&game.name)));
+                }
+            }
+        }
+    }
+    pub fn accept(rows: &[(Entry, bool)]) -> io::Result<()> {
+        let mut hidden = list(r"Software\GameDock\Hidden", "DetectedGames");
+        let mut known = list(PREFS, "ReviewedGames");
+        Self::merge_review(rows, &mut hidden, &mut known);
+        let (prefs, _) = RegKey::predef(USER).create_subkey(PREFS)?;
+        prefs
+            .create_subkey("Hidden")?
+            .0
+            .set_value("DetectedGames", &hidden)?;
+        prefs.set_value("ReviewedGames", &known)?;
+        prefs.set_value("AutomaticGames", &1u32)
+    }
+    fn scan(auto: bool, review: bool) -> io::Result<Self> {
         let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0 };
         let mut s = Self::default();
-        let name = order_key();
+        let name = if auto {
+            "DetectedGames".into()
+        } else {
+            order_key()
+        };
         if auto {
             s.launchers();
             for p in [
@@ -1347,7 +1426,11 @@ impl Library {
         s.minecraft_entry(auto);
         let hidden = list(r"Software\GameDock\Hidden", &name);
         let order = list(r"Software\GameDock\Order", &name);
-        s.merge(auto, &order, &hidden);
+        s.merge(auto, &order, if review { &[] } else { &hidden });
+        if auto && !review {
+            let known = list(PREFS, "ReviewedGames");
+            s.games.retain(|g| g.reviewed(&known));
+        }
         for e in &mut s.games {
             e.image = artwork::find(e);
         }
@@ -1514,6 +1597,137 @@ pub fn initial(name: &str) -> Vec<u8> {
     }
 }
 
+const LEAGUE_APPS: &str = "LeagueCompanions";
+pub fn companion(p: &Path) -> Option<Entry> {
+    read_companion(p, true)
+}
+fn read_companion(p: &Path, load_image: bool) -> Option<Entry> {
+    if !local_path(p) || !matches!(ext(p).as_str(), "exe" | "lnk") || !p.is_file() {
+        return None;
+    }
+    let link = if ext(p) == "lnk" {
+        link_data(p)
+    } else {
+        Link {
+            target: path(p),
+            ..Default::default()
+        }
+    };
+    let exe = Path::new(&link.target);
+    if !local_path(exe)
+        || ext(exe) != "exe"
+        || !exe.is_file()
+        || exe.file_name()?.eq_ignore_ascii_case("GameDock.exe")
+    {
+        return None;
+    }
+    let name = p.file_stem()?.to_string_lossy().into_owned();
+    let mut image = Vec::new();
+    if load_image {
+        image = icon_bytes(&path(p));
+        if image.is_empty() {
+            image = icon_bytes(&link.target);
+        }
+    }
+    Some(Entry {
+        id: path(p),
+        name,
+        target: link.target,
+        args: link.args,
+        image,
+        ..Default::default()
+    })
+}
+pub fn companions() -> Vec<(Entry, bool)> {
+    list(PREFS, LEAGUE_APPS)
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|id| {
+            let p = Path::new(&id);
+            let item = companion(p).unwrap_or_else(|| Entry {
+                name: p
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                id: id.clone(),
+                ..Default::default()
+            });
+            (item, true)
+        })
+        .collect()
+}
+pub fn save_companions(rows: &[(Entry, bool)]) -> io::Result<()> {
+    let chosen = rows
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(e, _)| e.id.clone())
+        .collect::<Vec<_>>();
+    RegKey::predef(USER)
+        .create_subkey(PREFS)?
+        .0
+        .set_value(LEAGUE_APPS, &chosen)
+}
+fn running_exes() -> Vec<String> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let mut running = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap != INVALID_HANDLE_VALUE {
+            let mut e: PROCESSENTRY32W = zeroed();
+            e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut e);
+            while more != 0 {
+                running.push(trim16(&e.szExeFile));
+                more = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+    }
+    running
+}
+fn start_companions() {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    thread::spawn(|| unsafe {
+        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return;
+        }
+        let apps = list(PREFS, LEAGUE_APPS);
+        if !apps.is_empty() {
+            let running = running_exes();
+            for file in apps {
+                let Some(app) = read_companion(Path::new(&file), false) else {
+                    continue;
+                };
+                let Some(exe) = Path::new(&app.target).file_name() else {
+                    continue;
+                };
+                if app.args.is_empty() && running.iter().any(|s| exe.eq_ignore_ascii_case(s)) {
+                    continue;
+                }
+                // Open the explicitly chosen shortcut itself to preserve its working directory.
+                let dir = Path::new(&app.target)
+                    .parent()
+                    .map(path)
+                    .unwrap_or_default();
+                ShellExecuteW(
+                    null_mut(),
+                    wide("open").as_ptr(),
+                    wide(&app.id).as_ptr(),
+                    null(),
+                    wide(&dir).as_ptr(),
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        CoUninitialize();
+    });
+}
 pub fn launch(hwnd: HWND, g: &Entry) -> bool {
     if g.conflict.is_some() || g.target.is_empty() {
         return false;
@@ -1524,7 +1738,7 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
         .parent()
         .filter(|p| p.is_absolute())
         .map(|d| wide(&d.to_string_lossy()));
-    unsafe {
+    let opened = unsafe {
         ShellExecuteW(
             hwnd,
             wide("open").as_ptr(),
@@ -1534,12 +1748,82 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
             SW_SHOWNORMAL,
         ) as usize
             > 32
+    };
+    if opened && g.league() {
+        start_companions()
     }
+    opened
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_updates_only_decisions_for_listed_games() {
+        let a = Entry {
+            id: "epic:A".into(),
+            name: "Game A".into(),
+            aliases: vec!["old:A".into()],
+            ..Default::default()
+        };
+        let b = Entry {
+            id: "epic:B".into(),
+            name: "Game B".into(),
+            ..Default::default()
+        };
+        let mut known = vec![];
+        let mut hidden = vec!["pin:unchanged".into(), "old:A".into(), "uninstalled".into()];
+        Library::merge_review(
+            &[(a.clone(), true), (b.clone(), false)],
+            &mut hidden,
+            &mut known,
+        );
+        assert_eq!(
+            hidden,
+            vec!["pin:unchanged", "uninstalled", "epic:B", "title:gameb"]
+        );
+        assert!(a.reviewed(&known) && b.reviewed(&known));
+        assert!(
+            !Entry {
+                id: "new:C".into(),
+                ..Default::default()
+            }
+            .reviewed(&known)
+        );
+        Library::merge_review(&[(b, true)], &mut hidden, &mut known);
+        assert_eq!(hidden, vec!["pin:unchanged", "uninstalled"]);
+        assert_eq!(known.len(), 3);
+    }
+    #[test]
+    fn review_pins_aliases_and_future_games() {
+        let mut g = Entry {
+            id: "new".into(),
+            name: "Game B".into(),
+            aliases: vec!["steam:42".into()],
+            ..Default::default()
+        };
+        assert!(g.reviewed(&[]));
+        assert!(!g.reviewed(&["reviewed:v1".into()]));
+        assert!(g.reviewed(&["Steam:42".into()]));
+        assert!(g.hidden_by("title:gameb"));
+        g.id = "pin:chosen".into();
+        assert!(!g.hidden_by("title:gameb") && g.reviewed(&["reviewed:v1".into()]));
+    }
+    #[test]
+    fn league_companions_never_follow_other_riot_games() {
+        let mut g = Entry {
+            args: "--launch-product=league_of_legends --launch-patchline=live".into(),
+            ..Default::default()
+        };
+        assert!(g.league());
+        g.name = "Teamfight Tactics".into();
+        assert!(!g.league());
+        g.args = "--launch-product=valorant".into();
+        g.name = "VALORANT".into();
+        assert!(!g.league());
+        g.name = "League of Legends".into();
+        assert!(g.league());
+    }
     #[test]
     fn safe_shortcut_names_preserve_localized_titles() {
         assert_eq!(

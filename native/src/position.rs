@@ -121,6 +121,13 @@ impl Choice {
     }
 }
 static DOCK: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
+pub fn league_icon() -> Option<Vec<u8>> {
+    DOCK.lock()
+        .ok()?
+        .iter()
+        .find(|g| artwork::key(&g.name) == "leagueoflegends")
+        .map(|g| g.icon.clone())
+}
 pub fn games() -> Vec<Choice> {
     let mut v = vec![Choice::default()];
     v.extend(DOCK.lock().unwrap().iter().cloned());
@@ -289,6 +296,162 @@ pub fn reset(id: &str) -> bool {
     }
 }
 
+// Positions refer to the available travel, not the raw screen resolution.
+// That keeps a saved position inside the work area after size or DPI changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DockPosition {
+    Grid(u32),
+    Free(u32, u32, u32),
+}
+impl DockPosition {
+    fn legacy(edge: u32) -> Self {
+        Self::Grid(match edge {
+            0 => 3,
+            1 => 1,
+            2 => 5,
+            _ => 7,
+        })
+    }
+    pub fn load() -> Self {
+        reg_string(bridge::PREFS, "DockPlacement")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .filter(|p| match *p {
+                Self::Grid(n) => n < 9,
+                Self::Free(x, y, e) => x <= 100000 && y <= 100000 && e < 4,
+            })
+            .unwrap_or_else(|| Self::legacy(setting("DockEdge", 3)))
+    }
+    pub fn save(self) {
+        if let Ok(s) = serde_json::to_string(&self) {
+            bridge::string("DockPlacement", &s);
+            bridge::set("DockEdge", self.edge())
+        }
+    }
+    pub fn edge(self) -> u32 {
+        match self {
+            Self::Grid(3) => 0,
+            Self::Grid(5) => 2,
+            Self::Grid(0..=2) => 1,
+            Self::Free(_, _, e) => e,
+            _ => 3,
+        }
+    }
+    pub fn point(self, area: RECT, w: i32, h: i32, pad: i32) -> POINT {
+        match self {
+            Self::Free(x, y, _) => Anchor::Free(x, y).at(area, w, h, 96),
+            Self::Grid(i) => {
+                let axis = |span: i32, n: u32| {
+                    let span = span.max(0);
+                    let inset = pad.min(span / 2);
+                    match n {
+                        0 => inset,
+                        1 => span / 2,
+                        _ => span - inset,
+                    }
+                };
+                POINT {
+                    x: area.left + axis(area.right - area.left - w, i % 3),
+                    y: area.top + axis(area.bottom - area.top - h, i / 3),
+                }
+            }
+        }
+    }
+}
+pub fn migrate_dock() {
+    if reg_string(bridge::PREFS, "DockPlacement").is_none() && setting("DockScene", 0) == 3 {
+        let old = bar::orbit::Style::load();
+        DockPosition::Grid(old.side as u32 + if old.top { 0 } else { 6 }).save();
+    }
+}
+pub struct DockImage {
+    pub pixels: Vec<u32>,
+    pub w: i32,
+    pub h: i32,
+    pub dpi: i32,
+    pub rect: RECT,
+}
+impl DockImage {
+    fn canvas(&self, dpi: i32, r: RECT) -> Option<Canvas> {
+        if self.w <= 0 || self.h <= 0 || self.pixels.len() != (self.w * self.h) as usize {
+            return None;
+        }
+        let factor = (dpi as f64 / self.dpi as f64)
+            .min((r.right - r.left) as f64 / self.w as f64)
+            .min((r.bottom - r.top) as f64 / self.h as f64);
+        let w = (factor * self.w as f64).round().max(1.) as i32;
+        let h = (factor * self.h as f64).round().max(1.) as i32;
+        let c = Canvas::new(w, h)?;
+        let pixels = unsafe { std::slice::from_raw_parts_mut(c.bytes, (w * h) as usize) };
+        if (self.w, self.h) == (w, h) {
+            pixels.copy_from_slice(&self.pixels)
+        } else {
+            for y in 0..h {
+                for x in 0..w {
+                    pixels[(y * w + x) as usize] =
+                        self.pixels[((y * self.h / h) * self.w + x * self.w / w) as usize];
+                }
+            }
+        }
+        Some(c)
+    }
+}
+pub static MOVING_DOCK: AtomicBool = AtomicBool::new(false);
+static REQUEST: std::sync::Mutex<Option<mpsc::Sender<DockImage>>> = std::sync::Mutex::new(None);
+pub fn send_snapshot(bar: &bar::Bar, data: &bridge::Library, ready: bool) {
+    if let Ok(mut slot) = REQUEST.lock()
+        && let Some(tx) = slot.take()
+        && ready
+    {
+        let _ = tx.send(bar.snapshot(data));
+    }
+}
+pub fn edit_dock(owner: HWND) -> bool {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut slot) = REQUEST.lock() {
+        *slot = Some(tx)
+    } else {
+        return false;
+    }
+    post(SNAP_DOCK);
+    let Ok(image) = rx.recv_timeout(Duration::from_secs(2)) else {
+        return false;
+    };
+    let screens = screens();
+    let Some(screen) = screens.iter().find(|s| unsafe {
+        MonitorFromRect(&s.bounds, MONITOR_DEFAULTTONEAREST)
+            == MonitorFromRect(&image.rect, MONITOR_DEFAULTTONEAREST)
+    }) else {
+        return false;
+    };
+    let initial = Placement {
+        device: screen.name.clone(),
+        anchor: Anchor::drag(
+            POINT {
+                x: image.rect.left,
+                y: image.rect.top,
+            },
+            screen.area,
+            image.w,
+            image.h,
+        ),
+    };
+    MOVING_DOCK.store(true, Ordering::Release);
+    post(TRIGGER);
+    let result = run_editor(owner, initial, Layout::load(), Some(&image));
+    if let Some(Placement {
+        anchor: Anchor::Free(x, y),
+        device,
+    }) = result
+    {
+        if device != screen.name && reg_string(bridge::PREFS, "Display").as_deref() != Some("all") {
+            bridge::string("Display", &device)
+        }
+        DockPosition::Free(x, y, DockPosition::load().edge()).save();
+    }
+    MOVING_DOCK.store(false, Ordering::Release);
+    post(APPLY);
+    true
+}
 struct Editor {
     screen: Screen,
     canvas: Canvas,
@@ -296,7 +459,12 @@ struct Editor {
     button: i32,
 }
 impl Editor {
-    fn new(screen: Screen, layout: Layout, anchor: Anchor) -> Option<Self> {
+    fn new(
+        screen: Screen,
+        layout: Layout,
+        anchor: Anchor,
+        dock: Option<&DockImage>,
+    ) -> Option<Self> {
         let mut dx = 96;
         let mut dy = 96;
         unsafe {
@@ -308,7 +476,11 @@ impl Editor {
             );
         }
         let dpi = dx.clamp(96, 384) as i32;
-        let canvas = Canvas::paint(sample(layout), dpi)?;
+        let canvas = if let Some(image) = dock {
+            image.canvas(dpi, screen.bounds)?
+        } else {
+            Canvas::paint(sample(layout), dpi)?
+        };
         let point = anchor.at(screen.bounds, canvas.w, canvas.h, dpi);
         Some(Self {
             screen,
@@ -445,8 +617,21 @@ unsafe extern "system" fn editor_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
     }
 }
 pub fn edit(owner: HWND, placement: Placement, layout: Layout) -> Option<Placement> {
+    run_editor(owner, placement, layout, None)
+}
+fn run_editor(
+    owner: HWND,
+    placement: Placement,
+    layout: Layout,
+    dock: Option<&DockImage>,
+) -> Option<Placement> {
     unsafe {
-        let displays = screens();
+        let mut displays = screens();
+        if dock.is_some() {
+            for s in &mut displays {
+                s.bounds = s.area
+            }
+        }
         let mon = MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY);
         let screen = displays
             .iter()
@@ -457,7 +642,7 @@ pub fn edit(owner: HWND, placement: Placement, layout: Layout) -> Option<Placeme
                     .find(|s| MonitorFromRect(&s.bounds, MONITOR_DEFAULTTONEAREST) == mon)
             })
             .or_else(|| displays.first())?;
-        let mut e = Editor::new(screen.clone(), layout, placement.anchor)?;
+        let mut e = Editor::new(screen.clone(), layout, placement.anchor, dock)?;
         let name = wide("GameDock.PositionEditor");
         let module = GetModuleHandleW(null());
         RegisterClassW(&WNDCLASSW {
@@ -518,6 +703,7 @@ pub fn edit(owner: HWND, placement: Placement, layout: Layout) -> Option<Placeme
                 }
                 WM_PAINT => e.paint(h),
                 WM_KEYDOWN if msg.wParam == VK_ESCAPE as usize => break None,
+                WM_KEYDOWN if msg.wParam == VK_RETURN as usize => break Some(e.placement()),
 
                 m if m == WM_APP + 900 => break None,
                 WM_LBUTTONDOWN => {
@@ -535,11 +721,16 @@ pub fn edit(owner: HWND, placement: Placement, layout: Layout) -> Option<Placeme
                             && let Some(s) = displays
                                 .iter()
                                 .find(|s| MonitorFromRect(&s.bounds, MONITOR_DEFAULTTONEAREST) == m)
-                            && let Some(next) = Editor::new(s.clone(), layout, Anchor::Left)
+                            && let Some(next) = Editor::new(s.clone(), layout, Anchor::Left, dock)
                         {
                             locks = [None, None];
+                            drag = Some((
+                                x * next.canvas.w / e.canvas.w.max(1),
+                                y * next.canvas.h / e.canvas.h.max(1),
+                            ));
                             e = next
                         }
+                        let (x, y) = drag.unwrap();
                         let r = e.screen.bounds;
                         let dpi = e.button * 96 / 26;
                         e.point = POINT {
@@ -590,6 +781,25 @@ pub fn edit(owner: HWND, placement: Placement, layout: Layout) -> Option<Placeme
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dock_grid_includes_corners_and_respects_work_area() {
+        let r = RECT {
+            left: -1600,
+            top: 40,
+            right: 0,
+            bottom: 900,
+        };
+        for i in 0..9 {
+            let p = DockPosition::Grid(i).point(r, 340, 60, 8);
+            assert_eq!(p.x, [-1592, -970, -348][i as usize % 3]);
+            assert_eq!(p.y, [48, 440, 832][i as usize / 3]);
+        }
+        for e in 0..4 {
+            assert_eq!(DockPosition::legacy(e).edge(), e)
+        }
+        let p = DockPosition::Free(100000, 50000, 3).point(r, 340, 60, 8);
+        assert_eq!((p.x, p.y), (-340, 440));
+    }
     #[test]
     fn monitor_edges() {
         let r = RECT {

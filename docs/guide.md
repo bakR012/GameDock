@@ -8,6 +8,26 @@ In **Settings**, the × closes the window. To quit, use **Exit GameDock** at the
 
 Open **Library** to choose a shortcut folder. You can also drag files, folders or shortcuts onto the dock. Keep the original target available. To move an icon beyond the visible group, hold it at the dock edge while the list scrolls. Drop on the desktop to restore a shortcut. Windows grid alignment and automatic arrangement can affect where it lands.
 
+In **Library → Automatic discovery** or **Rescan games**, check the games you want on the dock. **Done** saves your selection. Back or Esc discards the review. After the first review, newly detected games wait for your next review. Manually added items are separate.
+
+![Review games before confirming the selection](images/review-en.png)
+
+*Sample library. A game’s initial appears when its icon is missing.*
+
+## Dock placement
+
+Open **Appearance** and choose a display. Select a square to move the dock there. The two side positions in the middle row turn a standard dock vertically. Black Hole stays horizontal. **Move freely** lets you drag across displays and snap to their edges or centre. Press Enter or ✓ to keep the position, Esc or × to cancel. **All displays** uses the same relative position on each screen.
+
+![Choose a display and move the dock](images/appearance-en.png)
+
+## League of Legends
+
+Open **Games → League of Legends → Add app**. Pick a local .exe or a shortcut to one, repeat for other apps and press **Done**. Uncheck an app and press **Done** to remove it. Companions open only when you launch League from GameDock. Choose apps you trust.
+
+## Update alerts
+
+In **About**, turn on **Notify me about updates** and use **Test notification**. Check Notification Center and the Windows settings for GameDock if the banner doesn’t appear. A test notification leaves your update preferences unchanged.
+
 ## Performance
 
 Open **General → Performance** and turn on **Show overlay**. Choose a game from your dock or **All games**, then **Edit**. Drag the frame and select ✓ to save or press Esc to cancel. Reset a game to inherit the default.
@@ -16,7 +36,7 @@ The picker edits placement. GameDock selects it automatically while you play. So
 
 ## Brightness
 
-Drag the main slider or choose 25%, 50%, 75% or 100%. With several supported displays the main slider sets them all. If their levels differ, it shows the average. Use the individual sliders below for separate levels. GameDock saves changes the hardware accepts. Turn on **General → Start with Windows** to restore them at sign-in. If an external monitor is unavailable, check its on-screen menu for DDC/CI and select **Refresh** in GameDock. Some monitors or adapters do not support this control.
+Drag the main slider to change brightness. With several supported displays the main slider sets them all. If their levels differ, it shows the average. Use the individual sliders below for separate levels. GameDock saves changes the hardware accepts. Turn on **General → Start with Windows** to restore them at sign-in. If an external monitor is unavailable, check its on-screen menu for DDC/CI and select **Refresh** in GameDock. Some monitors or adapters do not support this control.
 
 ## Themes
 
@@ -28,7 +48,7 @@ Open **Appearance → Theme store**. Scroll through the cards with the wheel or 
 - **Purchased a download?** Extract the ZIP. Choose **Import** and open the matching `.gdtheme` file. Keep the original download for reinstalling.
 - **Black Hole** uses the downloaded theme file. After applying it, open **Appearance → Customize Black Hole**. Scroll, drag the disk or use the left and right arrow keys in the editor to spin it. Drag an icon to rearrange games. Under **Motion**, choose a still dock, a moving disk or a rotating ring of games.
 - **Received a key?** Choose **Activate key** while online. A timed key starts on first redemption. Your Windows profile holds the activation. A new PC or profile reset may require another activation.
-- **Already own it?** Choose **Apply**. Return to **Appearance** to adjust size and icon count.
+- **Already own it?** Choose **Apply**. Return to **Appearance** to adjust the size. You can also choose the number of visible icons for Standard, Pixel Forge and AquaDrift.
 
 ## Updates
 
@@ -40,10 +60,20 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 
 - **الإعدادات** — لإغلاق النافذة اضغط ×. لإنهاء التطبيق استخدم زر الخروج أسفل القائمة الجانبية.
 - **الاختصارات** — اختر مجلداً من «المكتبة» أو اسحب ملفاً أو مجلداً أو اختصاراً إلى الشريط. أبقِ الملف الأصلي في مكانه. ثبّت المؤشر عند الحافة لتمرير القائمة أثناء الترتيب. قد تغيّر محاذاة ويندوز مكان الاختصار عند إعادته إلى سطح المكتب.
-- **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
-- **السطوع** — اسحب المنزلق أو اختر 25% أو 50% أو 75% أو 100%. عند توصيل أكثر من شاشة مدعومة يضبط المنزلق الرئيسي سطوعها جميعًا ويعرض المتوسط عند اختلاف النسب. لضبط شاشة واحدة استخدم منزلقها الخاص. فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.
+- **المكتبة** — من «اكتشاف تلقائي» أو «إعادة فحص الألعاب» حدّد الألعاب ثم اضغط «تم». الرجوع يلغي التغييرات. بعد المراجعة الأولى تنتظر الألعاب الجديدة موافقتك. تبقى الإضافات اليدوية منفصلة.
 
-![معاينة متحرّكة لخيارات السطوع على شاشة تجريبية](images/brightness-motion.png)
+![مراجعة الألعاب وتحديد ما يظهر على الشريط](images/review-ar.png)
+
+*مكتبة تجريبية. يظهر الحرف الأول من اسم اللعبة عند غياب أيقونتها.*
+
+- **موضع الشريط** — من «المظهر» اختر الشاشة وأحد المربعات التسعة. يوجّه المربعان الجانبيان في الصف الأوسط الشريط عموديًا، ويبقى Black Hole أفقيًا. اختر «تحريك حر» للسحب بين الشاشات، ثم Enter للحفظ أو Esc للإلغاء. يطبّق خيار «كل الشاشات» الموضع نفسه نسبيًا.
+
+![اختيار الشاشة وموضع الشريط](images/appearance-ar.png)
+
+- **League of Legends** — في «الألعاب» اختر اللعبة وأضف تطبيقًا محليًا موثوقًا أو اختصاره، وكرّر لإضافة المزيد. اضغط «تم» للحفظ. تفتح التطبيقات عند تشغيل اللعبة من الشريط. ألغِ التحديد واحفظ لإزالتها.
+- **التحديثات** — فعّل «نبّهني عند توفر تحديث» من «عن التطبيق» ثم اختر «تجربة الإشعار». إذا لم يظهر التنبيه، راجع مركز الإشعارات وإعدادات ويندوز.
+- **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
+- **السطوع** — اسحب المنزلق لتغيير السطوع. عند توصيل أكثر من شاشة مدعومة يضبط المنزلق الرئيسي سطوعها جميعًا ويعرض المتوسط عند اختلاف النسب. لضبط شاشة واحدة استخدم منزلقها الخاص. فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.
 
 - **Black Hole** — استورد ملف المظهر وطبّقه، ثم افتح «تخصيص Black Hole». دوّر القرص بالعجلة أو بالسحب أو بسهمَي اليمين واليسار في صفحة التخصيص. اسحب الأيقونات لترتيبها. من «الحركة» اختر وضع السكون أو حركة القرص وحده أو دورانه مع الأيقونات.
 - **المظاهر** — افتح «متجر المظاهر» ومرّر بالعجلة أو الأسهم. يبقى زرا «استيراد» و«تفعيل مفتاح» أعلى القائمة. فك ضغط التنزيل ثم استورد ملف `.gdtheme` واحتفظ به. إن كان معك مفتاح، فعّله وأنت متصل بالإنترنت. تبدأ مدة المفتاح المؤقت عند أول تفعيل، وقد يحتاج تبديل الجهاز أو حساب ويندوز إلى تفعيل جديد. للمظهر المملوك اختر «تطبيق» مباشرة.

@@ -159,8 +159,9 @@ impl Ui {
                 let count = s.visible;
                 *s = Style::default();
                 s.visible = count;
+                s.scale = old.scale;
             }
-            10..=13 => self.orbit_tab = Some(v),
+            10..=12 => self.orbit_tab = Some(v),
 
             20..=24 => s.palette = v,
             30..=34 => s.halo = v,
@@ -180,17 +181,6 @@ impl Ui {
             110..=114 => s.depth = v,
             120..=124 => s.icons = v,
             130..=133 => s.density = v,
-            140..=144 => s.scale = v,
-            150..=151 => s.top = v == 0,
-            160..=162 => s.side = v,
-            170 => {
-                self.orbit_tab = None;
-                self.page = 0;
-                self.open_subpage(Subpage::Home);
-                self.offset = 0;
-                self.focus = 0;
-                return;
-            }
             _ => return,
         }
         if *s != old {
@@ -211,25 +201,22 @@ impl Ui {
         let t = |a: &'static str, b: &'static str| if en { a } else { b };
         let tab = self.orbit_tab.unwrap_or(0);
         let u = self;
-        let accent = u.accent;
-        u.accent = s.accent();
         for (i, title) in [
             t("Colour", "الألوان"),
             t("Motion", "الحركة"),
             t("Orbit", "المدار"),
-            t("Placement", "الموضع"),
         ]
         .into_iter()
         .enumerate()
         {
-            let x = 212 + i as i32 * 151;
+            let x = 212 + i as i32 * 201;
             let on = i == tab;
             let id = 610 + i as u32;
-            let rect = [x, 255, 151, 44];
+            let rect = [x, 255, 201, 44];
             u.spot(id, rect);
             let heat = u.hover(id);
             let base = mix(u.bg(), u.accent, heat * 11 / 100);
-            u.tile_fill_only(dc, id, [x + 5, 258, 141, 35], base);
+            u.tile_fill_only(dc, id, [x + 5, 258, 191, 35], base);
             u.text(
                 dc,
                 rect,
@@ -244,7 +231,7 @@ impl Ui {
                 true,
             );
         }
-        u.box_at(dc, 212 + u.tab_position(tab) + 41, 296, 69, 3, 2, u.accent);
+        u.box_at(dc, 212 + u.tab_position(tab) + 66, 296, 69, 3, 2, u.accent);
         let sizes = [
             t("Tiny", "مصغّر"),
             t("Small", "صغير"),
@@ -433,50 +420,8 @@ impl Ui {
                     &[],
                 );
             }
-            _ => {
-                choose(
-                    u,
-                    dc,
-                    0,
-                    t("Dock size", "حجم الشريط"),
-                    14,
-                    s.scale,
-                    &sizes,
-                    &[],
-                );
-                choose(
-                    u,
-                    dc,
-                    1,
-                    t("Screen edge", "حافة الشاشة"),
-                    15,
-                    (!s.top) as usize,
-                    &[t("Top", "الأعلى"), t("Bottom", "الأسفل")],
-                    &[],
-                );
-                choose(
-                    u,
-                    dc,
-                    2,
-                    t("Alignment", "المحاذاة"),
-                    16,
-                    s.side,
-                    &[t("Left", "يسار"), t("Centre", "وسط"), t("Right", "يمين")],
-                    &[],
-                );
-                u.btn(
-                    dc,
-                    770,
-                    [X, 496, W, 48],
-                    t(
-                        "Choose displays in General",
-                        "اختيار الشاشات في الإعدادات العامة",
-                    ),
-                    false,
-                );
-            }
+            _ => {}
         }
-        u.accent = accent;
     }
 }
 fn choose(
@@ -499,7 +444,7 @@ fn choose(
         let x = 350 + 465 * i as i32 / n;
         let w = 350 + 465 * (i as i32 + 1) / n - x - 3;
         let rect = [x, y + 6, w, 37];
-        let tint = colors.get(i).copied().unwrap_or(u.accent);
+        let tint = u.accent;
 
         let heat = u.hover(id);
         let base = if on {
@@ -526,7 +471,7 @@ fn choose(
         u.box_at(dc, x + 1, y + 7, w - 2, 35, 9, u.tile_fill(id, base));
         let sw = if colors.is_empty() { 0 } else { 21 };
         if sw != 0 {
-            u.box_at(dc, x + 7, y + 18, 13, 13, 8, tint)
+            u.box_at(dc, x + 7, y + 18, 13, 13, 8, colors[i])
         }
         u.text(
             dc,

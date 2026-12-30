@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.15.8](RELEASE-1.15.8.md) | Dock placement, game selection and League companions | تحريك الشريط واختيار الألعاب وتطبيقات League |
 | [1.15.7](RELEASE-1.15.7.md) | FPS access checks and hybrid graphics | فحص إذن الإطارات ودعم تعدد بطاقات الرسوميات |
 | [1.15.6](RELEASE-1.15.6.md) | Open source links and centred display numbers | شعارات المصادر المفتوحة وتوسيط أرقام الشاشات |
 | [1.15.5](RELEASE-1.15.5.md) | Windows display numbers in Brightness | مطابقة أرقام الشاشات لترتيب ويندوز |

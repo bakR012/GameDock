@@ -3,7 +3,6 @@ use super::*;
 
 const ALL: u32 = 500;
 const HERO: i32 = 142;
-const PRESETS: [u32; 4] = [25, 50, 75, 100];
 
 // Line metrics include ascenders, bearings and space below the baseline. Trim
 // those once per label and pixel size so even "1" has a centred silhouette.
@@ -89,7 +88,11 @@ impl Ui {
             _ if (key == VK_RIGHT) == self.en => (raw + 1).min(100),
             _ => raw.saturating_sub(1),
         };
-        self.stop_light();
+        if id == ALL {
+            self.glide_light(self.light_level(raw), value);
+        } else {
+            self.stop_light();
+        }
         self.apply_light(id, value);
     }
     fn read_level(&self, id: u32) -> Option<(u32, bool)> {
@@ -122,17 +125,6 @@ impl Ui {
                 m.busy = true;
             }
         }
-    }
-    pub(super) fn light_preset(&mut self, id: u32) {
-        let Some((current, _)) = self.read_level(ALL) else {
-            return;
-        };
-        let Some(&value) = PRESETS.get(id.wrapping_sub(171) as usize) else {
-            return;
-        };
-        self.glide_light(self.light_level(current), value);
-        // Only the final target goes to the worker. Interpolation is strictly visual.
-        self.apply_light(ALL, value);
     }
     fn brightness_track(&mut self, dc: HDC, id: u32, mid: i32, level: u32, tone: u32) {
         let (left, span) = track(id);
@@ -283,41 +275,7 @@ impl Ui {
             true,
         );
         self.brightness_track(dc, ALL, mid, shown, tone);
-        for (i, value) in PRESETS.iter().enumerate() {
-            let cmd = 171 + i as u32;
-            let x = X + i as i32 * 155;
-            let top = y + HERO + 10;
-            let color = [0xadb9ff, 0x91cfff, 0xffce85, 0xffaf77][i];
-            let on = !mixed && *value == pct && !failed;
-            let base = mix(
-                self.card(),
-                color,
-                if on { 17 } else { self.hover(cmd) * 9 / 100 },
-            );
-            self.tile(dc, cmd, [x, top, 147, 40], false, base);
-            self.text(
-                dc,
-                [x + 26, top, 25, 40],
-                ["\u{e708}", "\u{e793}", "\u{e706}", "\u{e706}"][i],
-                if i == 3 { 20 } else { 15 },
-                false,
-                color,
-                true,
-            );
-            self.text(
-                dc,
-                [x + 51, top, 73, 40],
-                &format!("{value}%"),
-                15,
-                true,
-                if on { color } else { self.fg() },
-                true,
-            );
-            if on {
-                self.box_at(dc, x + 56, top + 37, 35, 3, 1, color)
-            }
-        }
-        y + HERO + 50
+        y + HERO
     }
     fn monitor(&mut self, dc: HDC, index: usize, y: i32, base: u32, ink: u32) {
         let label = &self.displays[index].number;

@@ -370,16 +370,54 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             0x02a3 => LEAVE,
             WM_LBUTTONDOWN => {
                 SetCapture(h);
+                // A non-activating tool window may stop receiving mouse messages
+                // outside its bounds. Poll only for the lifetime of this press.
+                SetTimer(h, 61, 16, None);
                 DOWN
             }
+            WM_TIMER if w == 61 => {
+                let mut pt = POINT::default();
+                if GetCapture() != h
+                    || GetCursorPos(&mut pt) == 0
+                    || ScreenToClient(h, &mut pt) == 0
+                {
+                    KillTimer(h, 61);
+                    if GetCapture() == h {
+                        ReleaseCapture();
+                    }
+                    return 0;
+                }
+                let coord = (pt.x as u16 as usize | ((pt.y as u16 as usize) << 16)) as isize;
+                let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                    VK_RBUTTON
+                } else {
+                    VK_LBUTTON
+                };
+                if GetAsyncKeyState(button as i32) >= 0 {
+                    KillTimer(h, 61);
+                    PostMessageW(h, EVENT, UP, coord);
+                    ReleaseCapture();
+                } else {
+                    let mut r = RECT::default();
+                    GetClientRect(h, &mut r);
+                    if PtInRect(&r, pt) == 0 {
+                        PostMessageW(h, EVENT, HOVER, coord);
+                    }
+                }
+                return 0;
+            }
             WM_LBUTTONUP => {
+                KillTimer(h, 61);
                 // Releasing capture synchronously sends WM_CAPTURECHANGED.
                 // Queue the completed drop before the cancellation signal.
                 PostMessageW(h, EVENT, UP, l);
                 ReleaseCapture();
                 return 0;
             }
-            WM_CAPTURECHANGED => CANCEL_DRAG,
+            WM_CAPTURECHANGED => {
+                KillTimer(h, 61);
+                CANCEL_DRAG
+            }
             WM_CANCELMODE => {
                 if GetCapture() == h {
                     ReleaseCapture();
@@ -509,6 +547,7 @@ const RELOAD: usize = 301;
 const NEW_VERSION: usize = 302;
 const HUD_CONFIG: usize = 303;
 const HUD_READING: usize = 304;
+const SNAP_DOCK: usize = 305;
 fn file_drop(handle: HDROP) {
     unsafe {
         let mut failed = false;
@@ -588,7 +627,8 @@ fn present(bars: &[bar::Bar], mode: bool, game: bool) -> bool {
         for b in bars {
             let same = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
                 == MonitorFromWindow(b.hwnd, MONITOR_DEFAULTTONEAREST);
-            let hide = hidden(mode, game, same);
+            let hide =
+                hidden(mode, game, same) || counter::position::MOVING_DOCK.load(Ordering::Acquire);
             visible |= !hide;
             if hide == (IsWindowVisible(b.hwnd) != 0) {
                 ShowWindow(b.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
@@ -663,6 +703,14 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
 fn over_desktop(pt: POINT) -> bool {
     unsafe {
         let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        if root.is_null() {
+            return false;
+        }
+        if root == GetShellWindow()
+            || !FindWindowExW(root, null_mut(), wide("SHELLDLL_DefView").as_ptr(), null()).is_null()
+        {
+            return true;
+        }
         let mut buf = [0u16; 64];
         let n = GetClassNameW(root, buf.as_mut_ptr(), 64);
         matches!(
@@ -671,6 +719,25 @@ fn over_desktop(pt: POINT) -> bool {
         )
     }
 }
+fn return_shortcut(hwnd: HWND, data: &bridge::Library, index: usize, screen: POINT, en: bool) {
+    let Some(entry) = data.games.get(index) else {
+        return;
+    };
+    if bridge::restore_to_desktop(entry, screen).is_ok() {
+        data.hide(index);
+        post(RELOAD);
+    } else {
+        panel::alert(
+            hwnd,
+            if en {
+                "Could not create a desktop shortcut. The item is still on the dock."
+            } else {
+                "تعذّر إنشاء اختصار على سطح المكتب. بقي العنصر على الشريط."
+            },
+        );
+    }
+}
+
 fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
     let e = &data.games[index];
     let automatic = preference("AutomaticGames", true);
@@ -703,6 +770,9 @@ fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
                 add(5, "Add app or file…", "إضافة تطبيق أو ملف…")
             }
         }
+        if e.conflict.is_none() {
+            add(7, "Return to desktop", "إرجاع إلى سطح المكتب");
+        }
         add(6, "Remove from dock", "إزالة من الشريط");
         SetForegroundWindow(window);
         let cmd = TrackPopupMenu(
@@ -718,6 +788,7 @@ fn item_menu(window: HWND, data: &bridge::Library, index: usize, en: bool) {
         match cmd {
             1 => panel::open(5),
             2 => repair(window, e, en),
+            7 => return_shortcut(window, data, index, at, en),
             3 => {
                 let game = e.clone();
                 thread::spawn(move || {
@@ -1003,6 +1074,10 @@ fn main() {
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        if !probe && !bench {
+            counter::position::migrate_dock();
+            SetCurrentProcessExplicitAppUserModelID(wide(update::APP_ID).as_ptr());
+        }
         let module = GetModuleHandleW(null());
         let class = wide("GameDock.Host.14");
         // MAKEINTRESOURCEW(1) is an integer resource ID, not a dereferenceable pointer.
@@ -1104,7 +1179,7 @@ fn main() {
         if probe {
             SetTimer(h, 6, 30000, None);
         } else {
-            SetTimer(h, 4, 30000, None);
+            SetTimer(h, 4, 12000, None);
             if arg == "--settings" {
                 post(OPEN)
             }
@@ -1238,6 +1313,10 @@ fn main() {
                             break 'events;
                         }
                         6 if probe => std::process::exit(9),
+                        61 => {
+                            DispatchMessageW(&msg);
+                            continue;
+                        }
                         _ => continue,
                     },
 
@@ -1365,6 +1444,9 @@ fn main() {
                         }
                         continue;
                     }
+                    SNAP_DOCK => {
+                        counter::position::send_snapshot(&bars[0], &data, ready);
+                    }
                     APPLY | REFIT => {
                         pressed = None;
                         dragging = false;
@@ -1472,7 +1554,12 @@ fn main() {
                     }
                     UP => {
                         b.release_icon();
-                        if let Some((start, from, _)) = pressed.take() {
+                        if let Some((start, from, origin)) = pressed.take() {
+                            // Fast drags can cross the window without a single WM_MOUSEMOVE.
+                            dragging |= start >= 0
+                                && !b.drop_inside(p)
+                                && ((p.x - origin.x).abs() >= GetSystemMetrics(SM_CXDRAG)
+                                    || (p.y - origin.y).abs() >= GetSystemMetrics(SM_CYDRAG));
                             b.drag(None);
                             start_motion(&mut motion_clock);
                             if dragging && start < 0 && b.orbital() {
@@ -1485,7 +1572,7 @@ fn main() {
                                 if GetAsyncKeyState(VK_ESCAPE as i32) < 0 {
                                     continue;
                                 }
-                                if b.inside(p) {
+                                if b.drop_inside(p) {
                                     let gap = b.gap(p, data.games.len());
                                     let target = gap.saturating_sub((gap > from) as usize);
                                     if target != from {
@@ -1494,26 +1581,32 @@ fn main() {
                                             let _ = startup::save(&data.games);
                                         }
                                         counter::position::sync(&data);
-                                        place(&mut bars, &data, probe);
+                                        for bar in &mut bars {
+                                            bar.reordered(&data);
+                                        }
                                     }
                                 } else {
                                     let mut screen = p;
                                     if ClientToScreen(msg.hwnd, &mut screen) != 0
-                                        && over_desktop(screen)
                                         && let Some(entry) = data.games.get(from)
                                     {
-                                        if bridge::restore_to_desktop(entry, screen).is_ok() {
-                                            data.hide(from);
-                                            post(RELOAD);
-                                        } else {
-                                            panel::alert(
+                                        // Replacement desktops do not necessarily expose Explorer's window classes.
+                                        // Confirm an ambiguous drop rather than silently losing the user's item.
+                                        let confirmed = over_desktop(screen) || {
+                                            let question = if en {
+                                                format!("Return {} to the desktop?", entry.name)
+                                            } else {
+                                                format!("إرجاع {} إلى سطح المكتب؟", entry.name)
+                                            };
+                                            MessageBoxW(
                                                 h,
-                                                if en {
-                                                    "Could not create a desktop shortcut. The item is still on the dock."
-                                                } else {
-                                                    "تعذّر إنشاء اختصار على سطح المكتب. بقي العنصر على الشريط."
-                                                },
-                                            );
+                                                wide(&question).as_ptr(),
+                                                wide("GameDock").as_ptr(),
+                                                MB_YESNO | MB_DEFBUTTON2,
+                                            ) == IDYES
+                                        };
+                                        if confirmed {
+                                            return_shortcut(h, &data, from, screen, en);
                                         }
                                     }
                                 }
@@ -1590,7 +1683,9 @@ fn main() {
                                     let _ = startup::save(&data.games);
                                 }
                                 counter::position::sync(&data);
-                                place(&mut bars, &data, probe);
+                                for bar in &mut bars {
+                                    bar.reordered(&data);
+                                }
                             }
                         }
                     }

@@ -47,6 +47,48 @@ pub fn special(id: u32) -> PathBuf {
 pub fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
+use windows::Win32::{
+    Foundation::PROPERTYKEY,
+    System::{Com::StructuredStorage::*, Variant::VT_LPWSTR},
+    UI::Shell::PropertiesSystem::IPropertyStore,
+};
+const ID: &str = "bakR012.GameDock";
+const APP_KEY: PROPERTYKEY = PROPERTYKEY {
+    fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+    pid: 5,
+};
+const ACTIVATOR: PROPERTYKEY = PROPERTYKEY { pid: 26, ..APP_KEY };
+const TOAST_ID: windows::core::GUID =
+    windows::core::GUID::from_u128(0x4586934f_8c65_491a_828b_65b08b6a70bb);
+fn identify(link: &IShellLinkW) -> windows::core::Result<()> {
+    let store = link.cast::<IPropertyStore>()?;
+    unsafe {
+        let mut text = PROPVARIANT::default();
+        PropVariantChangeType(
+            &mut text,
+            &PROPVARIANT::from(ID),
+            PROPVAR_CHANGE_FLAGS(0),
+            VT_LPWSTR,
+        )?;
+        store.SetValue(&APP_KEY, &text)?;
+        // Protocol toasts use a stable stub CLSID so Windows can keep them in history.
+        store.SetValue(&ACTIVATOR, &InitPropVariantFromCLSID(&TOAST_ID)?)?;
+        store.Commit()
+    }
+}
+fn check_identity(dir: &Path, exe: &Path) -> windows::core::Result<bool> {
+    let file = dir.join("GameDock.lnk");
+    shortcut(exe, &file)?;
+    unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        l.cast::<IPersistFile>()?
+            .Load(PCWSTR(wide(&path(&file)).as_ptr()), STGM_READ)?;
+        let props = l.cast::<IPropertyStore>()?;
+        let id = props.GetValue(&APP_KEY)?;
+        let cls = props.GetValue(&ACTIVATOR)?;
+        Ok(id.to_string() == ID && cls.vt() == windows::Win32::System::Variant::VT_CLSID)
+    }
+}
 pub fn shortcut(target: &Path, dest: &Path) -> windows::core::Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -54,6 +96,7 @@ pub fn shortcut(target: &Path, dest: &Path) -> windows::core::Result<()> {
         if let Some(dir) = target.parent() {
             l.SetWorkingDirectory(PCWSTR(wide(&path(dir)).as_ptr()))?;
         }
+        identify(&l)?;
         l.cast::<IPersistFile>()?
             .Save(PCWSTR(wide(&path(dest)).as_ptr()), true)
     }
@@ -94,7 +137,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.15.7").as_ptr(),
+            wide("GameDock 1.15.8").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -440,6 +483,7 @@ fn check() -> Result<()> {
         tx.done = true;
     }
     ensure(fs::read(&p)? == BIN)?;
+    ensure(check_identity(&dir, &p).unwrap_or(false))?;
     let status = Command::new(&p).arg("--check").current_dir(&dir).status()?;
     ensure(status.success() && dir.join("native-metrics.csv").is_file())
 }
@@ -486,8 +530,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.15.7 for this user?",
-                        "تثبيت وتشغيل GameDock 1.15.7 لهذا المستخدم؟"
+                        "Install and start GameDock 1.15.8 for this user?",
+                        "تثبيت وتشغيل GameDock 1.15.8 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),
@@ -516,7 +560,16 @@ fn main() {
         std::process::exit(1);
     }
     if args.get(1).is_some_and(|v| v == "--test-install") {
-        std::process::exit(if check().is_ok() { 0 } else { 6 })
+        unsafe {
+            if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+                std::process::exit(6)
+            }
+        }
+        let ok = check().is_ok();
+        unsafe {
+            CoUninitialize();
+        }
+        std::process::exit(if ok { 0 } else { 6 })
     }
     unsafe {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);

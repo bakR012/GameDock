@@ -5,7 +5,7 @@
 <h3 align="center">Your games, one dock.</h3>
 <p align="center">Launch games from different libraries and your own shortcuts in one place.<br>Free and open source. Built in Rust for Windows x64.</p>
 
-<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.7/GameDock-Setup-1.15.7.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
+<p align="center"><strong><a href="https://github.com/bakR012/GameDock/releases/download/v1.15.8/GameDock-Setup-1.15.8.exe">↓ Download for Windows x64</a></strong>　·　<a href="https://github.com/bakR012/GameDock/releases/latest">Latest release</a>　·　<a href="docs/guide.md">Quick guide</a></p>
 
 <p align="center"><a href="https://github.com/bakR012/GameDock/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/bakR012/GameDock?label=release&amp;color=69cbe8"></a> <a href="https://github.com/bakR012/GameDock/releases"><img alt="Release asset downloads" src="https://img.shields.io/github/downloads/bakR012/GameDock/total?label=downloads&amp;color=70d9bb"></a> <a href="https://github.com/bakR012/GameDock/actions/workflows/release.yml"><img alt="Windows build" src="https://img.shields.io/github/actions/workflow/status/bakR012/GameDock/release.yml?label=windows"></a> <a href="https://github.com/bakR012/GameDock/blob/main/LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-aeb7ef"></a></p>
 
@@ -14,9 +14,10 @@
 
 ## Set up your dock
 
-1. **Add a game.** Run the installer. Open **Library** to choose a folder, or drag a shortcut straight onto the dock.
+1. **Add a game.** Open **Library → Automatic discovery**. Tick your games and press **Done**. Use **Rescan games** for new titles or drop a shortcut on the dock.
 2. **Arrange your favourites.** Drag to reorder. Scroll to reach more games. Drop a game on the desktop to put a shortcut back.
-3. **Make it fit.** Choose a screen and edge in **General**. Adjust dock size and the number of visible icons in **Appearance**.
+3. **Make it fit.** In **Appearance**, choose a display and one of nine positions, or drag the dock with **Move freely**. Black Hole fits icons to the orbit automatically.
+4. **Play League with your tools.** In **Games → League of Legends**, add the apps you want to open with the game. Launch League from the dock.
 
 Click the dock menu or tray icon for settings. Right-click for **Restart** or **Exit**.
 
@@ -28,7 +29,7 @@ Click the dock menu or tray icon for settings. Right-click for **Restart** or **
 
 | [Performance](docs/performance.md) | [Brightness](docs/guide.md#brightness) |
 | :--- | :--- |
-| [![Performance overlay with a per-game position picker](docs/images/performance-en.png)](docs/images/performance-en.png) | [![Brightness presets, two adjustable displays and one unavailable screen](docs/images/brightness-en.png)](docs/images/brightness-en.png) |
+| [![Performance overlay with a per-game position picker](docs/images/performance-en.png)](docs/images/performance-en.png) | [![Brightness sliders for two displays and one unavailable screen](docs/images/brightness-en.png)](docs/images/brightness-en.png) |
 | Keep FPS clear of the minimap. Drag the overlay once per game and GameDock remembers where it goes. | Dim a second screen without touching the first. Adjust supported displays together or separately. |
 
 The overlay starts off. Preview readings and display levels above are examples. Click any screenshot to see it full size.
@@ -48,7 +49,7 @@ Scroll to bring a game to the front of the orbit. Drag its icon to change the or
 
 [![Disk colours, light trails, glow and pixel detail](docs/images/black-hole-en.png)](docs/images/black-hole-en.png)
 
-After applying the theme, open **Appearance → Customize Black Hole** to adjust the colours, motion, tilt, depth and position.
+After applying the theme, open **Appearance → Customize Black Hole** to adjust the colours, motion, tilt, depth and spacing.
 
 </details>
 

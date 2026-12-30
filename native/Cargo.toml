@@ -1,6 +1,6 @@
 [package]
 name = "gamedock-native"
-version = "1.15.7"
+version = "1.15.8"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -24,7 +24,7 @@ zeroize = "1"
 serde = {version="1", features=["derive"]}
 sha2 = "0.10"
 ed25519-dalek = {version = "3.0", default-features=false, features=["fast","zeroize"]}
-windows = {version = "=0.62.2",features=["Win32_System_Wmi","Win32_System_Ole","Win32_System_Variant","Win32_System_Rpc","UI_Notifications","Data_Xml_Dom","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_System_Com","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem"]}
+windows = {version = "=0.62.2",features=["Win32_System_Wmi","Win32_System_Ole","Win32_System_Variant","Win32_System_Rpc","UI_Notifications","Data_Xml_Dom","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_UI_Shell_PropertiesSystem","Win32_System_Com_StructuredStorage","Win32_System_Com","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem"]}
 [profile.release]
 opt-level = "s"
 strip = true

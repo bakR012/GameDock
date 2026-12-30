@@ -197,7 +197,7 @@ impl Ui {
         if old.2 && new.2 && old.5 != new.5 {
             self.fx.tab = Some(Track::new(filter, self.store_indicator(new.5), 185));
         } else if let (Some(from), Some(i)) = (tab, new.4) {
-            self.fx.tab = Some(Track::new(from, i as i32 * 151, 185));
+            self.fx.tab = Some(Track::new(from, i as i32 * 201, 185));
         } else {
             self.fx.enter = Some(Track::new(9, 0, 175));
         }
@@ -212,7 +212,7 @@ impl Ui {
         self.nav_position_for(self.page)
     }
     pub(super) fn tab_position(&self, tab: usize) -> i32 {
-        self.fx.tab.map_or(151 * tab as i32, |v| v.value)
+        self.fx.tab.map_or(201 * tab as i32, |v| v.value)
     }
     pub(super) fn store_indicator(&self, owned: bool) -> i32 {
         self.fx

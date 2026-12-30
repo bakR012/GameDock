@@ -481,11 +481,7 @@ struct Canvas {
     h: i32,
 }
 impl Canvas {
-    fn paint(d: Dashboard, dpi: i32) -> Option<Self> {
-        let cells = d.cells();
-        let px = |v: i32| (v * dpi + 48) / 96;
-        let w = px(4 + cells.iter().map(|v| v.2).sum::<i32>());
-        let h = px(26);
+    fn new(w: i32, h: i32) -> Option<Self> {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             if dc.is_null() {
@@ -512,6 +508,17 @@ impl Canvas {
                 w,
                 h,
             };
+            Some(c)
+        }
+    }
+    fn paint(d: Dashboard, dpi: i32) -> Option<Self> {
+        let cells = d.cells();
+        let px = |v: i32| (v * dpi + 48) / 96;
+        let w = px(4 + cells.iter().map(|v| v.2).sum::<i32>());
+        let h = px(26);
+        let c = Self::new(w, h)?;
+        let dc = c.dc;
+        unsafe {
             let font = CreateFontW(
                 -px(13),
                 0,

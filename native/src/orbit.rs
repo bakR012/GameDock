@@ -1114,7 +1114,7 @@ impl Style {
             .filter(|s| s.valid())
             .unwrap_or_default();
         s.scale = setting("DockSize", 2).min(4) as usize;
-        s.visible = setting("VisibleCount", 12).clamp(1, 24) as usize;
+        s.visible = MAX;
         s
     }
     pub(crate) fn save(self) {
@@ -1122,7 +1122,6 @@ impl Style {
             && let Ok(raw) = serde_json::to_string(&self)
         {
             bridge::string("BlackHoleStyle", &raw);
-            bridge::set("DockSize", self.scale as u32);
         }
     }
 }
@@ -1309,16 +1308,7 @@ impl Bar {
         }
         self.width = w;
         self.height = self.orbit.as_ref().unwrap().scene.canvas.h;
-        let x = match s.side {
-            0 => area.left + 5,
-            2 => area.right - w - 5,
-            _ => (area.left + area.right - w) / 2,
-        };
-        let y = if s.top {
-            area.top + 4
-        } else {
-            area.bottom - self.height - 4
-        };
+        let POINT { x, y } = counter::position::DockPosition::load().point(area, w, self.height, 5);
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -1331,7 +1321,7 @@ impl Bar {
                 if offscreen { -12000 } else { y },
                 w,
                 self.height,
-                SWP_NOACTIVATE,
+                self.placement_flags(),
             );
         }
         self.orbit_step(data);
