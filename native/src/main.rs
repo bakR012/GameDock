@@ -136,6 +136,7 @@ fn process_path(window: HWND) -> Option<PathBuf> {
 struct GameFocus {
     window: HWND,
     pid: u32,
+    frame_host: bool,
     java: bool,
     profile: String,
     shell: bool,
@@ -147,6 +148,29 @@ fn window_title(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 impl GameFocus {
+    // Packaged games can render in a child window owned by a different
+    // process. Keep placement tied to the top-level window.
+    fn render_pid(&self) -> u32 {
+        if self.frame_host {
+            unsafe {
+                let child = FindWindowExW(
+                    self.window,
+                    null_mut(),
+                    wide("Windows.UI.Core.CoreWindow").as_ptr(),
+                    null(),
+                );
+                let mut render = 0;
+                if !child.is_null()
+                    && GetWindowThreadProcessId(child, &mut render) != 0
+                    && render != 0
+                    && render != std::process::id()
+                {
+                    return render;
+                }
+            }
+        }
+        self.pid
+    }
     fn playing(&mut self, games: &[Game]) -> bool {
         let h = unsafe { GetForegroundWindow() };
         if h.is_null() {
@@ -162,6 +186,7 @@ impl GameFocus {
             self.java = false;
             self.profile.clear();
             self.shell = false;
+            self.frame_host = false;
             self.game = if let Some(path) = process_path(h) {
                 let name = path
                     .file_name()
@@ -169,6 +194,7 @@ impl GameFocus {
                     .to_string_lossy()
                     .to_ascii_lowercase();
                 self.profile = counter::position::for_path(&path, &name);
+                self.frame_host = name == "applicationframehost.exe";
                 self.shell = matches!(
                     name.as_str(),
                     "explorer.exe" | "shellexperiencehost.exe" | "dwm.exe"

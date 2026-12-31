@@ -2,17 +2,17 @@ name: Build reviewed Windows release
 on:
   push:
     branches: [main]
-    paths: ['docs/releases/RELEASE-1.15.9.md']
+    paths: ['docs/releases/RELEASE-1.16.0.md']
   workflow_dispatch:
     inputs:
       confirm:
-        description: Type verify for private checks or v1.15.9-unsigned to publish this Windows patch with GitHub provenance
+        description: Type verify for private checks or v1.16.0-unsigned to publish this Windows patch with GitHub provenance
         required: true
         type: string
 permissions:
   contents: read
 concurrency:
-  group: gamedock-release-1-15-9
+  group: gamedock-release-1-16-0
 jobs:
   verify:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm == 'verify'
@@ -39,12 +39,12 @@ jobs:
           create-storage-record: false
           subject-path: |
             GameDock.exe
-            test-artifacts/GameDock-Setup-1.15.9.exe
+            test-artifacts/GameDock-Setup-1.16.0.exe
   build:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'Release GameDock 1.15.9') ||
-       (github.event_name == 'workflow_dispatch' && inputs.confirm == 'v1.15.9-unsigned'))
+      ((github.event_name == 'push' && github.event.head_commit.message == 'Release GameDock 1.16.0') ||
+       (github.event_name == 'workflow_dispatch' && inputs.confirm == 'v1.16.0-unsigned'))
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -55,18 +55,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build the approved unsigned 1.15.9 patch and test its installer
+      - name: Build the approved unsigned 1.16.0 patch and test its installer
         shell: pwsh
         env:
           CONFIGURED_PUBLISHER: ${{ vars.GAMEDOCK_SIGNER }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:CONFIGURED_PUBLISHER -or (Test-Path Env:GAMEDOCK_SIGNER)) { throw 'Use the signed release process for a configured publisher.' }
-          if ((Get-Content native/Cargo.toml -Raw) -notmatch '(?m)^version = "1\.15\.9"\s*$') { throw 'Approval is limited to 1.15.9' }
-          if ((Get-Content docs/releases/RELEASE-1.15.9.md -Raw) -notmatch 'Unsigned Windows build') { throw 'Missing distribution notice' }
+          if ((Get-Content native/Cargo.toml -Raw) -notmatch '(?m)^version = "1\.16\.0"\s*$') { throw 'Approval is limited to 1.16.0' }
+          if ((Get-Content docs/releases/RELEASE-1.16.0.md -Raw) -notmatch 'Unsigned Windows build') { throw 'Missing distribution notice' }
           ./tools/Build.ps1
           # Exercise the real user-scope installer on the disposable Windows runner.
-          $setup = (Resolve-Path 'dist/1.15.9/GameDock-Setup-1.15.9.exe').Path
+          $setup = (Resolve-Path 'dist/1.16.0/GameDock-Setup-1.16.0.exe').Path
           $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
           if (Test-Path $arp) { throw 'Expected a clean runner' }
           function Test-QuietSetup($file, $flags) {
@@ -75,7 +75,7 @@ jobs:
           }
           $dump = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
           if (!$dump) { throw 'Missing dependency inspector' }
-          foreach ($binary in $setup, (Join-Path (Split-Path (Get-Content .local/stage159.txt)) 'GameDock.exe')) {
+          foreach ($binary in $setup, (Join-Path (Split-Path (Get-Content .local/stage160.txt)) 'GameDock.exe')) {
             $imports = & $dump.FullName /dependents $binary
             if ($LASTEXITCODE -or ($imports -match 'VCRUNTIME\d+|MSVCP\d+')) { throw "Unexpected runtime dependency in $binary" }
           }
@@ -84,18 +84,18 @@ jobs:
           Test-QuietSetup $setup '--silent'
           Test-QuietSetup $setup '/S'
           $item = Get-ItemProperty $arp
-          if ($item.DisplayVersion -ne '1.15.9' -or !$item.QuietUninstallString -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Registration or launch mismatch' }
+          if ($item.DisplayVersion -ne '1.16.0' -or !$item.QuietUninstallString -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Registration or launch mismatch' }
           $uninstaller = Join-Path $item.InstallLocation 'GameDock-Uninstall.exe'
           Test-QuietSetup $uninstaller '--uninstall --silent'
           if ((Test-Path $arp) -or (Test-Path $uninstaller)) { throw 'Uninstall failed' }
-          $dir = Split-Path (Get-Content .local/stage159.txt)
+          $dir = Split-Path (Get-Content .local/stage160.txt)
           Copy-Item "$dir/GameDock.exe" -Destination ./GameDock.exe
-          $out = 'dist/1.15.9'
-          foreach ($file in 'GameDock.exe', "$out/GameDock-Setup-1.15.9.exe") {
+          $out = 'dist/1.16.0'
+          foreach ($file in 'GameDock.exe', "$out/GameDock-Setup-1.16.0.exe") {
             $sig = Get-AuthenticodeSignature -LiteralPath $file
             if ($sig.Status -ne 'NotSigned' -or $sig.SignerCertificate) { throw "Unexpected signature on $file" }
           }
-          $expected = foreach ($name in 'GameDock-Setup-1.15.9.exe','GameDock-1.15.9-source.zip') {
+          $expected = foreach ($name in 'GameDock-Setup-1.16.0.exe','GameDock-1.16.0-source.zip') {
             (Get-FileHash -Algorithm SHA256 -LiteralPath "$out/$name").Hash.ToLowerInvariant() + '  ' + $name
           }
           if (Compare-Object $expected (Get-Content "$out/SHA256SUMS.txt")) { throw 'Checksum mismatch' }
@@ -106,16 +106,16 @@ jobs:
           create-storage-record: false
           subject-path: |
             GameDock.exe
-            dist/1.15.9/GameDock-Setup-1.15.9.exe
-            dist/1.15.9/GameDock-1.15.9-source.zip
-            dist/1.15.9/SHA256SUMS.txt
+            dist/1.16.0/GameDock-Setup-1.16.0.exe
+            dist/1.16.0/GameDock-1.16.0-source.zip
+            dist/1.16.0/SHA256SUMS.txt
       - name: Verify provenance for this commit before publishing
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
-          foreach ($file in 'GameDock.exe','dist/1.15.9/GameDock-Setup-1.15.9.exe','dist/1.15.9/GameDock-1.15.9-source.zip','dist/1.15.9/SHA256SUMS.txt') {
+          foreach ($file in 'GameDock.exe','dist/1.16.0/GameDock-Setup-1.16.0.exe','dist/1.16.0/GameDock-1.16.0-source.zip','dist/1.16.0/SHA256SUMS.txt') {
             gh attestation verify $file -R $env:GITHUB_REPOSITORY --bundle $env:BUNDLE --source-digest $env:GITHUB_SHA --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release.yml" --deny-self-hosted-runners
             if ($LASTEXITCODE) { throw "Could not verify provenance for $file" }
           }
@@ -125,6 +125,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $names = gh release list --limit 1000 --json tagName --jq '.[].tagName'
-          if ($LASTEXITCODE -or $names -contains 'v1.15.9') { throw 'Cannot create a new release for this version' }
-          gh release create v1.15.9 --latest --target $env:GITHUB_SHA --title 'GameDock 1.15.9' --notes-file docs/releases/RELEASE-1.15.9.md dist/1.15.9/GameDock-Setup-1.15.9.exe dist/1.15.9/GameDock-1.15.9-source.zip dist/1.15.9/SHA256SUMS.txt
+          if ($LASTEXITCODE -or $names -contains 'v1.16.0') { throw 'Cannot create a new release for this version' }
+          gh release create v1.16.0 --latest --target $env:GITHUB_SHA --title 'GameDock 1.16.0' --notes-file docs/releases/RELEASE-1.16.0.md dist/1.16.0/GameDock-Setup-1.16.0.exe dist/1.16.0/GameDock-1.16.0-source.zip dist/1.16.0/SHA256SUMS.txt
           if ($LASTEXITCODE) { throw 'Release failed' }
+  winget:
+    name: Prepare WinGet manifests for review
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify published bytes and generate installer metadata
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -Path native/Cargo.toml -Pattern '^version = "([0-9.]+)"$').Matches[0].Groups[1].Value
+          if (!$version) { throw 'Missing version' }
+          ./tools/Prepare-WinGet.ps1 -Version $version -VerifyProvenance
+      - name: Save the three manifests without opening a pull request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: GameDock-WinGet
+          path: dist/winget/
+          if-no-files-found: error

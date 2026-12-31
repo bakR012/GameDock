@@ -2,7 +2,7 @@
 param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.15.9'
+$version='1.16.0'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"159"}
+$suffix=if($Preview){"dev"}else{"160"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -52,6 +52,8 @@ $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
  'native/build.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
+$paths+=@('tools/Prepare-WinGet.ps1','tools/Test-GameDockDevice.ps1','tools/winget/bakR.GameDock.yaml.in',
+ 'tools/winget/bakR.GameDock.installer.yaml.in','tools/winget/bakR.GameDock.locale.en-US.yaml.in')
 $paths+=@('GameDock/GitHub.png','GameDock/Law.png','GameDock/GPLv3.png','GameDock/About-assets.txt')
 $paths+=@('docs/faq.md','docs/measurements.md','docs/images/dock.png','docs/images/black-hole.gif','docs/images/black-hole-en.png','docs/images/store-en.png','docs/images/black-hole-ar.png','docs/images/store-ar.png','docs/images/aquadrift.gif','docs/images/pixel-forge.gif','docs/build.md','docs/guide.md','docs/performance.md')
 $paths+=@('docs/privacy.md','docs/README.ar.md','docs/images/aquadrift-ar.png')
@@ -60,10 +62,10 @@ $paths+=@('docs/images/gamedock.png','docs/images/snowcap-en.png','docs/images/s
 $paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
 $paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
 $paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
-$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md','docs/releases/RELEASE-1.15.9.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
 $paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
 $paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
-foreach($module in 'main','discovery','collection','brightness','display_ui','catalog','storefront','panel_motion','counter','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
+foreach($module in 'main','discovery','collection','brightness','display_ui','catalog','storefront','panel_motion','counter','frame_feed','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
 foreach($theme in 1,2){foreach($style in 0..$theme){foreach($tone in 0..2){$paths+="GameDock/Catalog/sample-$theme-$style-$tone.png"}}}
 foreach($path in $paths){
  $p=Get-Item -LiteralPath "$root\$path"

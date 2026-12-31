@@ -22,7 +22,23 @@ The script writes the installer, source archive and SHA-256 checksums under the 
 
 ## Release verification
 
-The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.15.8 build has no Windows publisher signature.
+The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.0 build has no Windows publisher signature.
+
+## WinGet handoff
+
+After the release job publishes a stable installer, the WinGet job downloads the public assets and checks their GitHub digests, checksum file, embedded product version and build attestation. Its read-only job saves three manifests in the GameDock-WinGet artifact. It cannot submit a pull request. Wait for the initial package to be merged before submitting a version update.
+
+To regenerate the latest stable manifests with GitHub CLI and WinGet installed, run the following from the repository root.
+
+```powershell
+pwsh -File tools/Prepare-WinGet.ps1 -VerifyProvenance -Validate
+```
+
+Use `-Version 1.15.9` to select a release. Output goes to `dist/winget/manifests/b/bakR/GameDock/<version>`. Only the YAML files belong in the package repository. If a downloaded asset changes, inspect the release before replacing the cached copy.
+
+## Local device checks
+
+Run `./tools/Test-GameDockDevice.ps1` as the normal Windows user with GameDock 1.15.9 or newer installed. The script writes a local GameDock-device.json report in the working directory. Use `-Report` to choose a new file for another run. It checks frame-event access, overlay rendering, available sensors, notification registration and notification templates. It does not send notifications, grant permissions or upload reports. Missing or inaccessible settings remain unset or unknown. Verify actual gameplay and notification delivery separately.
 
 <details>
 <summary>Signing tests and publisher configuration</summary>

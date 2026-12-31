@@ -1,6 +1,10 @@
 # Privacy policy
 
-**30 December 2026 · GameDock for Windows**
+**31 December 2026 · GameDock for Windows**
+
+Local discovery checks Heroic and Legendary installation records. When FPS is enabled, the optional RTSS fallback reads process identifiers and frame timing counters from an existing local statistics feed. The last detected game reading and its source are held in memory for this session. No RTSS profiles, process names or command lines are read from that feed.
+
+يفحص التطبيق سجلات التثبيت المحلية في Heroic وLegendary. عند تفعيل الإطارات، يمكنه قراءة معرّفات العمليات وعدّادات الإطارات من إحصاءات RTSS المحلية إذا توفّرت. تبقى آخر قراءة للعبة ومصدرها في الذاكرة خلال الجلسة.
 
 GameDock keeps settings, game paths, shortcuts and cached icons on your Windows profile. Your game selections, League companion paths, dock position, brightness settings and display identifiers also stay on this PC. The launcher does not upload your game library to the activation service. Frame and sensor samples stay in memory locally during normal operation and are never sent to the activation service.
 

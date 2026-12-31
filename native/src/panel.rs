@@ -1869,6 +1869,8 @@ impl Ui {
             self.access_row(dc, y + 387, enabled, layout.fields);
         }
         let bottom = y + if visible { 455 } else { 394 };
+        let last = (enabled && layout.fields & metrics::FPS != 0 && self.hud_demo.is_none())
+            .then(|| counter::game_hint(self.en)).flatten();
         self.text(
             dc,
             [X + 3, bottom, 24, 27],
@@ -1881,10 +1883,10 @@ impl Ui {
         self.text(
             dc,
             [X + 32, bottom, W - 36, 27],
-            self.t(
+            last.as_deref().unwrap_or_else(|| self.t(
                 "Some games require Borderless mode.",
                 "تحتاج بعض الألعاب إلى وضع بلا حدود (Borderless).",
-            ),
+            )),
             13,
             false,
             self.muted(),

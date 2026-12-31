@@ -21,6 +21,10 @@
 !/tools/
 !/tools/Build.ps1
 !/tools/Measure.ps1
+!/tools/Prepare-WinGet.ps1
+!/tools/Test-GameDockDevice.ps1
+!/tools/winget/
+!/tools/winget/*.yaml.in
 !/.github/workflows/dependencies.yml
 !/native/
 !/native/src/

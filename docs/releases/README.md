@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.16.0](RELEASE-1.16.0.md) | Game discovery, lighter Black Hole rendering and FPS diagnostics | اكتشاف الألعاب وتحسين ذاكرة الثقب الأسود وتشخيص الإطارات |
 | [1.15.9](RELEASE-1.15.9.md) | Snowcap, theme customization and improved discovery | مظهر الثلج وتخصيص المظاهر وتحسين اكتشاف الألعاب |
 | [1.15.8](RELEASE-1.15.8.md) | Dock placement, game selection and League companions | تحريك الشريط واختيار الألعاب وتطبيقات League |
 | [1.15.7](RELEASE-1.15.7.md) | FPS access checks and hybrid graphics | فحص إذن الإطارات ودعم تعدد بطاقات الرسوميات |

@@ -165,10 +165,10 @@ fn ink(ramp: [u32; 7], level: f32) -> u32 {
 // Distinct rear, lensed underside and foreground images of the same disk.
 // Each texel records its radial band and phase, not a frame of an animation.
 struct Plasma {
-    x: i32,
-    y: i32,
+    // The largest grid has fewer than 2^24 pixels. Retain the exact
+    // 8-bit alpha previously calculated on every frame in the high byte.
+    slot_alpha: u32,
     radiance: f32,
-    alpha: f32,
     rate: f32,
     phase: f32,
     stripe: f32,
@@ -184,10 +184,37 @@ struct Lens {
     factor: f32,
 }
 impl Lens {
+    fn shared(style: Style, pack: Palette) -> std::rc::Rc<Self> {
+        use std::rc::{Rc, Weak};
+        type Key = (usize, usize, usize, [u32; 7]);
+        thread_local! {
+            static LAST: RefCell<Option<(Key,Weak<Lens>)>> = const { RefCell::new(None) };
+        }
+        // All dock surfaces on this thread use the same geometry, including
+        // monitors with different DPI. Do not keep it alive after a theme switch.
+        let key = (
+            style.tilt,
+            style.grain,
+            style.glow,
+            pack.ramps[style.palette],
+        );
+        LAST.with(|slot| {
+            if let Some((stored, weak)) = slot.borrow().as_ref()
+                && *stored == key
+                && let Some(lens) = weak.upgrade()
+            {
+                return lens;
+            }
+            let lens = Rc::new(Self::new(style, pack));
+            slot.replace(Some((key, Rc::downgrade(&lens))));
+            lens
+        })
+    }
     fn new(style: Style, pack: Palette) -> Self {
         let width = [532, 384, 284][style.grain];
         let factor = width as f32 / WIDTH as f32;
         let height = (HEIGHT as f32 * factor).round() as i32;
+        assert!(width * height < 1 << 24);
         let mut base = vec![0; (width * height) as usize];
         let mut fields = Vec::with_capacity((width * height / 5) as usize);
         let intensity = [0.18, 0.55, 0.90, 1.28, 1.75][style.glow];
@@ -318,10 +345,8 @@ impl Lens {
                     + 0.053 * (intensity - 0.9)
                     + filament;
                 fields.push(Plasma {
-                    x: i,
-                    y: j,
+                    slot_alpha: slot as u32 | (((alpha * 255.) as u32) << 24),
                     radiance: power,
-                    alpha,
                     rate: cycle_rate((1.25 - 0.84 * r) * frag),
                     phase: az - 2.5 * r,
                     stripe: freq * 32.,
@@ -362,9 +387,9 @@ impl Lens {
             let band =
                 sat(1. - (p.stripe - 6.5).abs() * 0.69) + sat(1. - (p.stripe - 13.4).abs() * 1.08);
             let light = light + band * knot * (0.24 + burst * 0.28);
-            let idx = (p.y * self.width + p.x) as usize;
+            let idx = (p.slot_alpha & 0xffffff) as usize;
             let color = self.tones[(sat(light) * 255.) as usize];
-            buf[idx] = over(rgba(color, (p.alpha * 255.) as u32), buf[idx]);
+            buf[idx] = over(rgba(color, p.slot_alpha >> 24), buf[idx]);
         }
     }
 }
@@ -645,7 +670,7 @@ fn draw_body(c: &mut Canvas, raw: &[u8], b: Body, style: Style, t: f32) {
 struct Scene {
     palette: Palette,
     style: Style,
-    lens: Lens,
+    lens: std::rc::Rc<Lens>,
     buf: Vec<u32>,
     canvas: Canvas,
     // Camera measured in library slots. Periodic renormalization prevents
@@ -666,9 +691,12 @@ struct Scene {
     initials: std::collections::HashMap<String, Vec<u8>>,
 }
 impl Scene {
+    #[cfg(test)]
     fn new(style: Style, count: usize, width: i32) -> Self {
-        let palette = Palette::sample();
-        let lens = Lens::new(style, palette);
+        Self::with_palette(style, count, width, Palette::sample())
+    }
+    fn with_palette(style: Style, count: usize, width: i32, palette: Palette) -> Self {
+        let lens = Lens::shared(style, palette);
         let buf = lens.base.clone();
         let height = (width * HEIGHT + WIDTH / 2) / WIDTH;
         let center = if count == 2 {
@@ -710,8 +738,8 @@ impl Scene {
             || self.style.grain != style.grain
             || self.style.glow != style.glow
         {
-            self.lens = Lens::new(style, self.palette);
-            self.buf = self.lens.base.clone();
+            self.lens = Lens::shared(style, self.palette);
+            self.buf.resize(self.lens.base.len(), 0);
         }
         self.style = style;
         if self.canvas.w != width {
@@ -923,6 +951,30 @@ impl Scene {
 mod tests {
     use super::*;
     #[test]
+    fn monitors_share_only_identical_geometry_and_release_it() {
+        use std::rc::Rc;
+        let style = Style::default();
+        let left = Scene::new(style, 10, 568);
+        let mut right = Scene::new(style, 10, 852);
+        let weak = Rc::downgrade(&left.lens);
+        assert!(Rc::ptr_eq(&left.lens, &right.lens));
+        assert_eq!(std::mem::size_of::<Plasma>(), 24);
+        assert_ne!(left.buf.as_ptr(), right.buf.as_ptr());
+        right.configure(
+            Style {
+                grain: (style.grain + 1) % 3,
+                ..style
+            },
+            852,
+        );
+        assert!(!Rc::ptr_eq(&left.lens, &right.lens));
+        drop(left);
+        assert!(weak.upgrade().is_none());
+        let other = Rc::downgrade(&right.lens);
+        drop(right);
+        assert!(other.upgrade().is_none());
+    }
+    #[test]
     fn icon_limit_and_saved_motion_survive_a_restart() {
         for visible in 1..=MAX {
             let style = Style {
@@ -1132,11 +1184,7 @@ pub(crate) struct Live {
 }
 impl Live {
     pub(crate) fn new(s: Style, n: usize, width: i32, pack: Option<Palette>) -> Self {
-        let mut scene = Scene::new(s, n, width);
-        if let Some(p) = pack {
-            scene.palette = p;
-            scene.lens = Lens::new(s, p);
-        }
+        let scene = Scene::with_palette(s, n, width, pack.unwrap_or_else(Palette::sample));
         Self {
             scene,
             last: Instant::now(),

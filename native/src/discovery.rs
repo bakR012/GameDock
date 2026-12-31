@@ -6,16 +6,43 @@ fn directory(p: &Path) -> bool {
             & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
             == FILE_ATTRIBUTE_DIRECTORY
 }
-fn playable(p: &Path) -> bool {
+pub(super) fn playable(p: &Path) -> bool {
     if ext(p) != "exe" || utility(p) || !p.is_file() {
         return false;
     }
-    let name = title(p).to_lowercase();
+    let stem = title(p);
+    let name = stem.to_lowercase();
+    if matches!(
+        key(&name).as_str(),
+        "server"
+            | "helper"
+            | "config"
+            | "configurator"
+            | "settings"
+            | "dxwebsetup"
+            | "dxcpl"
+            | "unitycrashhandler64"
+            | "crashpadhandler"
+            | "uninstall"
+            | "unins000"
+            | "ue4prereqsetupx64"
+            | "vcredistx64"
+            | "vcredistx86"
+    ) || stem.ends_with("Server")
+        || name.ends_with("_server")
+        || name.ends_with("-server")
+        || name.ends_with(" dedicated server")
+    {
+        return false;
+    }
     ![
         "redist",
         "unins",
-        "crash",
-        "server",
+        "crashhandler",
+        "crashreport",
+        "crashpad",
+        "crashsender",
+        "dedicatedserver",
         "launcherhelper",
         "diagnostic",
         "updater",
@@ -50,34 +77,51 @@ pub(super) fn find_game(
         return None;
     }
     *budget -= 1;
-    let entries = files(dir).take(600).collect::<Vec<_>>();
-    let mut exes: Vec<_> = entries.iter().filter(|p| playable(p)).collect();
-    let folder = key(&title(dir));
-    exes.sort_by_key(|p| {
+    // Use the directory enumeration's type information. A version such as 1.2.3
+    // is a valid directory name, and probing every asset separately is expensive.
+    let mut dirs = Vec::new();
+    let mut exes = Vec::new();
+    let mut gog = false;
+    for entry in fs::read_dir(dir).ok()?.take(600).flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let p = entry.path();
+        if kind.is_dir() && depth > 0 {
+            if !entry.file_name().to_string_lossy().starts_with('.') {
+                dirs.push(p);
+            }
+        } else if kind.is_file() {
+            match ext(&p).as_str() {
+                "exe" if playable(&p) => exes.push(p),
+                "info" if title(&p).starts_with("goggame-") => gog = true,
+                _ => {}
+            }
+        }
+    }
+    let folder = key(&dir.file_name()?.to_string_lossy());
+    exes.sort_by_cached_key(|p| {
         let n = key(&title(p));
-        (n != folder, !n.ends_with("shipping"), n)
+        (n != folder, !n.ends_with("shipping"), n, p.clone())
     });
-    let marker = dir.join("steam_api64.dll").is_file()
-        || dir.join("steam_api.dll").is_file()
-        || dir.join("data.win").is_file()
-        || dir.join("renpy").is_dir() && dir.join("game").is_dir()
-        || entries
-            .iter()
-            .any(|p| ext(p) == "info" && title(p).starts_with("goggame-"));
+    // A shared DLL is evidence about the folder, not every executable in it.
+    // Prefer a game-specific engine signature before using a folder-wide hint.
     if let Some(p) = exes.iter().find(|p| {
-        engine(p)
-            || marker
-            || key(&title(p)) == "arkascended"
-            || trusted && key(&title(p)) == folder
+        engine(p) || key(&title(p)) == "arkascended" || trusted && key(&title(p)) == folder
     }) {
-        return Some((*p).clone());
+        return Some(p.clone());
+    }
+    let marker = !exes.is_empty()
+        && (gog
+            || dir.join("steam_api64.dll").is_file()
+            || dir.join("steam_api.dll").is_file()
+            || dir.join("data.win").is_file()
+            || dir.join("renpy").is_dir() && dir.join("game").is_dir());
+    if marker && (exes.len() == 1 || key(&title(&exes[0])) == folder) {
+        return exes.into_iter().next();
     }
     if depth > 0 {
-        let mut dirs = entries
-            .iter()
-            .filter(|p| p.extension().is_none() && directory(p))
-            .collect::<Vec<_>>();
-        dirs.sort_by_key(|p| {
+        dirs.sort_by_cached_key(|p| {
             !matches!(
                 key(&title(p)).as_str(),
                 "shootergame"
@@ -92,8 +136,11 @@ pub(super) fn find_game(
             )
         });
         for d in dirs {
+            if *budget == 0 {
+                break;
+            }
             if matches!(
-                key(&title(d)).as_str(),
+                key(&title(&d)).as_str(),
                 "redist"
                     | "engine"
                     | "support"
@@ -112,13 +159,13 @@ pub(super) fn find_game(
             ) {
                 continue;
             }
-            if let Some(p) = find_game(d, trusted, depth - 1, budget) {
+            if let Some(p) = find_game(&d, trusted, depth - 1, budget) {
                 return Some(p);
             }
         }
     }
-    if trusted && exes.len() == 1 {
-        return Some(exes[0].clone());
+    if marker || trusted && exes.len() == 1 {
+        return exes.into_iter().next();
     }
     None
 }
@@ -169,14 +216,68 @@ fn game_root(p: &Path) -> bool {
     })
 }
 impl Library {
+    // Read installed Windows titles only. Never run commands or arguments
+    // from a launcher database, or add missing, remote or out-of-tree files.
+    fn legendary_installs(&mut self, dir: &Path) {
+        if !directory(dir) {
+            return;
+        }
+        self.watch(dir);
+        let Some(serde_json::Value::Object(games)) = json(&dir.join("installed.json")) else {
+            return;
+        };
+        for game in games.values().take(4096) {
+            if game["is_dlc"] == true
+                || game["needs_verification"] == true
+                || game["platform"]
+                    .as_str()
+                    .is_some_and(|s| !s.eq_ignore_ascii_case("Windows"))
+            {
+                continue;
+            }
+            let (Some(name), Some(root), Some(exe)) = (
+                game["title"].as_str(),
+                game["install_path"].as_str(),
+                game["executable"].as_str(),
+            ) else {
+                continue;
+            };
+            let root = Path::new(root);
+            if name.trim().is_empty()
+                || name.chars().any(char::is_control)
+                || !local_path(root)
+                || root.parent().is_none()
+                || root
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || exe.contains([':', '\0'])
+                || !directory(root)
+            {
+                continue;
+            }
+            let Some(file) = child(root, exe) else {
+                continue;
+            };
+            if !playable(&file) {
+                continue;
+            }
+            let (Ok(base), Ok(resolved)) = (root.canonicalize(), file.canonicalize()) else {
+                continue;
+            };
+            if local_path(&resolved) && resolved.starts_with(base) {
+                self.extra_game(name.trim().to_owned(), file, None);
+            }
+        }
+    }
     fn extra_game(&mut self, name: String, exe: PathBuf, link: Option<PathBuf>) {
         let proof = path(&exe);
+        let normalized = key(&name);
         if name.is_empty()
             || !playable(&exe)
             || self
                 .games
                 .iter()
-                .any(|g| g.proof.eq_ignore_ascii_case(&proof) || key(&g.name) == key(&name))
+                .any(|g| g.proof.eq_ignore_ascii_case(&proof) || key(&g.name) == normalized)
         {
             return;
         }
@@ -189,6 +290,8 @@ impl Library {
         })
     }
     pub(super) fn more_sources(&mut self) {
+        self.legendary_installs(&special(CSIDL_APPDATA).join("heroic/legendaryConfig/legendary"));
+        self.legendary_installs(&special(CSIDL_PROFILE).join(".config/legendary"));
         let mut budget = 1400;
         let mut roots = vec![
             special(CSIDL_LOCAL_APPDATA).join("itch/apps"),
@@ -310,7 +413,10 @@ impl Library {
                     let name = if key(&title(&exe)) == "arkascended" {
                         "ARK: Survival Ascended".into()
                     } else {
-                        title(&sub)
+                        sub.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
                     };
                     self.extra_game(name, exe, None);
                 }
@@ -402,6 +508,107 @@ pub(super) fn suggest(rows: &mut Vec<(Entry, bool)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn helper_binaries_do_not_mask_games_with_similar_names() {
+        let root = env::temp_dir().join(format!("gd-helper-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for (name, expected) in [
+            ("CrashBandicoot.exe", true),
+            ("Observer.exe", true),
+            ("CrashReporter.exe", false),
+            ("GameServer.exe", false),
+            ("World_server.exe", false),
+            ("Helper.exe", false),
+            ("Configurator.exe", false),
+        ] {
+            let file = root.join(name);
+            fs::write(&file, []).unwrap();
+            assert_eq!(playable(&file), expected, "{name}");
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn versioned_directories_and_specific_engine_evidence() {
+        let root = env::temp_dir().join(format!("gd-dotted-{}", std::process::id()));
+        let dir = root.join("Release.2.1");
+        fs::create_dir_all(&dir).unwrap();
+        let game = dir.join("Observer.exe");
+        for file in [
+            "AViewer.exe",
+            "Observer.exe",
+            "Observer.pck",
+            "steam_api64.dll",
+        ] {
+            fs::write(dir.join(file), []).unwrap();
+        }
+        assert_eq!(find_game(&root, false, 3, &mut 1), None);
+        assert_eq!(find_game(&root, false, 3, &mut 2), Some(game));
+        for file in [
+            "AViewer.exe",
+            "Observer.exe",
+            "Observer.pck",
+            "steam_api64.dll",
+        ] {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn legendary_ignores_dlc_stale_and_unsafe_entries() {
+        let root = env::temp_dir().join(format!("gd-legendary-{}", std::process::id()));
+        let dir = root.join("Games");
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "Game.exe",
+            "DLC.exe",
+            "Mac.exe",
+            "Helper.exe",
+            "Unready.exe",
+        ] {
+            fs::write(dir.join(name), []).unwrap();
+        }
+        fs::write(root.join("Outside.exe"), []).unwrap();
+        let manifest = root.join("installed.json");
+        let data = serde_json::json!({
+            "a": {"title":"لعبة 2.0","install_path":dir,"executable":"Game.exe","launch_parameters":"--ignored"},
+            "b": {"title":"Copy","install_path":dir,"executable":"Game.exe"},
+            "c": {"title":"DLC","is_dlc":true,"install_path":dir,"executable":"DLC.exe"},
+            "d": {"title":"Stale","install_path":dir,"executable":"Missing.exe"},
+            "e": {"title":"Other","install_path":dir,"executable":"../Outside.exe"},
+            "f": {"title":"Other","install_path":dir,"executable":root.join("Outside.exe")},
+            "g": {"title":"Helper","install_path":dir,"executable":"Helper.exe"},
+            "h": {"title":"Mac","install_path":dir,"platform":"Mac","executable":"Mac.exe"},
+            "i": {"title":"Unready","install_path":dir,"needs_verification":true,"executable":"Unready.exe"}
+        });
+        fs::write(&manifest, data.to_string()).unwrap();
+        let mut library = Library::default();
+        library.legendary_installs(&root);
+        library.legendary_installs(&root);
+        assert_eq!(library.games.len(), 1);
+        assert_eq!(library.games[0].name, "لعبة 2.0");
+        assert!(library.games[0].args.is_empty());
+        assert_eq!(library.watch.len(), 1);
+        for name in [
+            "Game.exe",
+            "DLC.exe",
+            "Mac.exe",
+            "Helper.exe",
+            "Unready.exe",
+        ] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        let mut fresh = Library::default();
+        fresh.legendary_installs(&root);
+        assert!(fresh.games.is_empty());
+        fs::remove_file(manifest).unwrap();
+        fs::remove_file(root.join("Outside.exe")).unwrap();
+        fs::remove_dir(dir).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn nested_game_proof_and_leftovers() {
         let root = env::temp_dir().join(format!("gd-ark-{}", std::process::id()));

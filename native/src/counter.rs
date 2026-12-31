@@ -1,3 +1,5 @@
+#[path = "frame_feed.rs"]
+mod frame_feed;
 #[path = "position.rs"]
 pub mod position;
 use super::*;
@@ -33,6 +35,45 @@ pub fn finish() {
 }
 static RETRY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static DENIED: AtomicBool = AtomicBool::new(false);
+// One session-only result, without titles, file paths or process identifiers.
+// Opening Settings changes the foreground PID, so don't use that PID's rate.
+static LAST_GAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn game_hint(en: bool) -> Option<String> {
+    let result = LAST_GAME.load(Ordering::Relaxed);
+    let fps = result & 0xffffff;
+    let source = match result >> 24 {
+        1 => "Windows",
+        2 => "ETW",
+        3 => "RTSS",
+        4 => "FrameView",
+        5 if denied() => {
+            return Some(
+                if en {
+                    "No game frames received. Check FPS access above."
+                } else {
+                    "لم تصل إطارات من اللعبة. تحقّق من إذن القياس أعلاه."
+                }
+                .into(),
+            );
+        }
+        5 => {
+            return Some(
+                if en {
+                    "No game frames received. Try Borderless mode."
+                } else {
+                    "لم تصل إطارات من اللعبة. جرّب وضع النافذة بلا حدود."
+                }
+                .into(),
+            );
+        }
+        _ => return None,
+    };
+    Some(if en {
+        format!("Last game reading  ·  {fps} FPS  ·  {source}")
+    } else {
+        format!("آخر قراءة للعبة  ·  {fps} FPS  ·  {source}")
+    })
+}
 pub fn denied() -> bool {
     #[cfg(feature = "frameview")]
     if frameview::AVAILABLE.load(Ordering::Acquire) {
@@ -64,11 +105,14 @@ impl Capture {
                 let blocked = matches!(rc, Err(ERROR_ACCESS_DENIED));
                 if blocked {
                     DENIED.store(true, Ordering::Release);
+                    // Access is tied to the Windows token. Do not keep a
+                    // sleeping worker around when no provider can be opened.
+                    return;
                 }
                 retries = (retries + 1).min(5);
                 // Back off for this capture only. A foreground change creates its own
                 // capture and a user-requested access recheck wakes this one.
-                for _ in 0..if blocked { 120 } else { 1 << retries } {
+                for _ in 0..1 << retries {
                     if RETRY.load(Ordering::Acquire) != generation {
                         break;
                     }
@@ -182,14 +226,16 @@ const _: () = assert!(size_of::<AdapterInfo>() == 20 && size_of::<AdapterList>()
 
 fn alternate_sources(
     adapters: &[AdapterInfo],
-    display: LUID,
-    source: u32,
+    display: Option<(LUID, u32)>,
 ) -> Vec<(LUID, u32, Series)> {
     let mut other = Vec::new();
     for a in adapters {
-        let same = a.luid.LowPart == display.LowPart && a.luid.HighPart == display.HighPart;
         for id in 0..a.sources.clamp(1, 8) {
-            if same && (id == 0 || id == source) {
+            if display.is_some_and(|(luid, source)| {
+                a.luid.LowPart == luid.LowPart
+                    && a.luid.HighPart == luid.HighPart
+                    && (id == 0 || id == source)
+            }) {
                 continue;
             }
             other.push((a.luid, id, Series::default()));
@@ -200,7 +246,7 @@ fn alternate_sources(
     }
     other
 }
-fn rendering_sources(display: LUID, source: u32) -> Vec<(LUID, u32, Series)> {
+fn rendering_sources(display: Option<(LUID, u32)>) -> Vec<(LUID, u32, Series)> {
     let mut entries = [AdapterInfo::default(); 16];
     let mut list = AdapterList {
         count: entries.len() as u32,
@@ -215,7 +261,7 @@ fn rendering_sources(display: LUID, source: u32) -> Vec<(LUID, u32, Series)> {
             close(a.handle)
         }
     }
-    alternate_sources(adapters, display, source)
+    alternate_sources(adapters, display)
 }
 
 #[derive(Default)]
@@ -225,6 +271,7 @@ struct Frames {
     primary: Series,
     fallback: Series,
     others: Option<Vec<(LUID, u32, Series)>>,
+    retry: Option<Instant>,
 }
 #[derive(Default)]
 struct Series {
@@ -243,10 +290,18 @@ impl Frames {
                 ..Default::default()
             };
         }
-        if self.output.is_none() {
+        let now = Instant::now();
+        if self.output.is_none() && self.retry.is_some_and(|at| now >= at) {
             self.output = adapter(device);
+            self.others = None;
+            self.retry = None;
         }
-        let (luid, source) = self.output?;
+        if self.output.is_none() {
+            self.retry.get_or_insert(now + Duration::from_secs(5));
+            if !try_other {
+                return None;
+            }
+        }
         unsafe {
             let mut process = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
             if process.is_null() {
@@ -260,34 +315,34 @@ impl Frames {
             }
             let mut q = Statistics {
                 kind: 8,
-                luid,
+                luid: LUID::default(),
                 process,
                 result: [0; 97],
-                source,
+                source: 0,
             };
-            let now = Instant::now();
             let mut query = |gpu: LUID, id: u32, series: &mut Series| {
                 q.luid = gpu;
                 q.source = id;
+                q.result[0] = 0;
                 if D3DKMTQueryStatistics(&mut q) < 0 {
                     *series = Series::default();
                     return None;
                 }
                 series.push(now, q.result[0] as u32)
             };
-            let primary = query(luid, source, &mut self.primary);
+            let mut rate = None;
             // Windowed blits can be accounted on source 0 even on monitor 1.
             // Keep separate histories. Never sum the same process across heads.
-            let fallback = if source != 0 {
-                query(luid, 0, &mut self.fallback)
-            } else {
-                None
-            };
-            let mut rate = primary.or(fallback);
+            if let Some((luid, source)) = self.output {
+                rate = query(luid, source, &mut self.primary);
+                if source != 0 {
+                    rate = rate.or(query(luid, 0, &mut self.fallback));
+                }
+            }
             if rate.is_none() && try_other {
                 let sources = self
                     .others
-                    .get_or_insert_with(|| rendering_sources(luid, source));
+                    .get_or_insert_with(|| rendering_sources(self.output));
                 // Each stream has its own history. Never add mirrored presents.
                 for (gpu, id, series) in sources {
                     if let Some(value) = query(*gpu, *id, series) {
@@ -830,7 +885,9 @@ pub struct Counter {
     target: u32,
     active: HWND,
     frames: Frames,
+    feed: frame_feed::Reader,
     capture: Option<Capture>,
+    capture_generation: usize,
     #[cfg(feature = "frameview")]
     vendor: Option<frameview::Reader>,
     since: Option<Instant>,
@@ -873,8 +930,10 @@ impl Counter {
         let fields = layout.fields;
         if self.layout.fields != fields {
             if fields & FPS == 0 {
+                LAST_GAME.store(0, Ordering::Relaxed);
                 self.capture = None;
                 self.frames = Frames::default();
+                self.feed = frame_feed::Reader::default();
                 self.target = 0;
                 self.fps = None;
                 self.last_read = None;
@@ -906,11 +965,12 @@ impl Counter {
         self.profile = None;
         self.overlay.last = None;
         self.frames = Frames::default();
+        self.feed = frame_feed::Reader::default();
         self.last_read = None;
         self.fps = None;
     }
 
-    fn measure(&mut self, target: u32, device: &[u16; 32]) {
+    fn measure(&mut self, target: u32, device: &[u16; 32], game: bool) {
         if target != 0
             && self
                 .last_read
@@ -918,22 +978,47 @@ impl Counter {
         {
             self.last_read = Some(Instant::now());
             let age = self.since.map(|t| t.elapsed()).unwrap_or_default();
+            let generation = RETRY.load(Ordering::Acquire);
+            if generation != self.capture_generation {
+                self.capture_generation = generation;
+                self.capture = None;
+            }
             let event_rate = self.capture.as_ref().and_then(Capture::rate);
-            let direct = self.frames.read(
-                target,
-                device,
-                event_rate.is_none() && age >= Duration::from_millis(650),
-            );
+            let direct = event_rate.or_else(|| {
+                self.frames
+                    .read(target, device, age >= Duration::from_millis(420))
+            });
             if self.capture.is_none() && age >= Duration::from_millis(650) && direct.is_none() {
                 self.capture = Some(Capture::new(target));
             }
-            self.fps = event_rate.or(direct);
+            self.fps = direct.or_else(|| {
+                if age < Duration::from_millis(900) {
+                    return None;
+                }
+                self.feed.read(target)
+            });
+            let source = if event_rate.is_some() {
+                2
+            } else if direct.is_some() {
+                1
+            } else if self.fps.is_some() {
+                3
+            } else {
+                4
+            };
             #[cfg(feature = "frameview")]
             if self.fps.is_none() && age >= Duration::from_millis(900) {
                 if self.vendor.is_none() {
                     self.vendor = frameview::Reader::start(target);
                 }
                 self.fps = self.vendor.as_mut().and_then(|reader| reader.read(target));
+            }
+            if game {
+                if let Some(rate) = self.fps {
+                    LAST_GAME.store((source << 24) | rate, Ordering::Relaxed);
+                } else if age >= Duration::from_secs(4) {
+                    LAST_GAME.store(5 << 24, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -971,7 +1056,7 @@ impl Counter {
         {
             0
         } else {
-            focus.pid
+            focus.render_pid()
         };
         if self.target != target || self.active != h {
             if self.target != target {
@@ -982,6 +1067,7 @@ impl Counter {
                 }
             }
             self.frames = Frames::default();
+            self.feed = frame_feed::Reader::default();
             self.target = target;
             self.active = h;
             self.last_read = None;
@@ -990,7 +1076,7 @@ impl Counter {
             self.overlay.last_raise = None;
             self.overlay.last = None;
         }
-        self.measure(target, &info.szDevice);
+        self.measure(target, &info.szDevice, focus.game);
         let mut dx = 96;
         let mut dy = 96;
         unsafe {
@@ -1135,8 +1221,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            primary,
-            1,
+            Some((primary, 1)),
         );
         assert_eq!(streams.len(), 2);
         assert_eq!((streams[0].0.HighPart, streams[0].1), (0, 2));
@@ -1148,6 +1233,24 @@ mod tests {
         let later = t + Duration::from_millis(500);
         assert_eq!(streams[0].2.push(later, 0), None);
         assert_eq!(streams[1].2.push(later, 60), Some(120));
+    }
+    #[test]
+    fn missing_display_adapter_does_not_disable_other_gpus() {
+        let entries = [
+            AdapterInfo {
+                sources: 2,
+                ..Default::default()
+            },
+            AdapterInfo {
+                sources: 0,
+                ..Default::default()
+            },
+        ];
+        let ids: Vec<_> = alternate_sources(&entries, None)
+            .iter()
+            .map(|x| x.1)
+            .collect();
+        assert_eq!(ids, vec![0, 1, 0]);
     }
     #[test]
     fn restores_position_above_a_separate_fullscreen_render_window() {

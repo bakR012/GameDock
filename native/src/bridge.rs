@@ -659,17 +659,15 @@ pub fn restore_to_desktop(entry: &Entry, point: POINT) -> io::Result<()> {
         });
     Ok(())
 }
-fn place_on_desktop(file: &Path, mut point: POINT) -> windows::core::Result<()> {
+fn desktop_view() -> windows::core::Result<windows::Win32::UI::Shell::IShellView> {
     use windows::Win32::{
-        Foundation::POINT as ShellPoint,
         System::{
             Com::{CLSCTX_LOCAL_SERVER, IServiceProvider},
             Variant::VARIANT,
         },
         UI::Shell::{
-            FWF_AUTOARRANGE, IFolderView2, ILFindLastID, IShellBrowser, IShellWindows,
-            SHParseDisplayName, SID_STopLevelBrowser, SVSI_POSITIONITEM, SWC_DESKTOP,
-            SWFO_NEEDDISPATCH, ShellWindows,
+            IShellBrowser, IShellWindows, SID_STopLevelBrowser, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+            ShellWindows,
         },
     };
     unsafe {
@@ -686,7 +684,18 @@ fn place_on_desktop(file: &Path, mut point: POINT) -> windows::core::Result<()> 
         let browser: IShellBrowser = dispatch
             .cast::<IServiceProvider>()?
             .QueryService(&SID_STopLevelBrowser)?;
-        let view = browser.QueryActiveShellView()?;
+        browser.QueryActiveShellView()
+    }
+}
+fn place_on_desktop(file: &Path, mut point: POINT) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::POINT as ShellPoint,
+        UI::Shell::{
+            FWF_AUTOARRANGE, IFolderView2, ILFindLastID, SHParseDisplayName, SVSI_POSITIONITEM,
+        },
+    };
+    unsafe {
+        let view = desktop_view()?;
         let folder: IFolderView2 = view.cast()?;
         if folder.GetCurrentFolderFlags()? & FWF_AUTOARRANGE.0 as u32 != 0 {
             return Ok(());
@@ -1153,11 +1162,11 @@ impl Library {
                         .filter_map(|p| child(dir, p))
                         .find(|p| ext(p) == "exe" && !utility(p))
                 })
-                .or_else(|| library::steam_icon_source(&g))
-                .or_else(|| files(dir).find(|p| ext(p) == "exe" && !utility(p)));
+                .or_else(|| library::steam_icon_source(&g).filter(|p| !utility(p)));
             let proof = proof
                 .or_else(|| child(dir, r"ShooterGame\Binaries\Win64\ArkAscended.exe"))
-                .or_else(|| discovery::find_game(dir, true, 4, &mut 56));
+                .or_else(|| discovery::find_game(dir, true, 4, &mut 56))
+                .or_else(|| files(dir).take(600).find(|p| discovery::playable(p)));
             if proof.is_none() {
                 continue;
             }
@@ -1277,11 +1286,21 @@ impl Library {
                 let launch = content.join("gamelaunchhelper.exe");
                 if launch.is_file() && content.join("MicrosoftGame.config").exists() {
                     let proof = files(&content)
-                        .find(|p| ext(p) == "exe" && p != &launch)
+                        .find(|p| discovery::playable(p))
                         .unwrap_or_else(|| launch.clone());
+                    let name = g
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     self.add(Entry {
-                        id: format!("xbox-{}", title(&g)),
-                        name: title(&g),
+                        id: format!("xbox-{name}"),
+                        aliases: if title(&g) == name {
+                            vec![]
+                        } else {
+                            vec![format!("xbox-{}", title(&g))]
+                        },
+                        name,
                         target: path(&launch),
                         proof: path(&proof),
                         ..Default::default()
@@ -1301,11 +1320,19 @@ impl Library {
                     let proof = if prefix == "gog" {
                         k.get_value::<String, _>("exe").map(PathBuf::from).ok()
                     } else {
-                        k.get_value::<String, _>("InstallDir")
-                            .ok()
-                            .and_then(|s| files(Path::new(&s)).find(|p| ext(p) == "exe"))
+                        k.get_value::<String, _>("InstallDir").ok().and_then(|s| {
+                            let dir = Path::new(&s);
+                            if !local_path(dir) {
+                                return None;
+                            }
+                            discovery::find_game(dir, true, 4, &mut 56)
+                                .or_else(|| files(dir).take(600).find(|p| discovery::playable(p)))
+                        })
                     };
                     if let Some(p) = proof
+                        && local_path(&p)
+                        && ext(&p) == "exe"
+                        && !utility(&p)
                         && p.is_file()
                         && id.chars().all(|c| c.is_ascii_digit())
                     {
@@ -1733,6 +1760,66 @@ fn running_exes() -> Vec<String> {
     }
     running
 }
+// Use the desktop shell's normal Open action so a new launcher belongs to
+// the desktop session. Keep file, parameters and working directory separate.
+fn desktop_open(file: &str, args: &str, dir: &str) -> windows::core::Result<()> {
+    use windows::{
+        Win32::{
+            System::Variant::VARIANT,
+            UI::Shell::{IShellDispatch2, IShellFolderViewDual, SVGIO_BACKGROUND},
+        },
+        core::BSTR,
+    };
+    let optional = |value: &str| {
+        if value.is_empty() {
+            VARIANT::default()
+        } else {
+            VARIANT::from(value)
+        }
+    };
+    unsafe {
+        let folder: IShellFolderViewDual = desktop_view()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = folder.Application()?.cast()?;
+        shell.ShellExecute(
+            &BSTR::from(file),
+            &optional(args),
+            &optional(dir),
+            &VARIANT::from("open"),
+            &VARIANT::from(SW_SHOWNORMAL),
+        )
+    }
+}
+fn open_item(hwnd: HWND, file: &str, args: &str, dir: &str) -> bool {
+    if file.is_empty() || [file, args, dir].iter().any(|s| s.contains('\0')) {
+        return false;
+    }
+    if desktop_open(file, args, dir).is_ok() {
+        return true;
+    }
+    // Non-Explorer desktops and shell restarts still support ShellExecute.
+    let working = (!dir.is_empty()).then(|| wide(dir));
+    unsafe {
+        ShellExecuteW(
+            hwnd,
+            wide("open").as_ptr(),
+            wide(file).as_ptr(),
+            wide(args).as_ptr(),
+            working.as_ref().map_or(null(), |d| d.as_ptr()),
+            SW_SHOWNORMAL,
+        ) as usize
+            > 32
+    }
+}
+fn companion_running(app: &Entry, running: &[String]) -> bool {
+    let exe = Path::new(&app.target).file_name().unwrap_or_default();
+    let blitz = exe.eq_ignore_ascii_case("Blitz.exe")
+        || (exe.eq_ignore_ascii_case("Update.exe")
+            && app.args.to_ascii_lowercase().contains("blitz.exe"));
+    running.iter().any(|s| {
+        (blitz && s.eq_ignore_ascii_case("Blitz.exe"))
+            || (app.args.is_empty() && exe.eq_ignore_ascii_case(s))
+    })
+}
 fn start_companions() {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let Ok(mut last) = LAST.lock() else { return };
@@ -1755,6 +1842,7 @@ fn start_companions() {
                     break;
                 }
             }
+            let mut opened = Vec::<(String, String)>::new();
             for (i, file) in apps.into_iter().enumerate() {
                 if i > 0 {
                     thread::sleep(Duration::from_millis(350));
@@ -1763,10 +1851,11 @@ fn start_companions() {
                 let Some(app) = read_companion(Path::new(&file), false) else {
                     continue;
                 };
-                let Some(exe) = Path::new(&app.target).file_name() else {
-                    continue;
-                };
-                if app.args.is_empty() && running.iter().any(|s| exe.eq_ignore_ascii_case(s)) {
+                if companion_running(&app, &running)
+                    || opened.iter().any(|(exe, args)| {
+                        exe.eq_ignore_ascii_case(&app.target) && args == &app.args
+                    })
+                {
                     continue;
                 }
                 // Open the explicitly chosen shortcut itself to preserve its working directory.
@@ -1774,14 +1863,9 @@ fn start_companions() {
                     .parent()
                     .map(path)
                     .unwrap_or_default();
-                ShellExecuteW(
-                    null_mut(),
-                    wide("open").as_ptr(),
-                    wide(&app.id).as_ptr(),
-                    null(),
-                    wide(&dir).as_ptr(),
-                    SW_SHOWNORMAL,
-                );
+                if open_item(null_mut(), &app.id, "", &dir) {
+                    opened.push((app.target, app.args));
+                }
             }
         }
         CoUninitialize();
@@ -1791,23 +1875,12 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
     if g.conflict.is_some() || g.target.is_empty() {
         return false;
     }
-    let target = wide(&g.target);
-    let args = wide(&g.args);
     let working = Path::new(&g.target)
         .parent()
         .filter(|p| p.is_absolute())
-        .map(|d| wide(&d.to_string_lossy()));
-    let opened = unsafe {
-        ShellExecuteW(
-            hwnd,
-            wide("open").as_ptr(),
-            target.as_ptr(),
-            args.as_ptr(),
-            working.as_ref().map_or(null(), |d| d.as_ptr()),
-            SW_SHOWNORMAL,
-        ) as usize
-            > 32
-    };
+        .map(path)
+        .unwrap_or_default();
+    let opened = open_item(hwnd, &g.target, &g.args, &working);
     if opened && g.league() {
         start_companions()
     }
@@ -1817,6 +1890,22 @@ pub fn launch(hwnd: HWND, g: &Entry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn companion_dedupes_blitz_without_skipping_other_shortcut_profiles() {
+        let running = vec!["BLITZ.exe".to_owned(), "Update.exe".to_owned()];
+        let mut app = Entry {
+            target: r"C:\Apps\Blitz.exe".into(),
+            args: "--hidden".into(),
+            ..Default::default()
+        };
+        assert!(companion_running(&app, &running));
+        app.target = r"C:\Apps\Update.exe".into();
+        app.args = "--processStart Blitz.exe".into();
+        assert!(companion_running(&app, &running));
+        app.args = "--processStart SomethingElse.exe".into();
+        assert!(!companion_running(&app, &running));
+        assert!(!open_item(null_mut(), "", "", ""));
+    }
     #[test]
     fn review_updates_only_decisions_for_listed_games() {
         let a = Entry {
