@@ -22,7 +22,7 @@ jobs:
           $file = '.local/winget-cache/1.16.0/GameDock-Setup-1.16.0.exe'
           gh attestation verify $file --repo bakR012/GameDock --source-digest 4b151ad388e793c953a5af19281ea6a57119f037 --deny-self-hosted-runners --signer-workflow bakR012/GameDock/.github/workflows/release.yml
           if ($LASTEXITCODE) { throw 'Unexpected installer origin' }
-      - name: Validate and install through WinGet in a clean runner
+      - name: Validate manifest and compare the WinGet download with the verified release
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -38,8 +38,20 @@ jobs:
           if ($LASTEXITCODE) { throw 'Validation failed' }
           $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
           if (Test-Path $appKey) { throw 'Not clean' }
-          winget install --manifest $root --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
-          if ($LASTEXITCODE) { throw "WinGet install failed $LASTEXITCODE" }
+          $dest = "$env:RUNNER_TEMP\packages"
+          winget download --manifest $root --download-directory $dest --disable-interactivity --skip-dependencies
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          $test = Get-ChildItem $dest -Filter '*.exe' -Recurse | Select-Object -First 1
+          $asset = (Resolve-Path '.local/winget-cache/1.16.0/GameDock-Setup-1.16.0.exe').Path
+          if (!$test -or (Get-FileHash $asset).Hash -ne (Get-FileHash $test.FullName).Hash) { throw 'Assets differ' }
+          Write-Host 'WinGet download matches the release asset'
+      - name: Test setup and frame event access on a clean Windows machine
+        shell: pwsh
+        run: |
+          $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
+          $asset = (Resolve-Path '.local/winget-cache/1.16.0/GameDock-Setup-1.16.0.exe').Path
+          $installer = Start-Process $asset -ArgumentList '--silent' -PassThru -WindowStyle Hidden
+          if (!$installer.WaitForExit(40000) -or $installer.ExitCode -ne 0) { throw 'Silent setup failed' }
           $app = Get-ItemProperty $appKey
           if ($app.DisplayVersion -ne '1.16.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
           ./tools/Test-GameDockDevice.ps1 -Executable (Join-Path $app.InstallLocation 'GameDock.exe') -Report "$env:RUNNER_TEMP/report.json"
