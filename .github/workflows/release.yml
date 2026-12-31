@@ -129,28 +129,13 @@ jobs:
           gh release create v1.16.0 --latest --target $env:GITHUB_SHA --title 'GameDock 1.16.0' --notes-file docs/releases/RELEASE-1.16.0.md dist/1.16.0/GameDock-Setup-1.16.0.exe dist/1.16.0/GameDock-1.16.0-source.zip dist/1.16.0/SHA256SUMS.txt
           if ($LASTEXITCODE) { throw 'Release failed' }
   winget:
-    name: Prepare WinGet manifests for review
     needs: build
-    runs-on: windows-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       attestations: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Verify published bytes and generate installer metadata
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $version = (Select-String -Path native/Cargo.toml -Pattern '^version = "([0-9.]+)"$').Matches[0].Groups[1].Value
-          if (!$version) { throw 'Missing version' }
-          ./tools/Prepare-WinGet.ps1 -Version $version -VerifyProvenance
-      - name: Save the three manifests without opening a pull request
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: GameDock-WinGet
-          path: dist/winget/
-          if-no-files-found: error
+    uses: ./.github/workflows/winget.yml
+    with:
+      release_commit: ${{ github.sha }}
+      submit: true
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

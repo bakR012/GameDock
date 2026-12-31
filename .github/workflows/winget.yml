@@ -1,0 +1,109 @@
+name: GameDock WinGet
+on:
+  workflow_call:
+    inputs:
+      release_commit:
+        required: true
+        type: string
+      submit:
+        required: true
+        type: boolean
+    secrets:
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: Submit the latest stable version to microsoft/winget-pkgs
+        default: false
+        type: boolean
+  # Changes to the automation itself only exercise the read-only path.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/winget.yml
+      - tools/*WinGet*.ps1
+      - tools/winget/**
+permissions:
+  contents: read
+  attestations: read
+concurrency:
+  group: gamedock-winget-${{ inputs.submit && 'submit' || 'preview' }}
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'bakR012/GameDock' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test submission safeguards
+        run: ./tools/Test-WinGetSubmission.ps1
+      - name: Verify stable release and installer provenance
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMMIT: ${{ inputs.release_commit }}
+        run: |
+          $tag = gh release view -R bakR012/GameDock --json tagName --jq .tagName
+          if ($LASTEXITCODE -or $tag -cnotmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') { throw 'No stable version found' }
+          $version = $Matches[1]
+          $sha = gh api "repos/bakR012/GameDock/commits/$tag" --jq .sha
+          if ($LASTEXITCODE -or $sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve release commit' }
+          if ($env:EXPECTED_COMMIT -and $env:EXPECTED_COMMIT -cne $sha) { throw 'Release commit mismatch' }
+          ./tools/Prepare-WinGet.ps1 -Version $version -VerifyProvenance -SourceDigest $sha
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Validate the WinGet manifests on Windows
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          winget validate --manifest "dist/winget/manifests/b/bakR/GameDock/$env:VERSION"
+          if ($LASTEXITCODE) { throw 'WinGet validation failed' }
+      - name: Keep the validated files for review or recovery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: GameDock-WinGet
+          path: dist/winget/
+          if-no-files-found: error
+      - name: Verify Microsoft WingetCreate and check for an existing request
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          HAS_TOKEN: ${{ secrets.WINGET_TOKEN != '' }}
+          SUBMIT: ${{ inputs.submit == true }}
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          gh release download v1.28.1.0 -R microsoft/winget-create -p wingetcreate.exe -D $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'WingetCreate download failed' }
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          if ((Get-FileHash $tool).Hash -ne '63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413') {
+            throw 'Unexpected WingetCreate binary'
+          }
+          $help = & $tool submit --help | Out-String
+          if (!$help.Contains('--no-open') -or !$help.Contains('--prtitle')) { throw 'WingetCreate cannot run' }
+          $decision = ./tools/Get-WinGetSubmission.ps1 -Version $env:VERSION
+          $summary = "GameDock $env:VERSION. Submission requested = $env:SUBMIT. WINGET_TOKEN configured = $env:HAS_TOKEN. Decision = $decision"
+          Write-Host $summary
+          $summary >> $env:GITHUB_STEP_SUMMARY
+          if ($decision -eq 'ready' -and $env:SUBMIT -eq 'true') {
+            if ($env:HAS_TOKEN -ne 'true') { throw 'Add the WINGET_TOKEN Actions secret, then run GameDock WinGet with Submit enabled.' }
+            'ready=true' >> $env:GITHUB_OUTPUT
+          }
+      - name: Open the package update pull request
+        if: inputs.submit == true && steps.check.outputs.ready == 'true'
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) { throw 'Missing WinGet credential' }
+          $dir = (Resolve-Path "dist/winget/manifests/b/bakR/GameDock/$env:VERSION").Path
+          & "$env:RUNNER_TEMP\wingetcreate.exe" submit $dir --no-open --prtitle "Update: bakR.GameDock to $env:VERSION"
+          if ($LASTEXITCODE) { throw 'Submission failed. Check for an existing PR before retrying.' }
+          "Submitted bakR.GameDock $env:VERSION for Microsoft review." >> $env:GITHUB_STEP_SUMMARY

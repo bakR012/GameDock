@@ -5,6 +5,7 @@ param(
     [string]$DownloadDirectory,
     [string]$OutputDirectory = "$PSScriptRoot/../dist/winget",
     [switch]$VerifyProvenance,
+    [ValidatePattern('^[a-f0-9]{40}$')][string]$SourceDigest,
     [switch]$Validate
 )
 $ErrorActionPreference = 'Stop'
@@ -38,7 +39,8 @@ if ($lines.Count -ne 1 -or $lines[0] -ne "$sha  $installer" -or
     throw 'Checksum or installer identity mismatch.'
 }
 if ($VerifyProvenance) {
-    $commitArgs = @(if ($env:GITHUB_ACTIONS -eq 'true') { '--source-digest'; $env:GITHUB_SHA })
+    if (!$SourceDigest -and $env:GITHUB_ACTIONS -eq 'true') { $SourceDigest = $env:GITHUB_SHA }
+    $commitArgs = @(if ($SourceDigest) { '--source-digest'; $SourceDigest })
     gh attestation verify $exe.FullName --repo $repo --signer-workflow "$repo/.github/workflows/release.yml" --deny-self-hosted-runners @commitArgs
     if ($LASTEXITCODE) { throw 'Release attestation failed.' }
 }

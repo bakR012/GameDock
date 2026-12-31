@@ -52,6 +52,7 @@ $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
  'native/build.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
+$paths+=@('.github/workflows/winget.yml','tools/Get-WinGetSubmission.ps1','tools/Test-WinGetSubmission.ps1')
 $paths+=@('tools/Prepare-WinGet.ps1','tools/Test-GameDockDevice.ps1','tools/winget/bakR.GameDock.yaml.in',
  'tools/winget/bakR.GameDock.installer.yaml.in','tools/winget/bakR.GameDock.locale.en-US.yaml.in')
 $paths+=@('GameDock/GitHub.png','GameDock/Law.png','GameDock/GPLv3.png','GameDock/About-assets.txt')
