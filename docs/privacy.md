@@ -1,6 +1,10 @@
 # Privacy policy
 
-**31 December 2026 · GameDock for Windows**
+**1 January 2027 · GameDock for Windows**
+
+With FPS enabled and a compatible FrameView runtime present, GameDock can prepare a separate local monitor. When other readings are missing for a detected game it requests average frame rates, filters by the game process, and keeps the result in memory. No gameplay recording or benchmark file is created.
+
+عند تفعيل الإطارات ووجود FrameView متوافق، يجهّز التطبيق أداة قياس محلية منفصلة. عند غياب القراءات الأخرى للعبة مكتشفة، تطلب الأداة متوسط الإطارات وتختار قراءة عملية اللعبة. تبقى النتيجة في الذاكرة دون تسجيل اللعب أو إنشاء ملف قياس.
 
 Local discovery checks Heroic and Legendary installation records. When FPS is enabled, the optional RTSS fallback reads process identifiers and frame timing counters from an existing local statistics feed. The last detected game reading and its source are held in memory for this session. No RTSS profiles, process names or command lines are read from that feed.
 

@@ -1,108 +1,202 @@
-//! Optional local NVIDIA fallback. Only one session may own the vendor SDK.
-//! The UI never waits for the service. Do not persist other processes' samples.
+//! Prepare one optional monitor while FPS is enabled.
+//! No metrics are collected until the usual providers lack a reading.
 use super::*;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+#[cfg(feature = "frameview")]
 unsafe extern "C" {
     fn gd_frames_open() -> bool;
-    fn gd_frames_read(pid: u32) -> f64;
+    fn gd_frames_resume() -> bool;
+    fn gd_frames_pause();
+    fn gd_frames_read(pid: u32, age_ms: *mut u64) -> f64;
     fn gd_frames_close();
 }
 static SDK: Mutex<()> = Mutex::new(());
 pub static AVAILABLE: AtomicBool = AtomicBool::new(false);
+const FRESH: Duration = Duration::from_secs(1);
+type Reading = (u32, Instant, u32);
+type Target = (u32, Instant);
+
+#[cfg(not(feature = "frameview"))]
+#[path = "frame_monitor.rs"]
+mod monitor;
+#[cfg(not(feature = "frameview"))]
+use monitor::Session;
+pub fn finish() {
+    for _ in 0..35 {
+        if SDK.try_lock().is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(feature = "frameview")]
+struct Session;
+#[cfg(feature = "frameview")]
+impl Session {
+    fn open() -> Option<Self> {
+        let session = Self;
+        unsafe { gd_frames_open() }.then_some(session)
+    }
+    fn poll(&mut self, pid: u32) -> Option<(f64, u64)> {
+        if pid == 0 {
+            unsafe { gd_frames_pause() };
+            return Some((0., 0));
+        }
+        if !unsafe { gd_frames_resume() } {
+            return None;
+        }
+        let mut age = u64::MAX;
+        let fps = unsafe { gd_frames_read(pid, &mut age) };
+        Some((fps, age))
+    }
+}
+#[cfg(feature = "frameview")]
+impl Drop for Session {
+    fn drop(&mut self) {
+        AVAILABLE.store(false, Ordering::Release);
+        unsafe { gd_frames_close() };
+    }
+}
+
+fn wait_for_target(rx: &mpsc::Receiver<Target>, target: &mut Target, delay: Duration) -> bool {
+    match rx.recv_timeout(delay) {
+        Ok(v) => *target = rx.try_iter().last().unwrap_or(v),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+    }
+    true
+}
+
+// The worker alone owns the SDK and is never joined from a UI event.
+fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>) {
+    let mut target = (0, Instant::now());
+    let mut failures = 0_u32;
+    loop {
+        let Ok(_guard) = SDK.lock() else { return };
+        match rx.try_recv() {
+            Ok(v) => target = rx.try_iter().last().unwrap_or(v),
+            Err(mpsc::TryRecvError::Disconnected) => return,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if let Some(mut session) = Session::open() {
+            loop {
+                if target.0 == 0 {
+                    if session.poll(0).is_none() {
+                        break;
+                    }
+                    failures = 0;
+                    AVAILABLE.store(false, Ordering::Release);
+                    let Ok(v) = rx.recv() else { return };
+                    target = rx.try_iter().last().unwrap_or(v);
+                    continue;
+                }
+                let Some((rate, age)) = session.poll(target.0) else {
+                    break;
+                };
+                {
+                    failures = 0;
+                    let mut last = out.lock().unwrap();
+                    let age = Duration::from_millis(age);
+                    if rate.is_finite()
+                        && (1.0..100000.0).contains(&rate)
+                        && age < FRESH
+                        && let Some(at) = Instant::now().checked_sub(age)
+                        && at >= target.1
+                    {
+                        *last = Some((target.0, at, rate.round() as u32));
+                    }
+                    AVAILABLE.store(current(*last, target).is_some(), Ordering::Release);
+                }
+                if !wait_for_target(&rx, &mut target, Duration::from_millis(250)) {
+                    return;
+                }
+            }
+        }
+        AVAILABLE.store(false, Ordering::Release);
+        drop(_guard);
+        // A cold service can miss its first connection. Retry promptly once,
+        // then stop launching idle clients and back off during active games.
+        failures = failures.saturating_add(1);
+        if failures > 1 && target.0 == 0 {
+            let Ok(v) = rx.recv() else { return };
+            target = rx.try_iter().last().unwrap_or(v);
+        }
+        let until = Instant::now() + Duration::from_secs(if failures == 1 { 1 } else { 30 });
+        while Instant::now() < until {
+            if !wait_for_target(
+                &rx,
+                &mut target,
+                until.saturating_duration_since(Instant::now()),
+            ) {
+                return;
+            }
+        }
+    }
+}
+
+fn current(last: Option<Reading>, (pid, since): Target) -> Option<u32> {
+    last.filter(|&(id, at, _)| pid != 0 && id == pid && at >= since && at.elapsed() < FRESH)
+        .map(|(_, _, rate)| rate)
+}
 pub struct Reader {
-    tx: mpsc::Sender<u32>,
-    value: Arc<Mutex<Option<(u32, Instant, u32)>>>,
-    pid: u32,
+    tx: mpsc::Sender<Target>,
+    value: Arc<Mutex<Option<Reading>>>,
+    target: Target,
 }
 impl Reader {
-    pub fn start(pid: u32) -> Option<Self> {
+    pub fn start() -> Option<Self> {
+        #[cfg(not(feature = "frameview"))]
+        {
+            option_env!("GAMEDOCK_FRAMES_HASH")?;
+            let runtime = Path::new(
+                r"C:\Program Files\NVIDIA Corporation\FrameViewSDK\SDK\Public_Release\FvSDK_x64.dll",
+            );
+            if !runtime.is_file() {
+                return None;
+            }
+        }
         let (tx, rx) = mpsc::channel();
         let value = Arc::new(Mutex::new(None));
         let out = value.clone();
         thread::Builder::new()
             .name("GameDock frames".into())
             .spawn(move || {
-                let mut current = pid;
-                loop {
-                    let guard = loop {
-                        match SDK.try_lock() {
-                            Ok(g) => break g,
-                            Err(std::sync::TryLockError::Poisoned(_)) => return,
-                            Err(std::sync::TryLockError::WouldBlock) => {
-                                match rx.recv_timeout(Duration::from_millis(100)) {
-                                    Ok(0) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                                    Ok(id) => current = id,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                }
-                            }
-                        }
-                    };
-                    if let Ok(last) = rx.try_recv() {
-                        current = last;
-                    }
-                    if current == 0 {
-                        return;
-                    }
-                    // SAFETY: the SDK handle is owned exclusively by this thread under SDK.
-                    let open = unsafe { gd_frames_open() };
-                    if open {
-                        loop {
-                            let rate = unsafe { gd_frames_read(current) };
-                            if rate.is_finite() && (1.0..100000.0).contains(&rate) {
-                                *out.lock().unwrap() =
-                                    Some((current, Instant::now(), rate.round() as u32));
-                                AVAILABLE.store(true, Ordering::Release);
-                            }
-                            match rx.recv_timeout(Duration::from_millis(250)) {
-                                Ok(0) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                                Ok(id) => {
-                                    current = rx.try_iter().last().unwrap_or(id);
-                                    if current == 0 {
-                                        break;
-                                    }
-                                }
-                                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            }
-                        }
-                    }
-                    AVAILABLE.store(false, Ordering::Release);
-                    unsafe { gd_frames_close() };
-                    drop(guard);
-                    if open {
-                        return;
-                    }
-                    let until = Instant::now() + Duration::from_secs(20);
-                    while Instant::now() < until {
-                        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                            Ok(0) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                            Ok(id) => current = id,
-                            Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        }
-                    }
-                }
+                worker(rx, out);
+                AVAILABLE.store(false, Ordering::Release);
             })
             .ok()?;
-        Some(Self { tx, value, pid })
+        Some(Self {
+            tx,
+            value,
+            target: (0, Instant::now()),
+        })
     }
     pub fn read(&mut self, pid: u32) -> Option<u32> {
-        if pid != self.pid {
+        if pid != self.target.0 {
+            self.target = (pid, Instant::now());
             *self.value.lock().unwrap() = None;
-            self.tx.send(pid).ok()?;
-            self.pid = pid;
+            AVAILABLE.store(false, Ordering::Release);
+            self.tx.send(self.target).ok()?;
         }
-        self.value
-            .lock()
-            .unwrap()
-            .filter(|(id, at, _)| *id == pid && at.elapsed() < Duration::from_millis(1250))
-            .map(|(_, _, rate)| rate)
+        current(*self.value.lock().unwrap(), self.target)
     }
 }
-impl Drop for Reader {
-    fn drop(&mut self) {
-        let _ = self.tx.send(0);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_prior_windows_even_when_same_pid_returns() {
+        let now = Instant::now();
+        let old = now - Duration::from_millis(50);
+        assert_eq!(current(Some((7, old, 90)), (7, now)), None);
+        assert_eq!(current(Some((7, now, 90)), (8, old)), None);
+        assert_eq!(current(Some((7, now, 90)), (0, old)), None);
+        assert_eq!(current(Some((7, now, 90)), (7, old)), Some(90));
+        assert_eq!(current(Some((7, now - FRESH, 90)), (7, now - FRESH)), None);
     }
 }

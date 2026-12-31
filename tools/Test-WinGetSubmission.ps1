@@ -15,8 +15,8 @@ function gh([string]$Verb, [string]$Path) {
         default { throw 'Unexpected API route' }
     }
 }
-function Test-GameDockDecision([string]$Expected) {
-    try { $actual = & $target -Version '1.16.0' }
+function Test-GameDockDecision([string]$Expected, [string]$Version = '1.16.0') {
+    try { $actual = & $target -Version $Version }
     catch {
         if ($Expected -eq 'blocked' -and $_.Exception.Message -match 'Only the latest|incomplete|lookup failed|current WinGet') { return }
         throw
@@ -49,4 +49,22 @@ $latest = '{"tag_name":"v1.16.0","draft":false,"prerelease":true}'
 Test-GameDockDecision 'blocked'
 $latest = '{"tag_name":"v1.16.1","draft":false,"prerelease":false}'
 Test-GameDockDecision 'blocked'
+
+# Simulate a subsequent patch, including retries before and after the catalog updates.
+$apiFailure = $false
+$catalog = '[{"name":"1.15.3","type":"dir"},{"name":"1.16.0","type":"dir"}]'
+$search = '{"incomplete_results":false,"total_count":0,"items":[]}'
+Test-GameDockDecision 'ready' '1.16.1'
+$search = '{"incomplete_results":false,"total_count":1,"items":[{"number":7,"title":"Update: bakR.GameDock to 1.16.10"}]}'
+Test-GameDockDecision 'ready' '1.16.1'
+foreach ($state in 'open','closed') {
+    $search = @{ incomplete_results = $false; total_count = 1; items = @(
+        @{ number = 8; title = 'Update: bakR.GameDock to 1.16.1'; state = $state }
+    ) } | ConvertTo-Json -Depth 4 -Compress
+    Test-GameDockDecision 'Existing request */8 *' '1.16.1'
+}
+$search = '{"incomplete_results":false,"total_count":1,"items":[]}'
+Test-GameDockDecision 'blocked' '1.16.1'
+$catalog = '[{"name":"1.16.0","type":"dir"},{"name":"1.16.1","type":"dir"}]'
+Test-GameDockDecision 'Already in WinGet*' '1.16.1'
 Write-Host 'WinGet submission checks passed.'

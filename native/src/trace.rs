@@ -303,6 +303,44 @@ pub fn run(pid: u32, stop: &AtomicBool, slot: &counter::Sample) -> Result<(), u3
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a Windows runner with graphics event access and the WARP workload"]
+    fn live_flip() {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(env::var_os("GAMEDOCK_FRAME_TEST").unwrap())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let stop = Arc::new(AtomicBool::new(false));
+        let slot = counter::Sample::default();
+        let flag = stop.clone();
+        let copy = slot.clone();
+        let capture = thread::spawn(move || run(pid, &flag, &copy));
+        let start = Instant::now();
+        let mut hits = 0;
+        let mut readings = vec![];
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(15) {
+                let _ = child.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+            if let Some((at, fps)) = *slot.lock().unwrap()
+                && at.elapsed() < Duration::from_millis(400)
+            {
+                readings.push(fps.round() as u32);
+                if (fps - 30.).abs() <= 3. {
+                    hits += 1;
+                }
+            }
+        }
+        stop.store(true, Ordering::Release);
+        let result = capture.join().unwrap();
+        let status = child.wait().unwrap();
+        println!("DXGI WARP flip, 30 FPS cap, ETW {result:?}, samples {readings:?}");
+        assert!(status.success() && result.is_ok() && hits >= 5);
+    }
+    #[test]
     fn kernel_fallback_filters_pid_and_never_sums_duplicate_events() {
         let mut s = Collector::new(10, 12000);
         for i in 0..=120 {

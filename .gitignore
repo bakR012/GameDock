@@ -21,6 +21,9 @@
 !/.github/workflows/winget.yml
 !/tools/
 !/tools/Build.ps1
+!/tools/Build-FrameMonitor.ps1
+!/tools/FrameMonitor.cpp
+!/tools/FrameTest.cpp
 !/tools/Measure.ps1
 !/tools/Prepare-WinGet.ps1
 !/tools/Get-WinGetSubmission.ps1

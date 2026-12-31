@@ -26,6 +26,7 @@ impl Drop for Running {
     }
 }
 pub fn finish() {
+    frameview::finish();
     for _ in 0..80 {
         if ACTIVE.load(Ordering::Acquire) == 0 {
             break;
@@ -75,7 +76,6 @@ pub fn game_hint(en: bool) -> Option<String> {
     })
 }
 pub fn denied() -> bool {
-    #[cfg(feature = "frameview")]
     if frameview::AVAILABLE.load(Ordering::Acquire) {
         return false;
     }
@@ -359,7 +359,12 @@ impl Frames {
 impl Series {
     fn push(&mut self, now: Instant, count: u32) -> Option<u32> {
         if let Some(&(last, old)) = self.history.back() {
-            if count < old || now.duration_since(last) > Duration::from_millis(650) {
+            if count < old
+                || now.duration_since(last) > Duration::from_millis(650)
+                || self
+                    .changed
+                    .is_some_and(|at| last.duration_since(at) >= Duration::from_millis(500))
+            {
                 self.history.clear();
                 self.changed = None;
             } else if count != old {
@@ -371,6 +376,24 @@ impl Series {
             || now.duration_since(self.history[0].0) > Duration::from_millis(1100)
         {
             self.history.pop_front();
+        }
+        // Keep the longer average for jitter. After a pronounced cap change,
+        // use the last two polls if they independently agree on the new rate.
+        if self.history.len() == 5 {
+            let rate = |a: usize, b: usize| {
+                let (start, n) = self.history[a];
+                let (end, m) = self.history[b];
+                (m - n) as f64 / end.duration_since(start).as_secs_f64()
+            };
+            let old = rate(0, 2);
+            let recent = rate(2, 4);
+            if now.duration_since(self.history[2].0) >= Duration::from_millis(420)
+                && recent.min(old) >= 12.
+                && (recent - old).abs() >= old * 0.3
+                && (rate(2, 3) - rate(3, 4)).abs() <= recent * 0.15
+            {
+                self.history.drain(..2);
+            }
         }
         let (then, first) = self.history[0];
         let elapsed = now.duration_since(then).as_secs_f64();
@@ -888,8 +911,8 @@ pub struct Counter {
     feed: frame_feed::Reader,
     capture: Option<Capture>,
     capture_generation: usize,
-    #[cfg(feature = "frameview")]
     vendor: Option<frameview::Reader>,
+    vendor_last_needed: Option<Instant>,
     since: Option<Instant>,
     last_read: Option<Instant>,
     fps: Option<u32>,
@@ -928,6 +951,9 @@ impl Counter {
             Layout::default()
         };
         let fields = layout.fields;
+        if fields & FPS != 0 && self.vendor.is_none() {
+            self.vendor = frameview::Reader::start();
+        }
         if self.layout.fields != fields {
             if fields & FPS == 0 {
                 LAST_GAME.store(0, Ordering::Relaxed);
@@ -937,9 +963,9 @@ impl Counter {
                 self.target = 0;
                 self.fps = None;
                 self.last_read = None;
-                #[cfg(feature = "frameview")]
                 {
                     self.vendor = None;
+                    self.vendor_last_needed = None;
                 }
             }
             if fields == 0 {
@@ -968,6 +994,14 @@ impl Counter {
         self.feed = frame_feed::Reader::default();
         self.last_read = None;
         self.fps = None;
+        self.capture = None;
+        self.since = Some(Instant::now());
+        {
+            if let Some(reader) = &mut self.vendor {
+                reader.read(0);
+            }
+            self.vendor_last_needed = None;
+        }
     }
 
     fn measure(&mut self, target: u32, device: &[u16; 32], game: bool) {
@@ -988,14 +1022,20 @@ impl Counter {
                 self.frames
                     .read(target, device, age >= Duration::from_millis(420))
             });
+            let denied = DENIED.load(Ordering::Acquire);
+            // Permission can differ by target. Try once per capture, even
+            // when an earlier process was denied.
             if self.capture.is_none() && age >= Duration::from_millis(650) && direct.is_none() {
                 self.capture = Some(Capture::new(target));
             }
+            // A denied ETW session cannot produce samples. Let an installed
+            // provider start as soon as the direct counter has had two polls.
+            let fallback_ready = fallback_ready(age, denied);
             self.fps = direct.or_else(|| {
-                if age < Duration::from_millis(900) {
+                if !fallback_ready {
                     return None;
                 }
-                self.feed.read(target)
+                self.feed.read(target, age)
             });
             let source = if event_rate.is_some() {
                 2
@@ -1006,12 +1046,17 @@ impl Counter {
             } else {
                 4
             };
-            #[cfg(feature = "frameview")]
-            if self.fps.is_none() && age >= Duration::from_millis(900) {
-                if self.vendor.is_none() {
-                    self.vendor = frameview::Reader::start(target);
-                }
+            if self.fps.is_none() && fallback_ready && game {
+                self.vendor_last_needed = Some(Instant::now());
                 self.fps = self.vendor.as_mut().and_then(|reader| reader.read(target));
+            } else if self
+                .vendor_last_needed
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+            {
+                if let Some(reader) = &mut self.vendor {
+                    reader.read(0);
+                }
+                self.vendor_last_needed = None;
             }
             if game {
                 if let Some(rate) = self.fps {
@@ -1059,22 +1104,14 @@ impl Counter {
             focus.render_pid()
         };
         if self.target != target || self.active != h {
-            if self.target != target {
-                self.capture = None;
-                #[cfg(feature = "frameview")]
-                {
-                    self.vendor = None;
-                }
+            // A fullscreen switch can replace the HWND without replacing the PID.
+            if focus.game && target != 0 {
+                LAST_GAME.store(0, Ordering::Relaxed);
             }
-            self.frames = Frames::default();
-            self.feed = frame_feed::Reader::default();
+            self.reset_display();
             self.target = target;
             self.active = h;
-            self.last_read = None;
-            self.fps = None;
-            self.since = Some(Instant::now());
             self.overlay.last_raise = None;
-            self.overlay.last = None;
         }
         self.measure(target, &info.szDevice, focus.game);
         let mut dx = 96;
@@ -1104,6 +1141,10 @@ impl Counter {
             data,
         );
     }
+}
+
+fn fallback_ready(age: Duration, denied: bool) -> bool {
+    age >= Duration::from_millis(if denied { 450 } else { 900 })
 }
 
 pub fn check() -> bool {
@@ -1198,6 +1239,30 @@ pub fn check() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blocked_events_do_not_delay_other_frame_sources() {
+        let age = Duration::from_millis(500);
+        assert!(fallback_ready(age, true));
+        assert!(!fallback_ready(age, false));
+        assert!(!fallback_ready(Duration::ZERO, true));
+        assert!(fallback_ready(Duration::from_secs(1), false));
+    }
+    #[test]
+    fn display_change_discards_capture_and_cached_fps() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut c = Counter {
+            fps: Some(144),
+            last_read: Some(Instant::now()),
+            capture: Some(Capture {
+                stop: stop.clone(),
+                value: Arc::default(),
+            }),
+            ..Default::default()
+        };
+        c.reset_display();
+        assert!(stop.load(Ordering::Acquire));
+        assert!(c.fps.is_none() && c.capture.is_none() && c.last_read.is_none());
+    }
     #[test]
     fn hybrid_graphics_preserve_separate_process_counters() {
         let primary = LUID {
@@ -1313,6 +1378,31 @@ mod tests {
         assert_eq!(step(1250, 95), None);
         assert_eq!(step(1500, 0), None);
         assert_eq!(step(2500, 144), None);
+    }
+    #[test]
+    fn agrees_on_new_cap_in_two_polls_but_ignores_one_uneven_poll() {
+        for (a, b) in [(60, 120), (120, 60), (60, 30)] {
+            let mut s = Series::default();
+            let t = Instant::now();
+            let mut read = |i, n| s.push(t + Duration::from_millis(i * 250u64), n);
+            for i in 0..=4u32 {
+                read(u64::from(i), a * i / 4);
+            }
+            read(5, a + b / 4);
+            assert_eq!(read(6, a + b / 2), Some(b));
+        }
+        let t = Instant::now();
+        let mut s = Series::default();
+        let mut read = |ms, n| s.push(t + Duration::from_millis(ms), n);
+        for (ms, n) in [(0, 0), (250, 15), (500, 30), (750, 40)] {
+            read(ms, n);
+        }
+        assert_eq!(read(1000, 60), Some(60));
+        assert_eq!(read(1250, 60), Some(45));
+        assert_eq!(read(1500, 60), None);
+        assert_eq!(read(1750, 90), None);
+        assert_eq!(read(2000, 120), None);
+        assert_eq!(read(2250, 150), Some(120));
     }
     #[test]
     fn native_rates_do_not_depend_on_refresh_or_poll_jitter() {

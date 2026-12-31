@@ -1,8 +1,8 @@
 # Run on a Windows x64 host with Rust MSVC, Windows SDK and PowerShell 7.
-param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView)
+param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView,[switch]$FrameMonitor,[switch]$TestFrameEvents)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.16.0'
+$version='1.16.1'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"160"}
+$suffix=if($Preview){"dev"}else{"161"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -51,7 +51,7 @@ $out=if($Preview){[IO.Directory]::CreateDirectory("$work/dist").FullName}else{[I
 $stage=[IO.Directory]::CreateDirectory("$work\source").FullName
 $paths=@('README.md','LICENSE','.gitignore',".github/workflows/release.yml",
  'GameDock/GameDock-White.ico','GameDock/Minecraft.png','GameDock/GameDock.rc','GameDock/Setup.rc','tools/Build.ps1','tools/Measure.ps1','.github/workflows/dependencies.yml',
- 'native/build.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
+ 'native/build.rs','tools/Build-FrameMonitor.ps1','tools/FrameMonitor.cpp','tools/FrameTest.cpp','native/src/frame_monitor.rs','native/src/frameview.cpp','native/src/frameview.rs','native/Cargo.toml','native/Cargo.lock','native/setup/main.rs')
 $paths+=@('.github/workflows/winget.yml','tools/Get-WinGetSubmission.ps1','tools/Test-WinGetSubmission.ps1')
 $paths+=@('tools/Prepare-WinGet.ps1','tools/Test-GameDockDevice.ps1','tools/winget/bakR.GameDock.yaml.in',
  'tools/winget/bakR.GameDock.installer.yaml.in','tools/winget/bakR.GameDock.locale.en-US.yaml.in')
@@ -63,7 +63,7 @@ $paths+=@('docs/images/gamedock.png','docs/images/snowcap-en.png','docs/images/s
 $paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
 $paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
 $paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
-$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md','docs/releases/RELEASE-1.15.9.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md','docs/releases/RELEASE-1.15.9.md','docs/releases/RELEASE-1.16.0.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
 $paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
 $paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
 foreach($module in 'main','discovery','collection','brightness','display_ui','catalog','storefront','panel_motion','counter','frame_feed','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
@@ -95,10 +95,27 @@ function Invoke-GameDockTest([string]$path,[string]$option){
  if($option -eq '--test-panel' -and @(Get-ChildItem -LiteralPath $case -Filter '*.png').Count -ne 90){throw 'Settings rendering failed'}
  Write-Host "PASS $option"
 }
+$setupFeatures='installer'
+$env:GAMEDOCK_FRAMES_HASH=$null
+$env:GAMEDOCK_FRAMES_EXE=$null
+if ($FrameMonitor) {
+ if ($FrameView) {throw 'Select only one frame backend'}
+ & "$stage\tools\Build-FrameMonitor.ps1" -OutDir $work
+ $env:GAMEDOCK_FRAMES_EXE="$work\GameDock-Frames.exe"
+ Protect-GameDockFile $env:GAMEDOCK_FRAMES_EXE
+ $env:GAMEDOCK_FRAMES_HASH=(Get-FileHash $env:GAMEDOCK_FRAMES_EXE).Hash.ToLowerInvariant()
+ $setupFeatures='installer,monitor'
+}
 Push-Location -LiteralPath "$stage\native"
 try{
  cargo test --release --locked @features
  if($LASTEXITCODE){throw 'Native tests failed'}
+ if ($TestFrameEvents) {
+   if (!$FrameMonitor) {throw 'Frame event test requires the release tools'}
+   $env:GAMEDOCK_FRAME_TEST="$work\FrameTest.exe"
+   cargo test --release --locked trace::tests::live_flip -- --ignored --nocapture
+   if($LASTEXITCODE){throw 'Windows frame events test failed'}
+ }
  cargo rustc --release --locked @features --bin gamedock-native -- -C target-feature=+crt-static -C "link-arg=$target\GameDock.res" -C "link-arg=delayimp.lib" -C "link-arg=/DELAYLOAD:dxva2.dll" -C "link-arg=/DELAYLOAD:gdiplus.dll" -C "link-arg=/DELAYLOAD:comdlg32.dll" -C "link-arg=/DELAYLOAD:winhttp.dll" -C "link-arg=/DELAYLOAD:ncrypt.dll" -C "link-arg=/DELAYLOAD:crypt32.dll" -C "link-arg=/DELAYLOAD:netapi32.dll"
  if($LASTEXITCODE){throw 'Dock build failed'}
  $hostFile="$work\GameDock.exe"
@@ -106,7 +123,7 @@ try{
  Protect-GameDockFile $hostFile
  $env:GAMEDOCK_PAYLOAD=$hostFile
  foreach($arg in '--check','--check-host','--check-performance','--check-notifications','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
- cargo rustc --release --locked --features installer --bin GameDockSetup -- -C target-feature=+crt-static -C "link-arg=$target\Setup.res"
+ cargo rustc --release --locked --features $setupFeatures --bin GameDockSetup -- -C target-feature=+crt-static -C "link-arg=$target\Setup.res"
  if($LASTEXITCODE){throw 'Setup build failed'}
  $setup="$out\GameDock-Setup-$version.exe"
  Copy-Item -LiteralPath "$target\release\GameDockSetup.exe" -Destination $setup -Force

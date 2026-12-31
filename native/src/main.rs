@@ -6,7 +6,6 @@ mod bridge;
 mod brightness;
 mod counter;
 mod dialog_style;
-#[cfg(feature = "frameview")]
 mod frameview;
 mod grant_public;
 mod issuer;
@@ -473,7 +472,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 REFIT
             }
             TRAY => match l as u32 {
-                NIN_BALLOONUSERCLICK => WM_APP as usize + 800,
+                NIN_BALLOONUSERCLICK => OPEN_ABOUT,
                 WM_LBUTTONUP => OPEN,
                 WM_RBUTTONUP => MENU,
                 _ => return 0,
@@ -572,6 +571,7 @@ fn benchmark(bar: &mut bar::Bar, library: &bridge::Library, check: bool) {
 const APPLY: usize = 300;
 const RELOAD: usize = 301;
 const NEW_VERSION: usize = 302;
+const OPEN_ABOUT: usize = WM_APP as usize + 800;
 const HUD_CONFIG: usize = 303;
 const HUD_READING: usize = 304;
 const SNAP_DOCK: usize = 305;
@@ -954,7 +954,7 @@ mod startup {
         }
         let mut data = Library::default();
         let mut keys = vec![];
-        for record in body.chunks_exact(SIZE) {
+        for record in body.as_chunks::<SIZE>().0 {
             keys.push(record[..32].try_into().ok()?);
             data.games.push(Entry {
                 image: record[32..].to_vec(),
@@ -1180,6 +1180,7 @@ fn main() {
         let mut watching = vec![];
         let mut ready = false;
         let mut active_tray = false;
+        let mut notice = update::Notice::default();
         let mut pressed: Option<(i32, usize, POINT)> = None;
         let mut dragging = false;
         let mut dirty = false;
@@ -1515,6 +1516,9 @@ fn main() {
                     }
                     HOVER | LEAVE => {
                         if action == HOVER {
+                            if data.update && !dragging && pressed.is_none() && b.hover == -2 {
+                                notice.refresh(b.hwnd, true, game, en);
+                            }
                             let mut tr = TRACKMOUSEEVENT {
                                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                                 dwFlags: TME_LEAVE,
@@ -1729,7 +1733,7 @@ fn main() {
                             menu(en)
                         }
                     }
-                    a if a == WM_APP as usize + 800 => panel::open(4),
+                    OPEN_ABOUT => panel::open(4),
                     OPEN => panel::open(0),
                     MENU => menu(en),
                     EXIT | RESTART => {
@@ -1747,6 +1751,7 @@ fn main() {
                 }
                 if ready {
                     let visible = present(&bars, mode, game);
+                    notice.refresh(h, visible && focus.shell, game, en);
                     if active_tray != bars[0].tray {
                         if bars[0].tray {
                             active_tray = tray(brand, NIM_ADD);
@@ -1799,6 +1804,7 @@ fn main() {
         if active_tray {
             tray(brand, NIM_DELETE);
         }
+        drop(notice);
         drop(performance);
         if !probe {
             brightness::stop();

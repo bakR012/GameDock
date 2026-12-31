@@ -18,6 +18,10 @@ use windows_sys::Win32::{
 use winreg::{RegKey, RegValue, enums::HKEY_CURRENT_USER};
 const BIN: &[u8] = include_bytes!(env!("GAMEDOCK_PAYLOAD"));
 const APP: &str = "GameDock.exe";
+#[cfg(feature = "monitor")]
+const MONITOR: &str = "GameDock-Frames.exe";
+#[cfg(feature = "monitor")]
+const SENSOR: &[u8] = include_bytes!(env!("GAMEDOCK_FRAMES_EXE"));
 const UN: &str = "GameDock-Uninstall.exe";
 const INSTALL: &str = r"Software\GameDock\Installation";
 const ARP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock";
@@ -137,7 +141,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.16.0").as_ptr(),
+            wide("GameDock 1.16.1").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -379,6 +383,13 @@ fn deploy(dir: &Path, args: &[String], fresh: bool) -> Result<()> {
     }
     ensure(!running())?;
     let mut tx = Transaction::default();
+    #[cfg(feature = "monitor")]
+    {
+        let path = dir.join(MONITOR);
+        ensure(!fresh || !path.try_exists()?)?;
+        tx.replace(&path, SENSOR)?;
+        ensure(fs::read(&path)? == SENSOR)?;
+    }
     tx.replace(&dir.join(APP), BIN)?;
     tx.replace(&dir.join(UN), &helper)?;
     tx.register(dir, fresh)?;
@@ -442,6 +453,13 @@ fn uninstall(dir: &Path, quiet: bool) -> Result<()> {
             let _ = fs::remove_file(l);
         }
     }
+    #[cfg(feature = "monitor")]
+    {
+        let path = dir.join(MONITOR);
+        if path.try_exists()? && !path.is_symlink() && fs::read(&path)? == SENSOR {
+            fs::remove_file(path)?;
+        }
+    }
     fs::remove_file(&app)?;
     if get(RUN, "GameDock").is_some_and(|v| v.trim_matches('"') == path(&app)) {
         let _ = user().create_subkey(RUN)?.0.delete_value("GameDock");
@@ -474,8 +492,15 @@ fn check() -> Result<()> {
     {
         let mut tx = Transaction::default();
         tx.replace(&p, BIN)?;
+        #[cfg(feature = "monitor")]
+        {
+            tx.replace(&dir.join(MONITOR), SENSOR)?;
+            ensure(fs::read(dir.join(MONITOR))? == SENSOR)?;
+        }
         ensure(fs::read(&p)? == BIN)?;
     }
+    #[cfg(feature = "monitor")]
+    ensure(!dir.join(MONITOR).exists())?;
     ensure(fs::read(&p)? == b"old app")?;
     {
         let mut tx = Transaction::default();
@@ -530,8 +555,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.16.0 for this user?",
-                        "تثبيت وتشغيل GameDock 1.16.0 لهذا المستخدم؟"
+                        "Install and start GameDock 1.16.1 for this user?",
+                        "تثبيت وتشغيل GameDock 1.16.1 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),

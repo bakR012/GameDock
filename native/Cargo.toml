@@ -1,6 +1,6 @@
 [package]
 name = "gamedock-native"
-version = "1.16.0"
+version = "1.16.1"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -34,6 +34,7 @@ panic = "abort"
 
 [features]
 installer = []
+monitor = []
 frameview = []
 
 [[bin]]

@@ -15,7 +15,7 @@ impl Drop for Internet {
 pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.16.0").as_ptr(),
+            wide("GameDock/1.16.1").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -91,12 +91,14 @@ struct Build {
     hash: String,
 }
 fn latest() -> Option<Build> {
-    let meta: serde_json::Value = serde_json::from_slice(&get(
+    parse_release(&get(
         "api.github.com",
         "/repos/bakR012/GameDock/releases/latest",
         1_000_000,
     )?)
-    .ok()?;
+}
+fn parse_release(bytes: &[u8]) -> Option<Build> {
+    let meta: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     if meta.get("prerelease")?.as_bool()? || meta.get("draft")?.as_bool()? {
         return None;
     }
@@ -252,6 +254,7 @@ pub fn notify() -> bool {
 }
 pub const APP_ID: &str = "bakR012.GameDock";
 static ALERTING: AtomicBool = AtomicBool::new(false);
+static PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 pub fn blocked() -> bool {
     system_value(
         r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
@@ -379,8 +382,17 @@ fn dispatch(tag: String) {
                 5
             }
         };
-        if result == 2 || (result == 5 && notify() && !blocked() && balloon(&tag)) {
+        if result == 2 {
             bridge::string("LastToastVersion", &tag)
+        } else if result == 5 && still_wanted(&tag) {
+            // NIM_MODIFY cannot send a balloon when no tray icon exists.
+            // Leave TrayAccess untouched and hand off to the UI thread.
+            if preference("TrayAccess", false) && balloon(&tag) {
+                bridge::string("LastToastVersion", &tag)
+            } else {
+                *PENDING.lock().unwrap() = Some(tag);
+                post(TRIGGER);
+            }
         } else if result == 4 {
             // One retry on the next check at most, even across restarts.
             if reg_string(bridge::PREFS, "ToastAttempt").as_deref() == Some(&tag) {
@@ -392,15 +404,274 @@ fn dispatch(tag: String) {
         ALERTING.store(false, Ordering::Release)
     });
 }
+fn still_wanted(tag: &str) -> bool {
+    matches!(status(), State::Available(v) if v == tag)
+        && notify()
+        && !blocked()
+        && reg_string(bridge::PREFS, "LastToastVersion").as_deref() != Some(tag)
+}
 pub fn announce() {
     if let State::Available(tag) = status()
         && version(&tag).is_some()
         && notify()
+        && PENDING.lock().unwrap().as_deref() != Some(&tag)
         && !["LastToastVersion", "ToastRetryUsed"]
             .iter()
             .any(|k| reg_string(bridge::PREFS, k).as_deref() == Some(&tag))
     {
         dispatch(tag)
+    }
+}
+// A brief dock-side notice for unpackaged Windows sessions where WinRT fails.
+// It has no taskbar button, never takes focus and never initiates a download.
+#[derive(Default)]
+pub struct Notice {
+    window: HWND,
+}
+impl Notice {
+    pub fn clear(&mut self) {
+        if !self.window.is_null() {
+            unsafe {
+                DestroyWindow(self.window);
+            }
+            self.window = null_mut();
+        }
+    }
+    pub fn refresh(&mut self, host: HWND, eligible: bool, game: bool, en: bool) {
+        if !self.window.is_null() {
+            if game
+                || unsafe { IsWindowVisible(self.window) == 0 }
+                || !notify()
+                || blocked()
+                || !matches!(status(), State::Available(v) if v == window_title(self.window))
+            {
+                self.clear()
+            } else {
+                return;
+            }
+        }
+        if game || !eligible || unsafe { IsWindowVisible(host) == 0 } {
+            return;
+        }
+        let Some(tag) = PENDING.lock().unwrap().clone() else {
+            return;
+        };
+        if still_wanted(&tag) {
+            let mut bounds = RECT::default();
+            let mut m = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let rect = unsafe {
+                if GetWindowRect(host, &mut bounds) == 0
+                    || GetMonitorInfoW(MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST), &mut m)
+                        == 0
+                {
+                    return;
+                }
+                notice_rect(bounds, m.rcWork, GetDpiForWindow(host) as i32)
+            };
+            self.window = create_notice(&tag, en, rect);
+            if self.window.is_null() {
+                return;
+            }
+            bridge::string("LastToastVersion", &tag);
+        }
+        // A display change can temporarily invalidate the host. Keep pending
+        // notices until shown or cancelled, without discarding a newer one.
+        let mut pending = PENDING.lock().unwrap();
+        if pending.as_deref() == Some(&tag) {
+            *pending = None;
+        }
+    }
+}
+impl Drop for Notice {
+    fn drop(&mut self) {
+        self.clear()
+    }
+}
+fn notice_rect(dock: RECT, work: RECT, dpi: i32) -> RECT {
+    let px = |v: i32| (v * dpi.clamp(96, 384) + 48) / 96;
+    let w = px(326).min(work.right - work.left);
+    let h = px(76).min(work.bottom - work.top);
+    let gap = px(10);
+    let (x, y) = if dock.bottom - dock.top > dock.right - dock.left {
+        let x = if dock.right + gap + w <= work.right {
+            dock.right + gap
+        } else {
+            dock.left - gap - w
+        };
+        (x, (dock.top + dock.bottom - h) / 2)
+    } else {
+        let y = if dock.top - gap - h >= work.top {
+            dock.top - gap - h
+        } else {
+            dock.bottom + gap
+        };
+        ((dock.left + dock.right - w) / 2, y)
+    };
+    let left = x.clamp(work.left, work.right - w);
+    let top = y.clamp(work.top, work.bottom - h);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+fn create_notice(tag: &str, en: bool, rect: RECT) -> HWND {
+    unsafe {
+        let class = wide("GameDock.UpdateNotice");
+        let instance = GetModuleHandleW(null());
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(notice_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_HAND),
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        });
+        let w = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOPMOST
+                | if en { 0 } else { WS_EX_RTLREADING },
+            class.as_ptr(),
+            wide(tag).as_ptr(),
+            WS_POPUP,
+            rect.left,
+            rect.top,
+            w,
+            height,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if h.is_null() {
+            return h;
+        }
+        let corner = height / 3;
+        let r = CreateRoundRectRgn(0, 0, w + 1, height + 1, corner, corner);
+        if !r.is_null() && SetWindowRgn(h, r, 0) == 0 {
+            DeleteObject(r);
+        }
+        if SetTimer(h, 1, 10000, None) == 0 {
+            DestroyWindow(h);
+            return null_mut();
+        }
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        UpdateWindow(h);
+        h
+    }
+}
+unsafe extern "system" fn notice_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let mut area = RECT::default();
+        GetClientRect(h, &mut area);
+        let en = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_RTLREADING == 0;
+        let px = |v: i32| (v * area.bottom + 38) / 76;
+        let edge = if en { area.right - px(42) } else { px(42) };
+        match msg {
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut ps);
+                dialog_style::fill(dc, area, 0, 0x20242b);
+                SetBkMode(dc, TRANSPARENT as i32);
+                let text = |s: &str, mut rect: RECT, size, weight, ink, flags| {
+                    let font = CreateFontW(
+                        -px(size),
+                        0,
+                        0,
+                        0,
+                        weight,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET as u32,
+                        0,
+                        0,
+                        CLEARTYPE_QUALITY as u32,
+                        0,
+                        wide("Segoe UI").as_ptr(),
+                    );
+                    let prev = SelectObject(dc, font);
+                    SetTextColor(dc, ink);
+                    DrawTextW(
+                        dc,
+                        wide(s).as_ptr(),
+                        -1,
+                        &mut rect,
+                        DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | flags,
+                    );
+                    SelectObject(dc, prev);
+                    DeleteObject(font);
+                };
+                let close = if en {
+                    RECT { left: edge, ..area }
+                } else {
+                    RECT {
+                        right: edge,
+                        ..area
+                    }
+                };
+                text("×", close, 21, 400, 0x00ddd6ce, DT_CENTER);
+                let body = RECT {
+                    left: if en { px(17) } else { edge },
+                    right: if en { edge } else { area.right - px(17) },
+                    ..area
+                };
+                let flags = if en {
+                    DT_LEFT
+                } else {
+                    DT_RIGHT | DT_RTLREADING
+                };
+                text(
+                    &format!("GameDock  {}", window_title(h)),
+                    RECT {
+                        top: px(9),
+                        bottom: px(35),
+                        ..body
+                    },
+                    16,
+                    600,
+                    0x00fcda99,
+                    if en { DT_LEFT } else { DT_RIGHT },
+                );
+                text(
+                    if en {
+                        "Update available · Open About"
+                    } else {
+                        "يتوفر تحديث جديد · افتح «عن التطبيق»"
+                    },
+                    RECT {
+                        top: px(34),
+                        bottom: px(65),
+                        ..body
+                    },
+                    14,
+                    400,
+                    0x00f8f4f1,
+                    flags,
+                );
+                EndPaint(h, &ps);
+                0
+            }
+            WM_LBUTTONUP | WM_CLOSE | WM_TIMER => {
+                KillTimer(h, 1);
+                ShowWindow(h, SW_HIDE);
+                let x = l as i16 as i32;
+                if msg == WM_LBUTTONUP && (if en { x < edge } else { x >= edge }) {
+                    post(OPEN_ABOUT);
+                }
+                post(TRIGGER);
+                0
+            }
+            _ => DefWindowProcW(h, msg, w, l),
+        }
     }
 }
 // Exercise WinRT on a dedicated STA outside the parallel GDI test harness.
@@ -478,17 +749,16 @@ pub fn install() {
     });
 }
 pub fn auto() {
-    if preference("CheckUpdatesAtStartup", true) {
-        if let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
-        {
-            let _ = key.set_value("ShowInSettings", &1u32);
-            let _ = key.set_value("DisplayName", &"GameDock");
-        }
+    if !preference("CheckUpdatesAtStartup", true) {
+        return;
     }
-    if preference("CheckUpdatesAtStartup", true) {
-        request(false)
+    if let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+    {
+        let _ = key.set_value("ShowInSettings", &1u32);
+        let _ = key.set_value("DisplayName", &"GameDock");
     }
+    request(false)
 }
 pub fn manual() {
     request(true)
@@ -496,6 +766,97 @@ pub fn manual() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_check_requires_stable_release_and_matching_installer() {
+        let mut next = version(env!("CARGO_PKG_VERSION")).unwrap();
+        next[2] += 1;
+        let tag = format!("{}.{}.{}", next[0], next[1], next[2]);
+        let name = format!("GameDock-Setup-{tag}.exe");
+        let release = serde_json::json!({
+            "tag_name": format!("v{tag}"), "draft": false, "prerelease": false,
+            "assets": [{
+                "name": name, "size": 100000,
+                "digest": format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url": format!("https://github.com/bakR012/GameDock/releases/download/v{tag}/{name}")
+            }]
+        });
+        let parsed = parse_release(release.to_string().as_bytes()).unwrap();
+        assert_eq!(parsed.tag, tag);
+        assert!(version(&parsed.tag) > version(env!("CARGO_PKG_VERSION")));
+        for flag in ["draft", "prerelease"] {
+            let mut invalid = release.clone();
+            invalid[flag] = true.into();
+            assert!(parse_release(invalid.to_string().as_bytes()).is_none());
+        }
+        for field in ["name", "size", "digest", "browser_download_url"] {
+            let mut invalid = release.clone();
+            invalid["assets"][0][field] = "wrong".into();
+            assert!(parse_release(invalid.to_string().as_bytes()).is_none());
+        }
+    }
+    #[test]
+    fn notice_stays_inside_work_area_on_every_edge() {
+        let work = RECT {
+            left: -1920,
+            right: 0,
+            top: -220,
+            bottom: 820,
+        };
+        for dpi in [96, 144, 192, 288] {
+            for [left, top, right, bottom] in [
+                [-1900, -220, -1200, -150],
+                [-900, 750, -200, 820],
+                [-1920, -100, -1850, 600],
+                [-70, 20, 0, 720],
+            ] {
+                let r = notice_rect(
+                    RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    work,
+                    dpi,
+                );
+                assert!(r.left >= work.left && r.right <= work.right);
+                assert!(r.top >= work.top && r.bottom <= work.bottom);
+                assert!(r.bottom <= top || r.top >= bottom || r.right <= left || r.left >= right);
+            }
+        }
+    }
+    #[test]
+    fn fallback_is_a_non_activating_tool_window_and_expires() {
+        unsafe {
+            for en in [false, true] {
+                let h = create_notice(
+                    "1.16.1",
+                    en,
+                    RECT {
+                        left: -12000,
+                        top: -12000,
+                        right: -11674,
+                        bottom: -11924,
+                    },
+                );
+                assert!(!h.is_null());
+                assert_ne!(IsWindowVisible(h), 0);
+                let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                assert_eq!(ex & WS_EX_APPWINDOW, 0);
+                assert_ne!(ex & WS_EX_TOOLWINDOW, 0);
+                assert_ne!(ex & WS_EX_NOACTIVATE, 0);
+                assert_eq!(ex & WS_EX_RTLREADING == 0, en);
+                assert_ne!(GetForegroundWindow(), h);
+                assert_eq!(
+                    SendMessageW(h, WM_MOUSEACTIVATE, 0, 0),
+                    MA_NOACTIVATE as isize
+                );
+                SendMessageW(h, WM_TIMER, 1, 0);
+                assert_eq!(IsWindowVisible(h), 0);
+                DestroyWindow(h);
+            }
+        }
+    }
     #[test]
     fn strict_version() {
         for v in [
@@ -508,6 +869,6 @@ mod tests {
         ] {
             assert_eq!(version(v), None)
         }
-        assert!(version("1.16.0") > version("1.15.7"));
+        assert!(version("1.16.1") > version("1.15.7"));
     }
 }

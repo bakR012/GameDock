@@ -232,9 +232,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    0,
+                    (0, 2),
                     t("Disk", "القرص"),
-                    2,
                     s.palette,
                     &[
                         t("Solar", "شمسي"),
@@ -248,9 +247,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    1,
+                    (1, 3),
                     t("Light trails", "خيوط الضوء"),
-                    3,
                     s.halo,
                     &[
                         t("Moon", "قمري"),
@@ -264,9 +262,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    2,
+                    (2, 4),
                     t("Glow", "التوهّج"),
-                    4,
                     s.glow,
                     &[
                         t("Faint", "خافت"),
@@ -280,9 +277,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    3,
+                    (3, 5),
                     t("Pixel detail", "تفاصيل البكسل"),
-                    5,
                     s.grain,
                     &[
                         t("Fine", "دقيق"),
@@ -296,9 +292,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    0,
+                    (0, 6),
                     t("Idle motion", "الحركة التلقائية"),
-                    6,
                     if s.motion { 1 + s.drift as usize } else { 0 },
                     &[
                         t("Still", "ثابت"),
@@ -310,9 +305,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    1,
+                    (1, 7),
                     t("Orbit speed", "سرعة الدوران"),
-                    7,
                     s.speed,
                     &[
                         t("Gentle", "هادئة"),
@@ -326,9 +320,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    2,
+                    (2, 8),
                     t("Direction", "الاتجاه"),
-                    8,
                     s.reverse as usize,
                     &[t("Forward", "للأمام"), t("Reverse", "للعكس")],
                     &[],
@@ -336,9 +329,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    3,
+                    (3, 9),
                     t("Effects", "المؤثرات"),
-                    9,
                     s.trails as usize + s.sparks as usize * 2,
                     &[
                         t("None", "بدون"),
@@ -353,9 +345,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    0,
+                    (0, 10),
                     t("Tilt", "الميل"),
-                    10,
                     s.tilt,
                     &[
                         t("Left", "يسار"),
@@ -369,9 +360,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    1,
+                    (1, 11),
                     t("Depth", "العمق"),
-                    11,
                     s.depth,
                     &[
                         t("Flat", "مسطّح"),
@@ -385,9 +375,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    2,
+                    (2, 12),
                     t("Icon size", "حجم الأيقونات"),
-                    12,
                     s.icons,
                     &sizes,
                     &[],
@@ -395,9 +384,8 @@ impl Ui {
                 choose(
                     u,
                     dc,
-                    3,
+                    (3, 13),
                     t("Spacing", "التباعد"),
-                    13,
                     s.density,
                     &[
                         t("Wide", "واسع"),
@@ -415,9 +403,8 @@ impl Ui {
 fn choose(
     u: &mut Ui,
     dc: HDC,
-    row: i32,
+    (row, group): (i32, u32),
     label: &str,
-    group: u32,
     choice: usize,
     labels: &[&str],
     colors: &[u32],

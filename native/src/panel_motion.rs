@@ -1,10 +1,12 @@
 //! Finite, time-based motion for the settings window. No permanent frame loop.
 use super::*;
 
+type FontKey = (i32, bool, bool);
+
 // These handles are private to one settings window. Animated repaints reuse them.
 #[derive(Default)]
 pub(super) struct Resources {
-    fonts: std::cell::RefCell<Vec<((i32, bool, bool), HFONT)>>,
+    fonts: std::cell::RefCell<Vec<(FontKey, HFONT)>>,
     icons: Vec<(i32, HICON)>,
 }
 impl Resources {

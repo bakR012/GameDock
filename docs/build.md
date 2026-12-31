@@ -20,9 +20,17 @@ pwsh -File tools/Build.ps1
 
 The script writes the installer, source archive and SHA-256 checksums under the version folder in `dist`. Optional paid theme packages are distributed separately.
 
+## Frame monitor in the Windows release
+
+Use `pwsh -File tools/Build.ps1 -Preview -FrameMonitor` with 7-Zip and MSVC. The build extracts the pinned public x64 FrameView SDK header and loader library from NVIDIA's signed FrameView 2.0 archive. The archive is never executed. For an offline build, point `GAMEDOCK_FRAMEVIEW_PACKAGE` at the identical archive. The build checks all three SHA-256 values. Omit the switch for a standalone Rust build without the optional monitor.
+
+The separate [frame monitor](../tools/FrameMonitor.cpp) has its own source license in that file. Its executable includes the NVIDIA SDK loader under NVIDIA's separate FrameView SDK terms. The NVIDIA runtime, service and development files are not installed by GameDock. The two programs exchange a process number and a frame rate with its age over local standard streams. The monitor returns no samples when its input closes. GameDock verifies the monitor binary against its build-time digest before launching it.
+
+On a Windows test host with event access, add `-TestFrameEvents` to run the [Direct3D 11 WARP flip workload](../tools/FrameTest.cpp) through ETW without NVIDIA or RTSS. This workload is never installed.
+
 ## Release verification
 
-The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.0 build has no Windows publisher signature.
+The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.1 build has no Windows publisher signature.
 
 ## WinGet updates
 
@@ -62,6 +70,8 @@ For a signed build, install a trusted code-signing certificate with its private 
 <details>
 <summary>Local NVIDIA FrameView experiment</summary>
 
-With the FrameView SDK installed locally, use `pwsh -File tools/Build.ps1 -Preview -FrameView`. The optional adapter requests average FPS from the installed runtime when native counters and event capture lack a reading. It filters by foreground PID. The regular build requires no NVIDIA SDK. SDK headers, libraries and DLLs are excluded from the archive.
+With the FrameView SDK installed locally, use `pwsh -File tools/Build.ps1 -Preview -FrameView`. Enabling FPS prepares a session on a background thread. Sampling starts only when the other sources lack a reading. It pauses when the foreground target changes or another source recovers. The adapter accepts recent samples for the selected rendering process. The average can take several seconds to settle after a frame cap changes.
+
+For a local check, enable FPS before starting a Direct3D game. Hold each frame cap for at least six seconds, check the source in Performance and switch windows twice. Check that the previous game's reading clears on each switch. The regular build requires no NVIDIA SDK. Keep the experimental build local. SDK headers, libraries and DLLs are excluded from the source archive.
 
 </details>

@@ -76,7 +76,7 @@ impl Banner {
         // Water, a two-tone fish and a frond.
         self.round(x, mid, 36, 36, 8, 0x075772);
         for j in 0..32 {
-            let inset = if j < 3 || j >= 29 { 4 } else { 2 };
+            let inset = if !(3..29).contains(&j) { 4 } else { 2 };
             self.rect(
                 x + inset,
                 mid + 2 + j,
@@ -259,7 +259,7 @@ impl Banner {
         }
         self.frame(f, p);
         if !f.en {
-            for row in self.pixels.chunks_exact_mut(W as usize) {
+            for row in self.pixels.as_chunks_mut::<{ W as usize }>().0 {
                 row.reverse();
             }
         }

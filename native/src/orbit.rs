@@ -412,18 +412,23 @@ fn flare(px: &mut [u32], w: i32, x: i32, y: i32, c: u32, size: i32, opacity: f32
     }
     stamp(px, w, x, y, 0xffffff, opacity);
 }
+#[derive(Clone, Copy)]
+struct Wake {
+    time: f32,
+    phase: f32,
+    burst: f32,
+    energy: f32,
+    sweep: f32,
+}
 impl Lens {
-    fn wake(
-        &self,
-        px: &mut [u32],
-        style: Style,
-        time: f32,
-        phase: f32,
-        burst: f32,
-        energy: f32,
-        front: bool,
-        sweep: f32,
-    ) {
+    fn wake(&self, px: &mut [u32], style: Style, motion: Wake, front: bool) {
+        let Wake {
+            time,
+            phase,
+            burst,
+            energy,
+            sweep,
+        } = motion;
         let color = HALOS[style.halo];
         let cx = HALF * self.factor;
         let cy = MID * self.factor;
@@ -873,27 +878,16 @@ impl Scene {
         let style = self.style;
         let lens = &self.lens;
         self.buf.copy_from_slice(&lens.base);
-        lens.wake(
-            &mut self.buf,
-            style,
-            self.age,
-            self.phase,
-            self.burst,
-            self.heat,
-            false,
-            self.sweep,
-        );
+        let motion = Wake {
+            time: self.age,
+            phase: self.phase,
+            burst: self.burst,
+            energy: self.heat,
+            sweep: self.sweep,
+        };
+        lens.wake(&mut self.buf, style, motion, false);
         lens.colorize(&mut self.buf, self.phase, self.burst);
-        lens.wake(
-            &mut self.buf,
-            style,
-            self.age,
-            self.phase,
-            self.burst,
-            self.heat,
-            true,
-            self.sweep,
-        );
+        lens.wake(&mut self.buf, style, motion, true);
         let c = &mut self.canvas;
         c.pixels.fill(0);
         let mut draw = |c: &mut Canvas, b: Body| {
@@ -942,216 +936,6 @@ impl Scene {
                         ..b
                     },
                 )
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn monitors_share_only_identical_geometry_and_release_it() {
-        use std::rc::Rc;
-        let style = Style::default();
-        let left = Scene::new(style, 10, 568);
-        let mut right = Scene::new(style, 10, 852);
-        let weak = Rc::downgrade(&left.lens);
-        assert!(Rc::ptr_eq(&left.lens, &right.lens));
-        assert_eq!(std::mem::size_of::<Plasma>(), 24);
-        assert_ne!(left.buf.as_ptr(), right.buf.as_ptr());
-        right.configure(
-            Style {
-                grain: (style.grain + 1) % 3,
-                ..style
-            },
-            852,
-        );
-        assert!(!Rc::ptr_eq(&left.lens, &right.lens));
-        drop(left);
-        assert!(weak.upgrade().is_none());
-        let other = Rc::downgrade(&right.lens);
-        drop(right);
-        assert!(other.upgrade().is_none());
-    }
-    #[test]
-    fn icon_limit_and_saved_motion_survive_a_restart() {
-        for visible in 1..=MAX {
-            let style = Style {
-                visible,
-                drift: true,
-                side: 2,
-                reverse: true,
-                palette: 4,
-                ..Default::default()
-            };
-            let raw = serde_json::to_string(&style).unwrap();
-            let mut restored: Style = serde_json::from_str(&raw).unwrap();
-            // The shared size and count are restored by the host.
-            restored.visible = visible;
-            assert_eq!(style, restored);
-            let sc = Scene::new(restored, 50, WIDTH);
-            assert!(!sc.visible.is_empty() && sc.visible.len() <= visible);
-        }
-    }
-    #[test]
-    fn orbit_every_game_reaches_the_front_once_per_turn() {
-        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 21, 28, 73, 500] {
-            let mut sc = Scene::new(Style::default(), n, WIDTH);
-            for id in 0..n {
-                sc.camera = id as f64;
-                sc.project();
-                let front = *sc.visible.last().unwrap();
-                assert_eq!(front.index, id);
-                assert_eq!(sc.hit(front.x, front.y), Some(id));
-                assert_eq!(sc.hit(HALF, MID), None);
-                assert!(
-                    sc.visible
-                        .iter()
-                        .enumerate()
-                        .all(|(j, b)| sc.visible[..j].iter().all(|a| a.index != b.index))
-                );
-                for b in sc.visible.iter().filter(|b| b.depth < 0.) {
-                    assert!(!b.contains(b.x, b.y));
-                }
-            }
-        }
-    }
-    #[test]
-    fn orbit_each_foreground_target_is_selectable() {
-        for n in [2, 3, 5, 7, 10, 14, 52] {
-            let mut sc = Scene::new(Style::default(), n, WIDTH);
-            for tilt in 0..5 {
-                for density in 0..4 {
-                    for icons in [2, 4] {
-                        sc.style = Style {
-                            tilt,
-                            density,
-                            icons,
-                            depth: 0,
-                            ..Style::default()
-                        };
-                        for step in 0..100 {
-                            sc.camera = step as f64 / 100.;
-                            sc.project();
-                            for b in &sc.visible {
-                                if b.depth > 0.01 {
-                                    assert_eq!(
-                                        sc.hit(b.x, b.y),
-                                        Some(b.index),
-                                        "n={n} tilt={tilt} density={density} icons={icons} {b:?}"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn orbit_all_scales_stay_inside_the_canvas() {
-        for n in [1, 2, 3, 6, 11, 18, 44] {
-            for tilt in 0..5 {
-                for depth in [0, 2, 4] {
-                    for density in 0..4 {
-                        let s = Style {
-                            depth,
-                            tilt,
-                            icons: 4,
-                            density,
-                            ..Style::default()
-                        };
-                        for i in -800..=800 {
-                            let delta = i as f32 / 100.;
-                            if delta.abs() > 0.5 * n as f32 {
-                                continue;
-                            }
-                            for f in [0., 1.] {
-                                let b = project(s, n, 0, delta, f);
-                                let r = b.size / 2.;
-                                assert!(
-                                    b.x >= r
-                                        && b.x + r <= WIDTH as f32
-                                        && b.y >= r
-                                        && b.y + r <= HEIGHT as f32,
-                                    "{s:?} {b:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn orbit_wheel_springs_half_turn_and_wrap() {
-        let mut sc = Scene::new(Style::default(), 10, WIDTH);
-        for amount in [1., 5., 19., -41., -1., -10., 20.] {
-            let at = sc.camera;
-            sc.wheel(amount);
-            for _ in 0..200 {
-                sc.advance(1. / 120., false, true)
-            }
-            assert!(!sc.moving());
-            assert!((sc.camera - (at + amount).rem_euclid(10.)).abs() < 0.001);
-            assert!(sc.burst < 0.02)
-        }
-        sc.style.reverse = true;
-        let at = sc.camera;
-        sc.wheel(1.);
-        sc.advance(0.02, true, false);
-        assert_eq!(sc.camera, (at - 1.).rem_euclid(10.));
-        assert_eq!(sc.burst, 0.);
-    }
-    #[test]
-    fn orbit_drift_pauses_for_pointer_and_reduced_motion() {
-        let mut sc = Scene::new(
-            Style {
-                drift: true,
-                ..Style::default()
-            },
-            9,
-            WIDTH,
-        );
-        sc.advance(0.02, false, true);
-        let at = sc.target;
-        for _ in 0..80 {
-            sc.advance(0.02, true, true)
-        }
-        assert_eq!(sc.camera, at);
-        sc.advance(0.02, false, false);
-        assert_eq!(sc.camera, at);
-        sc.advance(0.02, false, true);
-        assert!(sc.camera > at);
-    }
-    #[test]
-    fn orbit_pixels_are_premultiplied_and_no_backplate() {
-        let data = bridge::Library::default();
-        let mut sc = Scene::new(Style::default(), 0, WIDTH);
-        for palette in 0..5 {
-            sc.configure(
-                Style {
-                    palette,
-                    grain: palette % 3,
-                    tilt: palette,
-                    glow: palette,
-                    ..Style::default()
-                },
-                WIDTH,
-            );
-            sc.wheel(1.);
-            sc.advance(0.04, true, true);
-            sc.render(&data);
-            assert_eq!(sc.canvas.pixels[0], 0);
-            let center = sc.canvas.pixels[(MID as i32 * WIDTH + HALF as i32) as usize];
-            assert_eq!(center >> 24, 255);
-            for &argb in &sc.canvas.pixels {
-                assert!(
-                    [0, 8, 16]
-                        .into_iter()
-                        .all(|k| ((argb >> k) & 255u32) <= (argb >> 24))
-                );
             }
         }
     }
@@ -1373,5 +1157,215 @@ impl Bar {
             );
         }
         self.orbit_step(data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn monitors_share_only_identical_geometry_and_release_it() {
+        use std::rc::Rc;
+        let style = Style::default();
+        let left = Scene::new(style, 10, 568);
+        let mut right = Scene::new(style, 10, 852);
+        let weak = Rc::downgrade(&left.lens);
+        assert!(Rc::ptr_eq(&left.lens, &right.lens));
+        assert_eq!(std::mem::size_of::<Plasma>(), 24);
+        assert_ne!(left.buf.as_ptr(), right.buf.as_ptr());
+        right.configure(
+            Style {
+                grain: (style.grain + 1) % 3,
+                ..style
+            },
+            852,
+        );
+        assert!(!Rc::ptr_eq(&left.lens, &right.lens));
+        drop(left);
+        assert!(weak.upgrade().is_none());
+        let other = Rc::downgrade(&right.lens);
+        drop(right);
+        assert!(other.upgrade().is_none());
+    }
+    #[test]
+    fn icon_limit_and_saved_motion_survive_a_restart() {
+        for visible in 1..=MAX {
+            let style = Style {
+                visible,
+                drift: true,
+                side: 2,
+                reverse: true,
+                palette: 4,
+                ..Default::default()
+            };
+            let raw = serde_json::to_string(&style).unwrap();
+            let mut restored: Style = serde_json::from_str(&raw).unwrap();
+            // The shared size and count are restored by the host.
+            restored.visible = visible;
+            assert_eq!(style, restored);
+            let sc = Scene::new(restored, 50, WIDTH);
+            assert!(!sc.visible.is_empty() && sc.visible.len() <= visible);
+        }
+    }
+    #[test]
+    fn orbit_every_game_reaches_the_front_once_per_turn() {
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 21, 28, 73, 500] {
+            let mut sc = Scene::new(Style::default(), n, WIDTH);
+            for id in 0..n {
+                sc.camera = id as f64;
+                sc.project();
+                let front = *sc.visible.last().unwrap();
+                assert_eq!(front.index, id);
+                assert_eq!(sc.hit(front.x, front.y), Some(id));
+                assert_eq!(sc.hit(HALF, MID), None);
+                assert!(
+                    sc.visible
+                        .iter()
+                        .enumerate()
+                        .all(|(j, b)| sc.visible[..j].iter().all(|a| a.index != b.index))
+                );
+                for b in sc.visible.iter().filter(|b| b.depth < 0.) {
+                    assert!(!b.contains(b.x, b.y));
+                }
+            }
+        }
+    }
+    #[test]
+    fn orbit_each_foreground_target_is_selectable() {
+        for n in [2, 3, 5, 7, 10, 14, 52] {
+            let mut sc = Scene::new(Style::default(), n, WIDTH);
+            for tilt in 0..5 {
+                for density in 0..4 {
+                    for icons in [2, 4] {
+                        sc.style = Style {
+                            tilt,
+                            density,
+                            icons,
+                            depth: 0,
+                            ..Style::default()
+                        };
+                        for step in 0..100 {
+                            sc.camera = step as f64 / 100.;
+                            sc.project();
+                            for b in &sc.visible {
+                                if b.depth > 0.01 {
+                                    assert_eq!(
+                                        sc.hit(b.x, b.y),
+                                        Some(b.index),
+                                        "n={n} tilt={tilt} density={density} icons={icons} {b:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn orbit_all_scales_stay_inside_the_canvas() {
+        for n in [1, 2, 3, 6, 11, 18, 44] {
+            for tilt in 0..5 {
+                for depth in [0, 2, 4] {
+                    for density in 0..4 {
+                        let s = Style {
+                            depth,
+                            tilt,
+                            icons: 4,
+                            density,
+                            ..Style::default()
+                        };
+                        for i in -800..=800 {
+                            let delta = i as f32 / 100.;
+                            if delta.abs() > 0.5 * n as f32 {
+                                continue;
+                            }
+                            for f in [0., 1.] {
+                                let b = project(s, n, 0, delta, f);
+                                let r = b.size / 2.;
+                                assert!(
+                                    b.x >= r
+                                        && b.x + r <= WIDTH as f32
+                                        && b.y >= r
+                                        && b.y + r <= HEIGHT as f32,
+                                    "{s:?} {b:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn orbit_wheel_springs_half_turn_and_wrap() {
+        let mut sc = Scene::new(Style::default(), 10, WIDTH);
+        for amount in [1., 5., 19., -41., -1., -10., 20.] {
+            let at = sc.camera;
+            sc.wheel(amount);
+            for _ in 0..200 {
+                sc.advance(1. / 120., false, true)
+            }
+            assert!(!sc.moving());
+            assert!((sc.camera - (at + amount).rem_euclid(10.)).abs() < 0.001);
+            assert!(sc.burst < 0.02)
+        }
+        sc.style.reverse = true;
+        let at = sc.camera;
+        sc.wheel(1.);
+        sc.advance(0.02, true, false);
+        assert_eq!(sc.camera, (at - 1.).rem_euclid(10.));
+        assert_eq!(sc.burst, 0.);
+    }
+    #[test]
+    fn orbit_drift_pauses_for_pointer_and_reduced_motion() {
+        let mut sc = Scene::new(
+            Style {
+                drift: true,
+                ..Style::default()
+            },
+            9,
+            WIDTH,
+        );
+        sc.advance(0.02, false, true);
+        let at = sc.target;
+        for _ in 0..80 {
+            sc.advance(0.02, true, true)
+        }
+        assert_eq!(sc.camera, at);
+        sc.advance(0.02, false, false);
+        assert_eq!(sc.camera, at);
+        sc.advance(0.02, false, true);
+        assert!(sc.camera > at);
+    }
+    #[test]
+    fn orbit_pixels_are_premultiplied_and_no_backplate() {
+        let data = bridge::Library::default();
+        let mut sc = Scene::new(Style::default(), 0, WIDTH);
+        for palette in 0..5 {
+            sc.configure(
+                Style {
+                    palette,
+                    grain: palette % 3,
+                    tilt: palette,
+                    glow: palette,
+                    ..Style::default()
+                },
+                WIDTH,
+            );
+            sc.wheel(1.);
+            sc.advance(0.04, true, true);
+            sc.render(&data);
+            assert_eq!(sc.canvas.pixels[0], 0);
+            let center = sc.canvas.pixels[(MID as i32 * WIDTH + HALF as i32) as usize];
+            assert_eq!(center >> 24, 255);
+            for &argb in &sc.canvas.pixels {
+                assert!(
+                    [0, 8, 16]
+                        .into_iter()
+                        .all(|k| ((argb >> k) & 255u32) <= (argb >> 24))
+                );
+            }
+        }
     }
 }

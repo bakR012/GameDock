@@ -1173,7 +1173,8 @@ pub(super) fn finish_dock(
 
 // Adapted from https://github.com/gelenmedya/rustyfiles/blob/main/crates/rf-app/src/seasonal.rs
 // MIT notice embedded via GameDock/About-assets.txt.
-fn snow_outline(w: f32, h: f32, radius: f32) -> Option<(Vec<(f32, f32)>, Vec<(f32, f32)>)> {
+type SnowEdge = Vec<(f32, f32)>;
+fn snow_outline(w: f32, h: f32, radius: f32) -> Option<(SnowEdge, SnowEdge)> {
     if w < 24.0 || h < 12.0 {
         return None;
     }
@@ -1896,8 +1897,10 @@ mod parity {
     }
     #[test]
     fn orbit_drag_ignores_transparent_edges_and_releases_the_next_click() {
-        let mut data = bridge::Library::default();
-        data.games = vec![bridge::Entry::default(); 6];
+        let data = bridge::Library {
+            games: vec![bridge::Entry::default(); 6],
+            ..Default::default()
+        };
         let mut live = orbit::Live::new(orbit::Style::default(), 6, 568, None);
         live.step(&data, None, false, false);
         let (_, width, height) = live.frame();
@@ -2032,8 +2035,10 @@ mod parity {
             ..Default::default()
         };
         b.layout(9, 4, 1920);
-        let mut data = bridge::Library::default();
-        data.games = vec![bridge::Entry::default(); 9];
+        let data = bridge::Library {
+            games: vec![bridge::Entry::default(); 9],
+            ..Default::default()
+        };
         b.scroll(&data, -35);
         b.scroll(&data, -55);
         assert!(b.snap_at.is_some());

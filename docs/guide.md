@@ -28,6 +28,8 @@ Open **Games → League of Legends → Add app**. Pick a local .exe or a shortcu
 
 In **About**, enable **Notify me about updates**. If Windows blocks alerts, allow GameDock in **Settings → System → Notifications**. Use **Check for updates** to check manually.
 
+If Windows cannot send an enabled alert and the tray icon is unavailable, GameDock can show a ten-second notice beside the dock when you return to the desktop. Select the notice to open **About** or × to dismiss it. Opening the notice does not install the update.
+
 ## Performance
 
 Open **General → Performance** and turn on **Show overlay**. Choose a game from your dock or **All games**, then **Edit**. Drag the frame and select ✓ to save or press Esc to cancel. Reset a game to inherit the default.
@@ -73,6 +75,7 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 
 - **League of Legends** — في «الألعاب» اختر اللعبة وأضف تطبيقًا محليًا موثوقًا أو اختصاره، وكرّر لإضافة المزيد. اضغط «تم» للحفظ. تفتح التطبيقات عند تشغيل اللعبة من الشريط. ألغِ التحديد واحفظ لإزالتها.
 - **التنبيهات** — فعّل «نبّهني عند توفر تحديث» من «عن التطبيق». إذا منع ويندوز الإشعارات، اسمح بها لتطبيق GameDock من إعدادات النظام.
+  إذا تعذّر إرسال التنبيه رغم تفعيله ولم تتوفر أيقونة منطقة الإعلام، قد يظهر تنبيه بجوار الشريط لعشر ثوانٍ عند العودة إلى سطح المكتب. اضغط عليه لفتح «عن التطبيق» أو على × لإغلاقه. فتح التنبيه لا يثبّت التحديث.
 - **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
 - **السطوع** — اسحب المنزلق لتغيير السطوع. عند توصيل أكثر من شاشة مدعومة يضبط المنزلق الرئيسي سطوعها جميعًا ويعرض المتوسط عند اختلاف النسب. لضبط شاشة واحدة استخدم منزلقها الخاص. فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.
 

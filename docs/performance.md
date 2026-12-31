@@ -1,6 +1,6 @@
 # Performance overlay
 
-After playing a detected game, open **General → Performance** with FPS enabled to see the last measurement and source for this session. If Windows does not report frames, GameDock can also read a recent frame count from the public read-only statistics feed of an already running RivaTuner Statistics Server (RTSS) for the foreground process. It does not install or start RTSS. A dash means no fresh sample is available.
+After playing a detected game, open **General → Performance** with FPS enabled to see the last measurement and source for this session. If Windows does not report frames, GameDock can also read a recent frame count from the public read-only statistics feed of an already running RivaTuner Statistics Server (RTSS) for the foreground process. It does not install or start RTSS. If these readings are missing for a detected game, the Windows release can use an existing NVIDIA FrameView SDK service. With FPS on, GameDock-Frames.exe prepares the connection in the background without another tray icon. The reported average can lag by several seconds. A dash means no fresh sample is available.
 
 Open **General → Performance**. The overlay is off on a fresh install. Upgrades keep your existing choice. The preview shows sample values even with the overlay off. Choose a top corner and a translucent, solid black or text-only background. Select any combination of FPS, CPU, GPU, GPU temperature, VRAM and RAM. **FPS only** switches to a compact number and **Show all** restores all six metrics. Turn on **Show overlay** when ready. Preferences survive restarts. Use **General → Start with Windows** to launch GameDock at sign-in. Turning off the overlay stops sampling.
 
@@ -14,7 +14,7 @@ If FPS stays blank in a game, open **General → Performance** with the overlay 
 
 ## شريط الأداء
 
-بعد اللعب افتح «عام ← الأداء» مع تفعيل الإطارات لمراجعة آخر قراءة ومصدرها للعبة المكتشفة. عند غياب قراءة ويندوز، يمكن للتطبيق قراءة إحصاءات الإطارات الحديثة لنفس العملية من RTSS إذا كان يعمل مسبقاً. لا يثبّت GameDock أي برنامج إضافي ولا يشغّل RTSS.
+بعد اللعب افتح «عام ← الأداء» مع تفعيل الإطارات لمراجعة آخر قراءة ومصدرها للعبة المكتشفة. عند غياب قراءة ويندوز، يمكن للتطبيق قراءة إحصاءات الإطارات الحديثة لنفس العملية من RTSS إذا كان يعمل مسبقاً. لا يثبّت GameDock أي برنامج إضافي ولا يشغّل RTSS. عند غياب القراءات للعبة مكتشفة يمكن الاستفادة من خدمة NVIDIA FrameView المثبّتة. تعمل أداة GameDock-Frames.exe في الخلفية عند تفعيل الإطارات دون أيقونة جديدة. قد يتأخر المتوسط عدة ثوانٍ.
 
 من **عام** افتح **الأداء**. يبدأ الشريط معطّلاً عند التثبيت لأول مرة، ويُحفظ اختيارك السابق عند التحديث. تعرض المعاينة أرقاماً توضيحية حتى والشريط مطفأ. اختر زاوية العرض وخلفية شبه شفافة أو سوداء أو بدون خلفية. يمكنك اختيار مؤشرات محددة، أو الضغط على **الإطارات فقط** ثم **إظهار الكل** لاستعادة المؤشرات الستة. فعّل **إظهار شريط الأداء** عندما تكون جاهزاً. لا تتطلب المفاتيح العادية إذن المسؤول. لبدء التطبيق تلقائياً، فعّل بدء التشغيل مع ويندوز من الإعدادات العامة. تُحفظ الخيارات، ويتوقف القياس عند تعطيل الشريط. تحتاج قراءة البطاقة والحرارة وذاكرة الفيديو إلى دعم تعريف الرسوميات للشاشة الرئيسية. تظهر شرطة بجانب FPS عند غياب القياس أو على سطح المكتب. عند منع ويندوز وصول التطبيق إلى أحداث الإطارات، تظهر حالة الإذن ضمن صفحة الأداء. لا يُستخدم تردد الشاشة بديلاً للإطارات.
 

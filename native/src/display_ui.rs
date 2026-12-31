@@ -518,7 +518,13 @@ fn landscape(level: u32, en: bool, back: u32) -> Vec<u32> {
         let veil = ((i as i32 - 78).max(0) * 100 / 310).min(100) as u32;
         (far, near, veil * veil * (300 - 2 * veil) / 10000)
     });
-    for (i, row) in out.chunks_exact_mut(W as usize).take(110).enumerate() {
+    for (i, row) in out
+        .as_chunks_mut::<{ W as usize }>()
+        .0
+        .iter_mut()
+        .take(110)
+        .enumerate()
+    {
         let y = i as i32;
         let dy = y - sun_y;
         let shade = ((y - 76) * 100 / 34).clamp(0, 100) as u32;
@@ -653,7 +659,12 @@ mod tests {
     fn scene_reflects_language_and_actual_level() {
         let a = landscape(10, true, 0);
         let b = landscape(10, false, 0);
-        for (l, r) in a.chunks_exact(W as usize).zip(b.chunks_exact(W as usize)) {
+        for (l, r) in a
+            .as_chunks::<{ W as usize }>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<{ W as usize }>().0)
+        {
             assert!(l.iter().eq(r.iter().rev()))
         }
         assert_ne!(a, landscape(90, true, 0));
