@@ -1,0 +1,48 @@
+name: Check GameDock via WinGet
+on:
+  push:
+    branches: ['test/winget-1.16.0']
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Generate manifests for the published build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./tools/Prepare-WinGet.ps1 -Version 1.16.0
+          $file = '.local/winget-cache/1.16.0/GameDock-Setup-1.16.0.exe'
+          gh attestation verify $file --repo bakR012/GameDock --source-digest 4b151ad388e793c953a5af19281ea6a57119f037 --deny-self-hosted-runners --signer-workflow bakR012/GameDock/.github/workflows/release.yml
+          if ($LASTEXITCODE) { throw 'Unexpected installer origin' }
+      - name: Validate and install through WinGet in a clean runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
+            Repair-WinGetPackageManager -Latest -Force
+          }
+          winget --version
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw 'Cannot enable local manifests on runner' }
+          $root = (Resolve-Path 'dist/winget/manifests/b/bakR/GameDock/1.16.0').Path
+          winget validate --manifest $root
+          if ($LASTEXITCODE) { throw 'Validation failed' }
+          $appKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GameDock'
+          if (Test-Path $appKey) { throw 'Not clean' }
+          winget install --manifest $root --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE) { throw "WinGet install failed $LASTEXITCODE" }
+          $app = Get-ItemProperty $appKey
+          if ($app.DisplayVersion -ne '1.16.0' -or (Get-Process GameDock -ErrorAction SilentlyContinue)) { throw 'Unexpected install state' }
+          ./tools/Test-GameDockDevice.ps1 -Executable (Join-Path $app.InstallLocation 'GameDock.exe') -Report "$env:RUNNER_TEMP/report.json"
+          $remove = Start-Process (Join-Path $app.InstallLocation 'GameDock-Uninstall.exe') -ArgumentList '--uninstall --silent' -PassThru
+          if (!$remove.WaitForExit(30000) -or $remove.ExitCode -ne 0 -or (Test-Path $appKey)) { throw 'Silent removal failed' }
+          Write-Host 'Silent removal succeeded'
