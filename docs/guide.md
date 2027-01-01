@@ -20,6 +20,8 @@ In **Library → Automatic discovery** or **Rescan games**, check the games you 
 
 Open **Appearance** and choose a display. Select a square to move the dock there. The two side positions in the middle row turn a standard dock vertically. Black Hole stays horizontal. **Move freely** lets you drag across displays and snap to their edges or centre. Press Enter or ✓ to keep the position, Esc or × to cancel. **All displays** uses the same relative position on each screen.
 
+If you use RustyFiles, the three bottom presets lift GameDock above a visible bottom dock where the two overlap. The gap scales with the display. The dock returns to its usual position when the obstruction disappears. **Move freely** keeps your chosen position.
+
 ![Choose a display and move the dock](images/appearance-en.png)
 
 ## League of Legends
@@ -75,6 +77,8 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 *مكتبة تجريبية. يظهر الحرف الأول من اسم اللعبة عند غياب أيقونتها.*
 
 - **موضع الشريط** — من «المظهر» اختر الشاشة وأحد المربعات التسعة. يوجّه المربعان الجانبيان في الصف الأوسط الشريط عموديًا، ويبقى Black Hole أفقيًا. اختر «تحريك حر» للسحب بين الشاشات، ثم Enter للحفظ أو Esc للإلغاء. يطبّق خيار «كل الشاشات» الموضع نفسه نسبيًا.
+
+مع RustyFiles، يرتفع GameDock في المواضع السفلية الثلاثة عند التداخل مع الشريط السفلي الظاهر على الشاشة نفسها. تتناسب المسافة مع مقياس الشاشة ويعود الشريط لموضعه عند زوال التداخل. يحتفظ «تحريك حر» بالموضع الذي اخترته.
 
 ![اختيار الشاشة وموضع الشريط](images/appearance-ar.png)
 

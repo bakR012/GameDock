@@ -721,10 +721,25 @@ fn place(bars: &mut Vec<bar::Bar>, data: &bridge::Library, probe: bool) {
                 bars.push(b);
             }
             bars[i].area = Some(m.area);
+            bars[i].bounds = m.bounds;
         }
-        for b in bars {
+        for b in bars.iter_mut() {
             b.skin = skin.clone();
             b.fit(data, probe);
+        }
+        if !probe {
+            sync_rustyfiles(bars);
+        }
+    }
+}
+// Discover late starts on existing focus and layout events. Only a running
+// RustyFiles dock needs a timer for auto-hide and size changes.
+fn sync_rustyfiles(bars: &mut [bar::Bar]) {
+    unsafe {
+        if bar::Bar::refresh_bottom(bars) {
+            SetTimer(dock(), 53, 1000, None);
+        } else {
+            KillTimer(dock(), 53);
         }
     }
 }
@@ -1271,6 +1286,16 @@ fn main() {
                     WM_QUIT => break 'events,
                     WM_TIMER if msg.hwnd == h => match msg.wParam {
                         1 => TIMER,
+                        53 => {
+                            if !dragging
+                                && pressed.is_none()
+                                && !counter::position::MOVING_DOCK.load(Ordering::Acquire)
+                                && bars.iter().any(|b| IsWindowVisible(b.hwnd) != 0)
+                            {
+                                sync_rustyfiles(&mut bars);
+                            }
+                            continue;
+                        }
                         13 => {
                             focus.playing(&data.matches);
                             performance.tick(&focus);
@@ -1361,7 +1386,16 @@ fn main() {
                     },
 
                     EVENT => msg.wParam,
-                    FOCUS if msg.hwnd == h => TRIGGER,
+                    FOCUS if msg.hwnd == h => {
+                        if !probe
+                            && !dragging
+                            && pressed.is_none()
+                            && !counter::position::MOVING_DOCK.load(Ordering::Acquire)
+                        {
+                            sync_rustyfiles(&mut bars);
+                        }
+                        TRIGGER
+                    }
                     x if x == taskbar && msg.hwnd == h => {
                         if active_tray {
                             tray(brand, NIM_ADD);

@@ -17,7 +17,7 @@ pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
 fn fetch(host: &str, path: &str, limit: usize) -> Result<Vec<u8>, Failure> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.16.2").as_ptr(),
+            wide("GameDock/1.16.3").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -989,7 +989,7 @@ mod tests {
         unsafe {
             for en in [false, true] {
                 let h = create_notice(
-                    "1.16.2",
+                    "1.16.3",
                     en,
                     RECT {
                         left: -12000,
@@ -1028,6 +1028,6 @@ mod tests {
         ] {
             assert_eq!(version(v), None)
         }
-        assert!(version("1.16.2") > version("1.15.7"));
+        assert!(version("1.16.3") > version("1.15.7"));
     }
 }

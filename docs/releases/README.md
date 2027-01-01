@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.16.3](RELEASE-1.16.3.md) | Bottom placement with RustyFiles | توافق المواضع السفلية مع RustyFiles |
 | [1.16.2](RELEASE-1.16.2.md) | First-run language, update checks and frame monitor shutdown | لغة أول تشغيل وفحص التحديثات وإغلاق قارئ الإطارات |
 | [1.16.1](RELEASE-1.16.1.md) | Frame sources and update alerts | مصادر الإطارات وتنبيهات التحديث |
 | [1.16.0](RELEASE-1.16.0.md) | Game discovery, lighter Black Hole rendering and FPS diagnostics | اكتشاف الألعاب وتحسين ذاكرة الثقب الأسود وتشخيص الإطارات |

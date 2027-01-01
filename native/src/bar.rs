@@ -1,12 +1,17 @@
 use super::*;
 #[path = "orbit.rs"]
 pub(crate) mod orbit;
+#[path = "rustyfiles.rs"]
+mod rustyfiles;
 use windows_sys::Win32::UI::Controls::*;
 
 #[derive(Default)]
 pub struct Bar {
     pub hwnd: HWND,
     pub area: Option<RECT>,
+    pub bounds: RECT,
+    bottom_origin: Option<POINT>,
+    bottom_shifted: bool,
     pub skin: std::rc::Rc<themes::Skin>,
 
     dpi: i32,
@@ -671,6 +676,8 @@ impl Bar {
         SWP_NOACTIVATE | if keep { SWP_NOZORDER } else { 0 }
     }
     pub fn fit(&mut self, data: &bridge::Library, offscreen: bool) {
+        self.bottom_origin = None;
+        self.bottom_shifted = false;
         unsafe {
             if self.hwnd.is_null() {
                 self.hwnd = dock();
@@ -712,6 +719,7 @@ impl Bar {
             );
 
             let POINT { x, y } = pos.point(area, self.width, self.height, self.dim(8));
+            self.track_bottom(pos, POINT { x, y }, offscreen);
             SetWindowPos(
                 self.hwnd,
                 if preference("AlwaysOnTop", false) {

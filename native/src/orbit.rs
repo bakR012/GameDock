@@ -1140,7 +1140,9 @@ impl Bar {
         }
         self.width = w;
         self.height = self.orbit.as_ref().unwrap().scene.canvas.h;
-        let POINT { x, y } = counter::position::DockPosition::load().point(area, w, self.height, 5);
+        let pos = counter::position::DockPosition::load();
+        let POINT { x, y } = pos.point(area, w, self.height, 5);
+        self.track_bottom(pos, POINT { x, y }, offscreen);
         unsafe {
             SetWindowPos(
                 self.hwnd,

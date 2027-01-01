@@ -30,7 +30,7 @@ On a Windows test host with event access, add `-TestFrameEvents` to run the [Dir
 
 ## Release verification
 
-The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.2 build has no Windows publisher signature.
+The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.3 build has no Windows publisher signature.
 
 ## WinGet updates
 
