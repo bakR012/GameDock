@@ -2319,8 +2319,26 @@ impl Ui {
                 );
                 pos += 34
             }
-            update::State::Failed => {
-                self.label(dc,pos+2,self.t("Could not verify or apply the update. Try again or open the releases page.","تعذّر التحقق من التحديث أو تثبيته. أعد المحاولة أو افتح صفحة الإصدارات."));
+            update::State::Failed(reason) => {
+                let message = match reason {
+                    update::Failure::Connection => self.t(
+                        "Couldn’t reach GitHub. Check your connection and try again.",
+                        "تعذّر الاتصال بـ GitHub. تحقّق من الإنترنت وأعد المحاولة.",
+                    ),
+                    update::Failure::Busy => self.t(
+                        "GitHub is limiting requests. Try again later.",
+                        "قيّد GitHub طلبات التحديث مؤقتًا. حاول لاحقًا.",
+                    ),
+                    update::Failure::Invalid => self.t(
+                        "Couldn’t verify the release details. No update was installed.",
+                        "تعذّر التحقّق من بيانات الإصدار. لم يُثبّت أي تحديث.",
+                    ),
+                    update::Failure::Install => self.t(
+                        "Couldn’t download or install the update. Try again or open Releases.",
+                        "تعذّر تنزيل التحديث أو تثبيته. أعد المحاولة أو افتح صفحة الإصدارات.",
+                    ),
+                };
+                self.label(dc, pos + 2, message);
                 self.action(
                     dc,
                     92,

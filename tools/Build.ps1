@@ -2,7 +2,7 @@
 param([switch]$RequireSignature,[switch]$Preview,[switch]$TestSignature,[switch]$FrameView,[switch]$FrameMonitor,[switch]$TestFrameEvents)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$version='1.16.1'
+$version='1.16.2'
 $features=@()
 if($FrameView){
  if(!$Preview){throw 'FrameView builds are for local testing only'}
@@ -43,7 +43,7 @@ function Protect-GameDockFile([string]$File) {
  $sig=Get-AuthenticodeSignature -LiteralPath $File
  if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GAMEDOCK_SIGNER -or !$sig.TimeStamperCertificate){throw 'Publisher verification failed'}
 }
-$suffix=if($Preview){"dev"}else{"161"}
+$suffix=if($Preview){"dev"}else{"162"}
 $target=[IO.Directory]::CreateDirectory("$root\.local\target$suffix").FullName
 $env:CARGO_TARGET_DIR=$target
 $work=[IO.Directory]::CreateDirectory("$root\.local\build-$([Guid]::NewGuid().ToString('N'))").FullName
@@ -59,11 +59,12 @@ $paths+=@('GameDock/GitHub.png','GameDock/Law.png','GameDock/GPLv3.png','GameDoc
 $paths+=@('docs/faq.md','docs/measurements.md','docs/images/dock.png','docs/images/black-hole.gif','docs/images/black-hole-en.png','docs/images/store-en.png','docs/images/black-hole-ar.png','docs/images/store-ar.png','docs/images/aquadrift.gif','docs/images/pixel-forge.gif','docs/build.md','docs/guide.md','docs/performance.md')
 $paths+=@('docs/privacy.md','docs/README.ar.md','docs/images/aquadrift-ar.png')
 $paths+=@('docs/images/aquadrift-en.png','docs/images/about-en.png','docs/images/about-ar.png','docs/images/brightness-ar.png','docs/images/brightness-en.png','docs/images/brightness-motion.png')
+$paths+='native/src/language.rs'
 $paths+=@('docs/images/gamedock.png','docs/images/snowcap-en.png','docs/images/snowcap-ar.png','docs/images/appearance-en.png','docs/images/appearance-ar.png','docs/images/review-en.png','docs/images/review-ar.png','docs/images/performance-ar.png','docs/images/performance-en.png')
 $paths+=@('docs/images/pixel-forge-ar.png','docs/images/pixel-forge-en.png','docs/releases/README.md')
 $paths+=@('docs/releases/RELEASE-1.14.2.md','docs/releases/RELEASE-1.14.3.md','docs/releases/RELEASE-1.14.4.md')
 $paths+=@('docs/releases/RELEASE-1.14.5.md','docs/releases/RELEASE-1.14.6.md','docs/releases/RELEASE-1.14.7.md')
-$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md','docs/releases/RELEASE-1.15.9.md','docs/releases/RELEASE-1.16.0.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
+$paths+=@('docs/releases/RELEASE-1.14.8.md','docs/releases/RELEASE-1.14.9.md','docs/releases/RELEASE-1.15.0.md','docs/releases/RELEASE-1.15.1.md','docs/releases/RELEASE-1.15.2.md','docs/releases/RELEASE-1.15.3.md','docs/releases/RELEASE-1.15.4.md','docs/releases/RELEASE-1.15.5.md','docs/releases/RELEASE-1.15.6.md','docs/releases/RELEASE-1.15.7.md','docs/releases/RELEASE-1.15.8.md','docs/releases/RELEASE-1.15.9.md','docs/releases/RELEASE-1.16.0.md','docs/releases/RELEASE-1.16.1.md',"docs/releases/RELEASE-$version.md",'.github/CODE_OF_CONDUCT.md')
 $paths+=@('.github/CONTRIBUTING.md','.github/SECURITY.md','.github/ISSUE_TEMPLATE/bug.yml')
 $paths+=@('.github/ISSUE_TEMPLATE/feature.yml')
 foreach($module in 'main','discovery','collection','brightness','display_ui','catalog','storefront','panel_motion','counter','frame_feed','trace','metrics','performance_access','position','bar','orbit','orbit_ui','bridge','artwork','steam','library','panel','themes','issuer','update','grant_public','license','license_net','license/keys','license/prompt','dialog_style'){$paths+="native/src/$module.rs"}
@@ -108,6 +109,8 @@ if ($FrameMonitor) {
 }
 Push-Location -LiteralPath "$stage\native"
 try{
+ cargo clippy --release --locked @features --tests -- -D warnings
+ if($LASTEXITCODE){throw 'Dock or test lint failed'}
  cargo test --release --locked @features
  if($LASTEXITCODE){throw 'Native tests failed'}
  if ($TestFrameEvents) {
@@ -123,6 +126,8 @@ try{
  Protect-GameDockFile $hostFile
  $env:GAMEDOCK_PAYLOAD=$hostFile
  foreach($arg in '--check','--check-host','--check-performance','--check-notifications','--test-panel','--test-activation'){Invoke-GameDockTest $hostFile $arg}
+ cargo clippy --release --locked --features $setupFeatures --bin GameDockSetup -- -D warnings
+ if($LASTEXITCODE){throw 'Installer lint failed'}
  cargo rustc --release --locked --features $setupFeatures --bin GameDockSetup -- -C target-feature=+crt-static -C "link-arg=$target\Setup.res"
  if($LASTEXITCODE){throw 'Setup build failed'}
  $setup="$out\GameDock-Setup-$version.exe"

@@ -42,7 +42,7 @@ impl Session {
         let session = Self;
         unsafe { gd_frames_open() }.then_some(session)
     }
-    fn poll(&mut self, pid: u32) -> Option<(f64, u64)> {
+    fn poll(&mut self, pid: u32, _cancelled: &AtomicBool) -> Option<(f64, u64)> {
         if pid == 0 {
             unsafe { gd_frames_pause() };
             return Some((0., 0));
@@ -73,11 +73,14 @@ fn wait_for_target(rx: &mpsc::Receiver<Target>, target: &mut Target, delay: Dura
 }
 
 // The worker alone owns the SDK and is never joined from a UI event.
-fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>) {
+fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>, cancelled: &AtomicBool) {
     let mut target = (0, Instant::now());
     let mut failures = 0_u32;
     loop {
         let Ok(_guard) = SDK.lock() else { return };
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
         match rx.try_recv() {
             Ok(v) => target = rx.try_iter().last().unwrap_or(v),
             Err(mpsc::TryRecvError::Disconnected) => return,
@@ -86,7 +89,7 @@ fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>) {
         if let Some(mut session) = Session::open() {
             loop {
                 if target.0 == 0 {
-                    if session.poll(0).is_none() {
+                    if session.poll(0, cancelled).is_none() {
                         break;
                     }
                     failures = 0;
@@ -95,7 +98,7 @@ fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>) {
                     target = rx.try_iter().last().unwrap_or(v);
                     continue;
                 }
-                let Some((rate, age)) = session.poll(target.0) else {
+                let Some((rate, age)) = session.poll(target.0, cancelled) else {
                     break;
                 };
                 {
@@ -119,14 +122,18 @@ fn worker(rx: mpsc::Receiver<Target>, out: Arc<Mutex<Option<Reading>>>) {
         }
         AVAILABLE.store(false, Ordering::Release);
         drop(_guard);
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
         // A cold service can miss its first connection. Retry promptly once,
         // then stop launching idle clients and back off during active games.
         failures = failures.saturating_add(1);
+        // Time spent idle counts toward the retry delay.
+        let until = Instant::now() + Duration::from_secs(if failures == 1 { 1 } else { 30 });
         if failures > 1 && target.0 == 0 {
             let Ok(v) = rx.recv() else { return };
             target = rx.try_iter().last().unwrap_or(v);
         }
-        let until = Instant::now() + Duration::from_secs(if failures == 1 { 1 } else { 30 });
         while Instant::now() < until {
             if !wait_for_target(
                 &rx,
@@ -145,8 +152,14 @@ fn current(last: Option<Reading>, (pid, since): Target) -> Option<u32> {
 }
 pub struct Reader {
     tx: mpsc::Sender<Target>,
+    cancelled: Arc<AtomicBool>,
     value: Arc<Mutex<Option<Reading>>>,
     target: Target,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 impl Reader {
     pub fn start() -> Option<Self> {
@@ -163,15 +176,18 @@ impl Reader {
         let (tx, rx) = mpsc::channel();
         let value = Arc::new(Mutex::new(None));
         let out = value.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
         thread::Builder::new()
             .name("GameDock frames".into())
             .spawn(move || {
-                worker(rx, out);
+                worker(rx, out, &stop);
                 AVAILABLE.store(false, Ordering::Release);
             })
             .ok()?;
         Some(Self {
             tx,
+            cancelled,
             value,
             target: (0, Instant::now()),
         })

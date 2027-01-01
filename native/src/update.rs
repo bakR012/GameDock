@@ -3,7 +3,6 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::Networking::WinHttp::*;
-static BUSY: AtomicBool = AtomicBool::new(false);
 struct Internet(HANDLE);
 impl Drop for Internet {
     fn drop(&mut self) {
@@ -13,20 +12,23 @@ impl Drop for Internet {
     }
 }
 pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+    fetch(host, path, limit).ok()
+}
+fn fetch(host: &str, path: &str, limit: usize) -> Result<Vec<u8>, Failure> {
     unsafe {
         let s = Internet(WinHttpOpen(
-            wide("GameDock/1.16.1").as_ptr(),
+            wide("GameDock/1.16.2").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
             0,
         ));
         if s.0.is_null() || WinHttpSetTimeouts(s.0, 6000, 8000, 12000, 20000) == 0 {
-            return None;
+            return Err(Failure::Connection);
         }
         let c = Internet(WinHttpConnect(s.0, wide(host).as_ptr(), 443, 0));
         if c.0.is_null() {
-            return None;
+            return Err(Failure::Connection);
         }
         let r = Internet(WinHttpOpenRequest(
             c.0,
@@ -41,7 +43,7 @@ pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
             || WinHttpSendRequest(r.0, null(), 0, null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(r.0, null_mut()) == 0
         {
-            return None;
+            return Err(Failure::Connection);
         }
         let mut status = 0u32;
         if WinHttpQueryHeaders(
@@ -52,21 +54,26 @@ pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
             &mut 4,
             null_mut(),
         ) == 0
-            || status != 200
         {
-            return None;
+            return Err(Failure::Connection);
+        }
+        match status {
+            200 => {}
+            403 | 429 => return Err(Failure::Busy),
+            _ => return Err(Failure::Connection),
         }
         let mut b = [0; 16384];
         let mut out = Vec::new();
         loop {
             let mut count = 0;
-            if WinHttpReadData(r.0, b.as_mut_ptr().cast(), b.len() as u32, &mut count) == 0
-                || out.len() + count as usize > limit
-            {
-                return None;
+            if WinHttpReadData(r.0, b.as_mut_ptr().cast(), b.len() as u32, &mut count) == 0 {
+                return Err(Failure::Connection);
+            }
+            if out.len() + count as usize > limit {
+                return Err(Failure::Invalid);
             }
             if count == 0 {
-                return Some(out);
+                return Ok(out);
             }
             out.extend_from_slice(&b[..count as usize]);
         }
@@ -90,12 +97,13 @@ struct Build {
     len: usize,
     hash: String,
 }
-fn latest() -> Option<Build> {
-    parse_release(&get(
+fn latest() -> Result<Build, Failure> {
+    parse_release(&fetch(
         "api.github.com",
         "/repos/bakR012/GameDock/releases/latest",
         1_000_000,
     )?)
+    .ok_or(Failure::Invalid)
 }
 fn parse_release(bytes: &[u8]) -> Option<Build> {
     let meta: serde_json::Value = serde_json::from_slice(bytes).ok()?;
@@ -129,7 +137,7 @@ fn parse_release(bytes: &[u8]) -> Option<Build> {
     })
 }
 pub fn check() -> bool {
-    latest().is_some()
+    latest().is_ok()
 }
 // Signed distributions pin the publisher at compile time. No key material is embedded.
 fn trusted_setup(path: &Path) -> bool {
@@ -227,7 +235,15 @@ fn apply(b: Build) -> Option<()> {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    Connection,
+    Busy,
+    Invalid,
+    Install,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
 pub enum State {
     #[default]
     Idle,
@@ -235,15 +251,93 @@ pub enum State {
     Current,
     Available(String),
     Applying(String),
-    Failed,
+    Failed(Failure),
 }
-static STATE: std::sync::Mutex<State> = std::sync::Mutex::new(State::Idle);
+
+#[derive(Clone, Copy)]
+enum Request {
+    Scheduled,
+    Manual,
+    Install,
+}
+
+#[derive(Default)]
+struct Updater {
+    state: State,
+    in_flight: bool,
+    next_auto: Option<Instant>,
+    failures: u8,
+}
+
+impl Updater {
+    // A manual click can join the background fetch. Only one worker owns the response.
+    fn begin(&mut self, request: Request, now: Instant) -> bool {
+        if matches!(self.state, State::Applying(_)) {
+            return false;
+        }
+        match request {
+            Request::Scheduled => {
+                if self.next_auto.is_some_and(|due| now < due) {
+                    return false;
+                }
+            }
+            Request::Manual => self.state = State::Checking,
+            Request::Install => {
+                let State::Available(tag) = &self.state else {
+                    return false;
+                };
+                self.state = State::Applying(tag.clone());
+            }
+        }
+        !std::mem::replace(&mut self.in_flight, true)
+    }
+
+    fn complete(&mut self, result: Result<Build, Failure>, started: Instant) -> Option<Build> {
+        self.in_flight = false;
+        let minutes = match &result {
+            Ok(_) => {
+                self.failures = 0;
+                30
+            }
+            Err(reason) => {
+                self.failures = (self.failures + 1).min(5);
+                if *reason == Failure::Busy {
+                    60
+                } else {
+                    (5u64 << (self.failures - 1)).min(60)
+                }
+            }
+        };
+        self.next_auto = Some(started + Duration::from_secs(minutes * 60));
+
+        let manual = matches!(self.state, State::Checking);
+        let installing = matches!(self.state, State::Applying(_));
+        match result {
+            Ok(b) if version(&b.tag) > version(env!("CARGO_PKG_VERSION")) => {
+                // Never silently switch the installer to a different release.
+                if matches!(&self.state, State::Applying(tag) if *tag == b.tag) {
+                    return Some(b);
+                }
+                self.state = State::Available(b.tag);
+            }
+            Ok(_) => {
+                self.state = if manual || installing {
+                    State::Current
+                } else {
+                    State::Idle
+                }
+            }
+            Err(reason) if manual || installing => self.state = State::Failed(reason),
+            Err(_) => {} // Retain a known update across an offline background check.
+        }
+        None
+    }
+}
+
+static UPDATER: std::sync::LazyLock<std::sync::Mutex<Updater>> =
+    std::sync::LazyLock::new(Default::default);
 pub fn status() -> State {
-    STATE.lock().unwrap().clone()
-}
-fn set_state(s: State) {
-    *STATE.lock().unwrap() = s;
-    panel::changed()
+    UPDATER.lock().unwrap().state.clone()
 }
 pub fn notify() -> bool {
     if let State::Available(tag) = status() {
@@ -706,66 +800,131 @@ pub fn later() {
         post(NEW_VERSION)
     }
 }
-fn request(manual: bool) {
-    if BUSY.swap(true, Ordering::AcqRel) {
+fn request(kind: Request) {
+    let started = Instant::now();
+    let start = UPDATER.lock().unwrap().begin(kind, started);
+    if !matches!(kind, Request::Scheduled) {
+        panel::changed();
+    }
+    if !start {
         return;
     }
-    if manual {
-        set_state(State::Checking)
-    }
     thread::spawn(move || {
-        match latest() {
-            Some(b) if version(&b.tag) > version(env!("CARGO_PKG_VERSION")) => {
-                set_state(State::Available(b.tag));
-                post(NEW_VERSION)
+        let result = latest();
+        let installer = UPDATER.lock().unwrap().complete(result, started);
+        if let Some(build) = installer {
+            if apply(build).is_some() {
+                return;
             }
-            Some(_) => {
-                set_state(if manual { State::Current } else { State::Idle });
-                post(NEW_VERSION)
-            }
-            None if manual => set_state(State::Failed),
-            None => (),
+            UPDATER.lock().unwrap().state = State::Failed(Failure::Install);
         }
-        BUSY.store(false, Ordering::Release);
+        panel::changed();
+        post(NEW_VERSION);
     });
 }
 pub fn install() {
-    let State::Available(tag) = status() else {
-        return;
-    };
-    if BUSY.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    set_state(State::Applying(tag.clone()));
-    thread::spawn(move || {
-        if latest()
-            .filter(|b| b.tag == tag && version(&b.tag) > version(env!("CARGO_PKG_VERSION")))
-            .and_then(apply)
-            .is_none()
-        {
-            set_state(State::Failed)
-        }
-        BUSY.store(false, Ordering::Release);
-    });
+    request(Request::Install)
 }
 pub fn auto() {
     if !preference("CheckUpdatesAtStartup", true) {
         return;
     }
-    if let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    if !REGISTERED.load(Ordering::Acquire)
+        && let Ok((key, _)) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+        && key.set_value("ShowInSettings", &1u32).is_ok()
+        && key.set_value("DisplayName", &"GameDock").is_ok()
     {
-        let _ = key.set_value("ShowInSettings", &1u32);
-        let _ = key.set_value("DisplayName", &"GameDock");
+        REGISTERED.store(true, Ordering::Release);
     }
-    request(false)
+    request(Request::Scheduled)
 }
 pub fn manual() {
-    request(true)
+    request(Request::Manual)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn newer(patch: u32) -> Build {
+        let [major, minor, current] = version(env!("CARGO_PKG_VERSION")).unwrap();
+        Build {
+            tag: format!("{major}.{minor}.{}", current + patch),
+            path: String::new(),
+            len: 0,
+            hash: String::new(),
+        }
+    }
+
+    #[test]
+    fn manual_click_joins_scheduled_check_and_gets_result() {
+        let mut u = Updater::default();
+        let now = Instant::now();
+        assert!(u.begin(Request::Scheduled, now));
+        assert!(!u.begin(Request::Manual, now));
+        assert_eq!(u.state, State::Checking);
+        assert!(!u.begin(Request::Scheduled, now));
+        assert!(u.complete(Ok(newer(0)), now).is_none());
+        assert_eq!(u.state, State::Current);
+        assert!(!u.begin(Request::Scheduled, now + Duration::from_secs(1799)));
+        assert!(u.begin(Request::Scheduled, now + Duration::from_secs(1800)));
+    }
+
+    #[test]
+    fn offline_checks_back_off_and_manual_success_resets_delay() {
+        let mut u = Updater::default();
+        let mut now = Instant::now();
+        for minutes in [5, 10, 20, 40, 60, 60] {
+            assert!(u.begin(Request::Scheduled, now));
+            u.complete(Err(Failure::Connection), now);
+            assert_eq!(u.state, State::Idle);
+            now += Duration::from_secs(minutes * 60);
+            assert_eq!(u.next_auto, Some(now));
+        }
+        assert!(u.begin(Request::Manual, now));
+        u.complete(Err(Failure::Busy), now);
+        assert_eq!(u.state, State::Failed(Failure::Busy));
+        assert!(!u.begin(Request::Scheduled, now + Duration::from_secs(3599)));
+        assert!(u.begin(Request::Manual, now));
+        u.complete(Ok(newer(1)), now);
+        assert_eq!(u.failures, 0);
+        assert_eq!(u.state, State::Available(newer(1).tag));
+    }
+
+    #[test]
+    fn automatic_failure_keeps_known_release_and_install_needs_exact_consent() {
+        let mut u = Updater {
+            state: State::Available(newer(1).tag),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        assert!(u.begin(Request::Scheduled, now));
+        u.complete(Err(Failure::Connection), now);
+        assert_eq!(u.state, State::Available(newer(1).tag));
+        assert!(u.begin(Request::Scheduled, now + Duration::from_secs(300)));
+        assert!(!u.begin(Request::Install, now));
+        assert!(!u.begin(Request::Manual, now));
+        assert!(u.complete(Ok(newer(2)), now).is_none());
+        assert_eq!(u.state, State::Available(newer(2).tag));
+        assert!(u.begin(Request::Install, now));
+        assert_eq!(u.complete(Ok(newer(2)), now).unwrap().tag, newer(2).tag);
+        assert!(!u.begin(Request::Manual, now));
+    }
+
+    #[test]
+    fn a_check_alone_never_starts_an_install() {
+        let mut u = Updater::default();
+        let now = Instant::now();
+        for request in [Request::Manual, Request::Scheduled] {
+            assert!(u.begin(request, now + Duration::from_secs(1800)));
+            assert!(u.complete(Ok(newer(1)), now).is_none());
+            assert_eq!(u.state, State::Available(newer(1).tag));
+        }
+        assert!(u.begin(Request::Install, now));
+        assert!(u.complete(Err(Failure::Invalid), now).is_none());
+        assert_eq!(u.state, State::Failed(Failure::Invalid));
+    }
+
     #[test]
     fn automatic_check_requires_stable_release_and_matching_installer() {
         let mut next = version(env!("CARGO_PKG_VERSION")).unwrap();
@@ -830,7 +989,7 @@ mod tests {
         unsafe {
             for en in [false, true] {
                 let h = create_notice(
-                    "1.16.1",
+                    "1.16.2",
                     en,
                     RECT {
                         left: -12000,
@@ -869,6 +1028,6 @@ mod tests {
         ] {
             assert_eq!(version(v), None)
         }
-        assert!(version("1.16.1") > version("1.15.7"));
+        assert!(version("1.16.2") > version("1.15.7"));
     }
 }

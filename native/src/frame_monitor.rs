@@ -43,15 +43,24 @@ impl Session {
             .ok()?;
         Some(Self(c))
     }
-    pub(super) fn poll(&mut self, pid: u32) -> Option<(f64, u64)> {
+    pub(super) fn poll(&mut self, pid: u32, cancelled: &AtomicBool) -> Option<(f64, u64)> {
         let sent = Instant::now();
         self.0.stdin.as_mut()?.write_all(&pid.to_le_bytes()).ok()?;
-        let out = self.0.stdout.as_mut()?;
-        let mut buf = [0u8; 8];
-        // A stopped vendor service must never hold up the UI or an update.
-        loop {
-            let mut ready = 0;
-            if unsafe {
+        reply(self.0.stdout.as_mut()?, sent, cancelled)
+    }
+}
+
+fn reply(
+    out: &mut (impl Read + AsRawHandle),
+    sent: Instant,
+    cancelled: &AtomicBool,
+) -> Option<(f64, u64)> {
+    let mut buf = [0u8; 8];
+    // A stopped vendor service must never hold up the UI or an update.
+    loop {
+        let mut ready = 0;
+        if cancelled.load(Ordering::Acquire)
+            || unsafe {
                 PeekNamedPipe(
                     out.as_raw_handle(),
                     null_mut(),
@@ -61,23 +70,22 @@ impl Session {
                     null_mut(),
                 )
             } == 0
-                || sent.elapsed() > Duration::from_secs(5)
-            {
-                return None;
-            }
-            if ready >= 8 {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
+            || sent.elapsed() > Duration::from_secs(5)
+        {
+            return None;
         }
-        out.read_exact(&mut buf).ok()?;
-        let fps = u32::from_le_bytes(buf[..4].try_into().ok()?);
-        let age = u32::from_le_bytes(buf[4..].try_into().ok()?);
-        Some((
-            fps as f64,
-            u64::from(age) + sent.elapsed().as_millis() as u64,
-        ))
+        if ready >= 8 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
+    out.read_exact(&mut buf).ok()?;
+    let fps = u32::from_le_bytes(buf[..4].try_into().ok()?);
+    let age = u32::from_le_bytes(buf[4..].try_into().ok()?);
+    Some((
+        fps as f64,
+        u64::from(age) + sent.elapsed().as_millis() as u64,
+    ))
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -90,5 +98,37 @@ impl Drop for Session {
         }
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_reply_can_be_cancelled_before_shutdown_deadline() {
+        let (mut rx, mut tx) = std::io::pipe().unwrap();
+        tx.write_all(&60u32.to_le_bytes()).unwrap();
+        let stopped = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(25));
+                stopped.store(true, Ordering::Release);
+            });
+            let start = Instant::now();
+            assert_eq!(reply(&mut rx, start, &stopped), None);
+            assert!(stopped.load(Ordering::Acquire));
+            assert!(start.elapsed() < Duration::from_millis(700));
+        });
+    }
+
+    #[test]
+    fn complete_reply_decodes_rate_and_includes_poll_age() {
+        let (mut rx, mut tx) = std::io::pipe().unwrap();
+        tx.write_all(&120u32.to_le_bytes()).unwrap();
+        tx.write_all(&9u32.to_le_bytes()).unwrap();
+        let (fps, age) = reply(&mut rx, Instant::now(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(fps, 120.);
+        assert!(age >= 9);
     }
 }

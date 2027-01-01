@@ -4,6 +4,7 @@
 
 | Version | Highlights | أبرز التغييرات |
 | --- | --- | ---: |
+| [1.16.2](RELEASE-1.16.2.md) | First-run language, update checks and frame monitor shutdown | لغة أول تشغيل وفحص التحديثات وإغلاق قارئ الإطارات |
 | [1.16.1](RELEASE-1.16.1.md) | Frame sources and update alerts | مصادر الإطارات وتنبيهات التحديث |
 | [1.16.0](RELEASE-1.16.0.md) | Game discovery, lighter Black Hole rendering and FPS diagnostics | اكتشاف الألعاب وتحسين ذاكرة الثقب الأسود وتشخيص الإطارات |
 | [1.15.9](RELEASE-1.15.9.md) | Snowcap, theme customization and improved discovery | مظهر الثلج وتخصيص المظاهر وتحسين اكتشاف الألعاب |

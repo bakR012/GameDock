@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+#[path = "../src/language.rs"]
+mod language;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -127,11 +129,7 @@ fn get(sub: &str, name: &str) -> Option<String> {
     user().open_subkey(sub).ok()?.get_value(name).ok()
 }
 fn en() -> bool {
-    user()
-        .open_subkey(r"Software\GameDock")
-        .and_then(|k| k.get_value::<u32, _>("English"))
-        .unwrap_or(1)
-        == 1
+    language::current().english
 }
 fn t<'a>(a: &'a str, b: &'a str) -> &'a str {
     if en() { a } else { b }
@@ -141,7 +139,7 @@ fn msg(text: &str, style: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             wide(text).as_ptr(),
-            wide("GameDock 1.16.1").as_ptr(),
+            wide("GameDock 1.16.2").as_ptr(),
             style | MB_SETFOREGROUND,
         )
     }
@@ -258,7 +256,12 @@ impl Transaction {
         f.write_all(bytes)?;
         f.sync_all()
     }
-    fn value(&mut self, sub: &'static str, key: &'static str, v: &str) -> Result<()> {
+    fn value(
+        &mut self,
+        sub: &'static str,
+        key: &'static str,
+        v: impl winreg::types::ToRegValue,
+    ) -> Result<()> {
         let (k, _) = user().create_subkey(sub)?;
         self.values.push((sub, key, k.get_raw_value(key).ok()));
         k.set_value(key, &v)
@@ -273,7 +276,13 @@ impl Transaction {
     }
     fn register(&mut self, dir: &Path, fresh: bool) -> Result<()> {
         let app = dir.join(APP);
-        self.value(INSTALL, "Path", &path(dir))?;
+        if fresh {
+            let choice = language::current();
+            if choice.first_run {
+                self.value(language::PREFS, "English", u32::from(choice.english))?;
+            }
+        }
+        self.value(INSTALL, "Path", path(dir))?;
         for (k, s) in [
             (
                 "QuietUninstallString",
@@ -289,7 +298,7 @@ impl Transaction {
                 format!("\"{}\" --uninstall", dir.join(UN).display()),
             ),
         ] {
-            self.value(ARP, k, &s)?;
+            self.value(ARP, k, s)?;
         }
         self.link(CSIDL_PROGRAMS, &app)?;
         if fresh {
@@ -555,8 +564,8 @@ fn run(args: &[String]) -> Result<()> {
                 &format!(
                     "{}\n\n{}",
                     t(
-                        "Install and start GameDock 1.16.1 for this user?",
-                        "تثبيت وتشغيل GameDock 1.16.1 لهذا المستخدم؟"
+                        "Install and start GameDock 1.16.2 for this user?",
+                        "تثبيت وتشغيل GameDock 1.16.2 لهذا المستخدم؟"
                     ),
                     dir.display()
                 ),

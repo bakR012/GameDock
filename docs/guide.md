@@ -2,6 +2,8 @@
 
 # Using GameDock
 
+On a new profile, setup and GameDock use Arabic if your Windows display language is Arabic and English otherwise. Change it under **General → Language**. Upgrades keep your existing language.
+
 ## Shortcuts
 
 In **Settings**, the × closes the window. To quit, use **Exit GameDock** at the bottom of the sidebar.
@@ -27,6 +29,8 @@ Open **Games → League of Legends → Add app**. Pick a local .exe or a shortcu
 ## Update alerts
 
 In **About**, enable **Notify me about updates**. If Windows blocks alerts, allow GameDock in **Settings → System → Notifications**. Use **Check for updates** to check manually.
+
+GameDock checks shortly after launch and about every 30 minutes after a successful check. If the connection fails, retries gradually slow to once an hour. A manual check can share a request already in progress. To install an offered release, choose **Update and restart**.
 
 If Windows cannot send an enabled alert and the tray icon is unavailable, GameDock can show a ten-second notice beside the dock when you return to the desktop. Select the notice to open **About** or × to dismiss it. Opening the notice does not install the update.
 
@@ -61,6 +65,7 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 
 [العودة إلى صفحة التطبيق](README.ar.md)
 
+- **اللغة** — عند الاستخدام الأول يتبع المثبّت والتطبيق لغة عرض ويندوز. تظهر الواجهة بالعربية إذا كانت لغة العرض عربية، وبالإنجليزية لبقية اللغات. غيّرها من «عام ← اللغة». تحتفظ الترقية بلغتك الحالية.
 - **الإعدادات** — لإغلاق النافذة اضغط ×. لإنهاء التطبيق استخدم زر الخروج أسفل القائمة الجانبية.
 - **الاختصارات** — اختر مجلداً من «المكتبة» أو اسحب ملفاً أو مجلداً أو اختصاراً إلى الشريط. أبقِ الملف الأصلي في مكانه. ثبّت المؤشر عند الحافة لتمرير القائمة أثناء الترتيب. قد تغيّر محاذاة ويندوز مكان الاختصار عند إعادته إلى سطح المكتب.
 - **المكتبة** — من «اكتشاف تلقائي» أو «إعادة فحص الألعاب» حدّد الألعاب ثم اضغط «تم». الرجوع يلغي التغييرات. بعد المراجعة الأولى تنتظر الألعاب الجديدة موافقتك. تبقى الإضافات اليدوية منفصلة.
@@ -75,6 +80,7 @@ Use **About → Check for updates**. For a manual update, exit from the dock men
 
 - **League of Legends** — في «الألعاب» اختر اللعبة وأضف تطبيقًا محليًا موثوقًا أو اختصاره، وكرّر لإضافة المزيد. اضغط «تم» للحفظ. تفتح التطبيقات عند تشغيل اللعبة من الشريط. ألغِ التحديد واحفظ لإزالتها.
 - **التنبيهات** — فعّل «نبّهني عند توفر تحديث» من «عن التطبيق». إذا منع ويندوز الإشعارات، اسمح بها لتطبيق GameDock من إعدادات النظام.
+  يفحص التطبيق التحديثات بعد التشغيل ثم كل نصف ساعة تقريبًا بعد نجاح الفحص. عند تعذّر الاتصال تتباعد المحاولات تدريجيًا حتى ساعة. يمكنك طلب الفحص يدويًا في أي وقت. لتثبيت الإصدار المعروض اختر «تحديث وإعادة تشغيل».
   إذا تعذّر إرسال التنبيه رغم تفعيله ولم تتوفر أيقونة منطقة الإعلام، قد يظهر تنبيه بجوار الشريط لعشر ثوانٍ عند العودة إلى سطح المكتب. اضغط عليه لفتح «عن التطبيق» أو على × لإغلاقه. فتح التنبيه لا يثبّت التحديث.
 - **الأداء** — افتح «عام» ثم «الأداء». اختر «كل الألعاب» أو لعبة محددة ثم «تحريك». اسحب الإطار واحفظ بعلامة الصح أو ألغِ بمفتاح Esc. يعود الخيار الافتراضي عند إغلاق اللعبة. [المؤشرات والأذونات](performance.md#شريط-الأداء)
 - **السطوع** — اسحب المنزلق لتغيير السطوع. عند توصيل أكثر من شاشة مدعومة يضبط المنزلق الرئيسي سطوعها جميعًا ويعرض المتوسط عند اختلاف النسب. لضبط شاشة واحدة استخدم منزلقها الخاص. فعّل «تشغيل مع ويندوز» لاستعادة السطوع عند تسجيل الدخول. إذا تعذّر التحكم، تحقّق من تفعيل DDC/CI في قائمة الشاشة ثم اضغط «تحديث». يختلف الدعم حسب الشاشة والمحوّل.

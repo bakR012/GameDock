@@ -9,6 +9,7 @@ mod dialog_style;
 mod frameview;
 mod grant_public;
 mod issuer;
+mod language;
 mod library;
 mod license;
 mod license_net;
@@ -1102,6 +1103,10 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
         if !probe && !bench {
+            let choice = language::current();
+            if choice.first_run {
+                bridge::set("English", u32::from(choice.english));
+            }
             counter::position::migrate_dock();
             SetCurrentProcessExplicitAppUserModelID(wide(update::APP_ID).as_ptr());
         }
@@ -1212,7 +1217,14 @@ fn main() {
                 post(OPEN)
             }
             if arg == "--update-failed" {
-                panel::alert(h, "The previous build was restored.")
+                panel::alert(
+                    h,
+                    if en {
+                        "The update failed. The previous version was restored."
+                    } else {
+                        "تعذّر التحديث. تمت استعادة الإصدار السابق."
+                    },
+                )
             }
         }
         let mut check = false;

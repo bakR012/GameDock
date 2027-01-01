@@ -2,7 +2,7 @@
 
 # Build on Windows x64
 
-Install stable Rust for MSVC, Visual Studio C++ Build Tools, the Windows SDK and PowerShell 7. Open an x64 Visual Studio developer shell at the repository root.
+Install stable Rust for MSVC with Clippy, Visual Studio C++ Build Tools, the Windows SDK and PowerShell 7. Open an x64 Visual Studio developer shell at the repository root. If needed, run `rustup component add clippy` before building.
 
 ## Test a change
 
@@ -10,7 +10,7 @@ Install stable Rust for MSVC, Visual Studio C++ Build Tools, the Windows SDK and
 pwsh -File tools/Build.ps1 -Preview
 ```
 
-This stages the approved source files, uses Cargo.lock and runs the native tests, settings rendering checks and isolated installer test. The preview output is under the parent directory of the path recorded in `.local/stagedev.txt`.
+This stages the approved source files, uses Cargo.lock and runs the native tests, settings rendering checks and isolated installer test. Clippy warnings in the dock, tests or installer stop the build before packaging. The preview output is under the parent directory of the path recorded in `.local/stagedev.txt`.
 
 ## Build the installer
 
@@ -30,7 +30,7 @@ On a Windows test host with event access, add `-TestFrameEvents` to run the [Dir
 
 ## Release verification
 
-The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.1 build has no Windows publisher signature.
+The [Windows workflow](../.github/workflows/release.yml) verifies GitHub build attestations before publication. [Check a download](../.github/SECURITY.md#verify-a-download). The public 1.16.2 build has no Windows publisher signature.
 
 ## WinGet updates
 
